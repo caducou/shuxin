@@ -211,6 +211,7 @@ async function letterPage(id, url, env, req) {
       'cache-control': 'no-store',
       'referrer-policy': 'no-referrer',
       'x-content-type-options': 'nosniff',
+      'x-robots-tag': 'noindex, nofollow',
     },
   });
 }
