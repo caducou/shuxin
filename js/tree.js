@@ -20,7 +20,7 @@ const TREE_PALETTES = {
   petals: ['#fde3ec', '#f6b6cb', '#e87fa4', '#c04d76', '#8b2c50'],
   ginkgo: ['#fff6cf', '#f2da8b', '#d9b445', '#b08121', '#7c5915'],
   maple: ['#ffdcc4', '#f6a97c', '#e26b45', '#b23c25', '#7d2416'],
-  snow: ['#f2f8fa', '#cfe1e8', '#a4c1cd', '#6f8fa0', '#3d5a68'],
+  snow: ['#e6f1f5', '#c2dae2', '#93b4c2', '#648799', '#3f5f6f'],
   wave: ['#ddf1f5', '#a9d3e0', '#74aec4', '#478297', '#2b5b6d'],
 };
 
