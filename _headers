@@ -1,0 +1,16 @@
+# 版本号写在 URL 上（?v=19），所以脚本、样式、字体可以放心长缓存；
+# 这样浏览器不用每次发 If-None-Match 做 304 协商，某些代理把 304 处理坏的时候也不会拿到空 body。
+/js/*
+  Cache-Control: public, max-age=31536000, immutable
+
+/style.css
+  Cache-Control: public, max-age=31536000, immutable
+
+/fonts/*
+  Cache-Control: public, max-age=31536000, immutable
+
+/og.png
+  Cache-Control: public, max-age=604800
+
+/sw.js
+  Cache-Control: public, max-age=0, must-revalidate

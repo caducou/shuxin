@@ -612,3 +612,16 @@ body::after{
    否则动画会把 translate(-50%,-50%) 一起覆盖，面板会从旁边滑进来 */
 @keyframes popIn{from{opacity:0;translate:0 10px}}
 .share,.lock,.broken{animation:popIn .5s var(--ease) both}
+
+/* 脚本没下来时的兜底：宁可说一句人话，也别让用户对着一张白纸 */
+.boot-fail{
+  position:fixed;z-index:60;left:50%;top:50%;transform:translate(-50%,-50%);
+  width:min(84vw,320px);padding:26px 22px 20px;border-radius:20px;text-align:center;
+  display:flex;flex-direction:column;align-items:center;gap:10px;
+  background:rgba(252,252,250,.94);
+  box-shadow:0 26px 70px rgba(20,24,28,.22),inset 0 0 0 1px rgba(255,255,255,.7);
+}
+.boot-fail[hidden]{display:none}
+.boot-title{font-family:var(--serif);font-size:17px;letter-spacing:.08em}
+.boot-note{font-size:12px;line-height:1.9;color:var(--ink-soft)}
+.boot-fail .pill{width:100%;height:44px}

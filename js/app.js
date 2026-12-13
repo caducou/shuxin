@@ -1,5 +1,5 @@
-import { THEMES, CARD, byId, paintCover, paintSwatch, paintPaper, pixelatePhoto } from './art.js?v=18';
-import { Fx } from './tree.js?v=18';
+import { THEMES, CARD, byId, paintCover, paintSwatch, paintPaper, pixelatePhoto } from './art.js?v=19';
+import { Fx } from './tree.js?v=19';
 
 const $ = s => document.querySelector(s);
 const app = $('#app');
@@ -163,7 +163,7 @@ function toFront() {
   if (state.phase !== 'writing') return;
   state.phase = 'edit';
   app.dataset.phase = 'edit';
-  document.activeElement?.blur?.();
+  if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
   setFlipped(false);
   dock.classList.remove('gone');
   under.style.opacity = '';
@@ -238,7 +238,8 @@ document.querySelectorAll('.swatch[data-theme]').forEach(btn => {
     state.theme = btn.dataset.theme;
     const own = $('#ownBtn');
     own.classList.remove('has-photo');
-    own.querySelector('img')?.remove();
+    const im = own.querySelector('img');
+    if (im) im.remove();
     paintAll();
     if (!still()) {
       const el = frontArt;
@@ -250,7 +251,8 @@ document.querySelectorAll('.swatch[data-theme]').forEach(btn => {
 
 $('#ownBtn').addEventListener('click', () => $('#fileInput').click());
 $('#fileInput').addEventListener('change', e => {
-  const f = e.target.files?.[0];
+  const fl = e.target.files;
+  const f = fl && fl[0];
   e.target.value = '';
   if (!f) return;
   const url = URL.createObjectURL(f);
@@ -890,18 +892,26 @@ window.addEventListener('resize', () => {
   layout(); fx.resize();
   if (cardBox.classList.contains('hanging')) hangCard(state.mode === 'read' ? .46 : .42);
 });
-window.visualViewport?.addEventListener('resize', () => { layout(); });
+if (window.visualViewport) window.visualViewport.addEventListener('resize', () => { layout(); });
 
 /* 启动 */
+function markBooted() {
+  document.documentElement.dataset.booted = '1';
+  const box = document.getElementById('bootFail');
+  if (box) box.hidden = true;
+  try { sessionStorage.removeItem('shuxin-boot-retry'); } catch { }
+}
+
 (async function boot() {
   // 二次打开走本地缓存，字体（几百 KB）不用再下一次
   if ('serviceWorker' in navigator && location.protocol === 'https:') {
-    navigator.serviceWorker.register('./sw.js').catch(() => { });
+    navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' }).then(r => r.update()).catch(() => { });
   }
   try { await document.fonts.load('12px "Fusion Pixel"'); } catch { }
   paintThumbs();
   paintAll();
   layout();
+  markBooted();
 
   const sid = shortId();
   if (sid) { await bootShort(sid); return; }

@@ -131,6 +131,11 @@ npx wrangler dev       # http://127.0.0.1:8788，KV 用本地模拟，不需要�
 - 减少动效：撕纸和生长不播动画、树静态画一帧，装饰性的循环动画用 `animation:none` 停掉。
 - 空闲不烧 CPU：没有树的时候不跑 `requestAnimationFrame`，切到后台直接停；树长完后树干烘焙、叶片按颜色合批、30fps 重绘。
 
+## 发版注意
+
+- `_headers` 给 `/js/*`、`/style.css`、`/fonts/*` 设了 `immutable` 长缓存，靠 URL 上的 `?v=` 换版本。**改前端必须同步改版本号**：`index.html` 里的 `style.css?v=` / `app.js?v=`，以及 `js/app.js` 里 import 的 `art.js?v=` / `tree.js?v=`。
+- 页面兜底：脚本 6 秒没起来会自动重载一次（每个会话一次），再失败就显示「没加载出来」和重试按钮，不会留一张白纸。
+
 ## 已知取舍
 
 - 社交平台抓取不会执行 JS，所以短链的预览靠 Worker 在服务端注入 `og:title`；加密信件只能显示通用标题。

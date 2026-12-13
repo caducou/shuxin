@@ -49,7 +49,7 @@ export class Fx {
 
     this.mq = window.matchMedia('(prefers-reduced-motion: reduce)');
     this.reduce = this.mq.matches;
-    this.mq.addEventListener?.('change', () => {
+    if (this.mq.addEventListener) this.mq.addEventListener('change', () => {
       this.reduce = this.mq.matches;
       if (this.reduce) { this.stop(); this.paintOnce(); }
       else this.wake();
@@ -95,7 +95,7 @@ export class Fx {
   paintOnce() {
     if (!this.ctx) return;
     this.ctx.clearRect(0, 0, this.w, this.h);
-    this.fctx?.clearRect(0, 0, this.w, this.h);
+    if (this.fctx) this.fctx.clearRect(0, 0, this.w, this.h);
     const now = performance.now();
     if (this.mode === 'tree') this.drawTree(now, this.ctx);
     else if (this.mode === 'shred') this.drawShred(now, this.ctx);
@@ -138,7 +138,7 @@ export class Fx {
     this.leaves = [];
     this.onDone = null;
     this.ctx.clearRect(0, 0, this.w, this.h);
-    this.fctx?.clearRect(0, 0, this.w, this.h);
+    if (this.fctx) this.fctx.clearRect(0, 0, this.w, this.h);
     this.stop();
   }
 
@@ -153,7 +153,7 @@ export class Fx {
       for (let i = 0; i < n; i++) this.motes.push(this.mote(R, true));
     } else {
       // 换主题时只换颜色，不重新撒一遍
-      const pal = this.motesTheme?.palette || [];
+      const pal = (this.motesTheme && this.motesTheme.palette) || [];
       for (const m of this.motes) {
         m.c = pal[1 + Math.floor(Math.random() * 3)] || m.c;
       }
@@ -163,7 +163,7 @@ export class Fx {
   }
 
   mote(R, anywhere) {
-    const pal = (this.motesTheme?.palette) || ['#eef8cf', '#cfe6a0', '#a8cf74', '#7cae52'];
+    const pal = (this.motesTheme && this.motesTheme.palette) || ['#eef8cf', '#cfe6a0', '#a8cf74', '#7cae52'];
     return {
       x: R() * this.w,
       y: anywhere ? R() * this.h : -8,
@@ -252,8 +252,8 @@ export class Fx {
   /* 从纸堆里长出一棵树 */
   grow({ theme, seed = 1, baseX, baseY }) {
     const R = rng(seed * 7 + 3);
-    const bx = baseX ?? this.w / 2;
-    const by = baseY ?? Math.min(this.h - 60, this.h * .9);
+    const bx = baseX == null ? this.w / 2 : baseX;
+    const by = baseY == null ? Math.min(this.h - 60, this.h * .9) : baseY;
     const H = Math.min(this.h * .82, this.w * 1.25, 640);
     const segs = [];
     const leaves = [];
