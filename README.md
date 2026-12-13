@@ -1,6 +1,6 @@
 # 见信如树
 
-在线预览：<https://xjxjxxjxxxj.github.io/shuxin/>
+在线预览：<https://caducou.github.io/shuxin/>
 
 写一封信，把它撕开、种下，长成一棵树，再把链接寄出去。对方打开链接时，树会重新长一遍，信就挂在枝头。
 
