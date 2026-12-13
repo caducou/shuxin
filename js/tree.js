@@ -78,8 +78,16 @@ function buildPhotoField(canvas) {
   const w = canvas.width, h = canvas.height;
   if (!w || !h) return null;
   let data;
-  try { data = canvas.getContext('2d').getImageData(0, 0, w, h).data; }
-  catch { return null; }
+  try {
+    // 先垫一层白再读：带透明通道的图（贴纸、png）不会在树冠里变成一团黑
+    const flat = document.createElement('canvas');
+    flat.width = w; flat.height = h;
+    const fc = flat.getContext('2d');
+    fc.fillStyle = '#fff';
+    fc.fillRect(0, 0, w, h);
+    fc.drawImage(canvas, 0, 0);
+    data = fc.getImageData(0, 0, w, h).data;
+  } catch { return null; }
 
   const gw = PHOTO_GW, gh = PHOTO_GH;
   const avg = [];
@@ -112,13 +120,9 @@ function buildPhotoField(canvas) {
     grid[i] = best;
   }
 
-  // 叶子的下落阴影：调色板里最暗的那支再压暗一点，才不会和照片里的亮色打架
-  let dark = rgb[0], lum = Infinity;
-  for (const c of rgb) {
-    const l = c[0] * .3 + c[1] * .59 + c[2] * .11;
-    if (l < lum) { lum = l; dark = c; }
-  }
-  const shadow = 'rgba(' + (dark[0] * .55 | 0) + ',' + (dark[1] * .55 | 0) + ',' + (dark[2] * .55 | 0) + ',.55)';
+  // 叶子的下落阴影：照片的色相已经很杂，阴影就用一层很淡的中性暗色，
+  // 别再掺进照片里的颜色，否则整棵树会发灰
+  const shadow = 'rgba(26,22,20,.26)';
 
   return { grid, gw, gh, colors, shadow };
 }
