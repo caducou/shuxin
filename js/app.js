@@ -1,5 +1,5 @@
-import { THEMES, CARD, byId, paintCover, paintSwatch, paintPaper, pixelatePhoto } from './art.js';
-import { Fx } from './tree.js';
+import { THEMES, CARD, byId, paintCover, paintSwatch, paintPaper, pixelatePhoto } from './art.js?v=17';
+import { Fx } from './tree.js?v=17';
 
 const $ = s => document.querySelector(s);
 const app = $('#app');
@@ -39,11 +39,25 @@ const state = {
 
 /* ---------- 工具 ---------- */
 function toast(msg, bad = false, ms = 2400) {
+  clearTimeout(toast._t);
+  clearTimeout(toast._out);
   toastEl.textContent = msg;
   toastEl.classList.toggle('bad', bad);
+  toastEl.classList.remove('out');
   toastEl.hidden = false;
-  clearTimeout(toast._t);
-  toast._t = setTimeout(() => { toastEl.hidden = true; }, ms);
+  toast._t = setTimeout(() => {
+    toastEl.classList.add('out');
+    toast._out = setTimeout(() => {
+      toastEl.hidden = true;
+      toastEl.classList.remove('out');
+    }, 220);
+  }, ms);
+}
+function pop(el) {
+  el.classList.remove('did');
+  void el.offsetWidth;
+  el.classList.add('did');
+  setTimeout(() => el.classList.remove('did'), 520);
 }
 function b64encode(str) {
   const bytes = new TextEncoder().encode(str);
@@ -121,6 +135,7 @@ function toWriting(focus = true) {
   if (state.phase !== 'edit' || state.busy) return;
   state.phase = 'writing';
   app.dataset.phase = 'writing';
+  fx.stopAmbient();
   dock.classList.add('gone');
   under.style.opacity = '0';
   under.style.pointerEvents = 'none';
@@ -146,6 +161,7 @@ function toFront() {
   under.style.pointerEvents = '';
   doneBtn.hidden = true;
   layout();
+  fx.ambient(byId(state.theme));
 }
 $('#doneBtn').addEventListener('click', toFront);
 function placeCaretEnd(el) {
@@ -218,6 +234,7 @@ document.querySelectorAll('.swatch[data-theme]').forEach(btn => {
     if (!still()) {
       const el = frontArt;
       el.animate([{ opacity: .35, transform: 'scale(1.02)' }, { opacity: 1, transform: 'scale(1)' }], { duration: 320, easing: 'ease-out' });
+      if (state.phase === 'edit') fx.ambient(byId(state.theme));
     }
   });
 });
@@ -330,6 +347,7 @@ async function commit() {
   under.style.pointerEvents = 'none';
   sharePanel.hidden = true;
   hint.hidden = true;
+  fx.stopAmbient();
 
   const rect = $('#cardBox').getBoundingClientRect();
   const scale = rect.width / 300;
@@ -346,6 +364,9 @@ async function commit() {
   card.style.opacity = '1';
   setFlipped(false);
   cardBox.classList.add('hanging');
+  // 落枝的一下：先大一点、落到枝头再回弹
+  cardBox.classList.add('dropping');
+  setTimeout(() => cardBox.classList.remove('dropping'), 950);
 
   state.busy = false;
   state.phase = 'done';
@@ -393,6 +414,7 @@ $('#copyBtn').addEventListener('click', async () => {
       await navigator.share({ title: '见信如树', text: '给你写了一封信，长在树上。', url });
       toast('已经分享出去了');
       $('#copyBtn').textContent = '再分享一次';
+      pop($('#copyBtn'));
       shareNote.textContent = '已经分享出去了。对方打开时，树会重新长一遍。';
       return;
     } catch (err) {
@@ -413,6 +435,7 @@ $('#copyBtn').addEventListener('click', async () => {
   if (ok) {
     toast('链接已复制，发给朋友吧');
     $('#copyBtn').textContent = '已复制';
+    pop($('#copyBtn'));
     shareNote.textContent = '链接已复制。对方打开时，树会重新长一遍。';
   } else {
     toast('没复制成功，手动全选下面的链接吧', true);
@@ -440,6 +463,7 @@ $('#againBtn').addEventListener('click', () => {
   under.style.pointerEvents = '';
   layout();
   window.scrollTo(0, 0);
+  fx.ambient(byId(state.theme));
 });
 
 /* ---------- 阅读端 ---------- */
@@ -510,6 +534,7 @@ async function growReader() {
   readDock.hidden = true;
   hint.hidden = true;
   state.opened = false;
+  fx.stopAmbient();
   const th = byId(state.theme);
   // 横屏时卡片被摆在偏左的位置，树也要跟着挪，否则树在中间、卡片在左边
   const landscape = window.innerWidth > window.innerHeight && window.innerHeight < 560;
@@ -520,6 +545,8 @@ async function growReader() {
   hangCard(.46);
   card.style.opacity = '1';
   setFlipped(false);
+  cardBox.classList.add('dropping');
+  setTimeout(() => cardBox.classList.remove('dropping'), 950);
   hint.textContent = '点一下那张卡片，打开这封信';
   hint.hidden = false;
 }
@@ -532,6 +559,11 @@ function openLetter() {
   cardBox.classList.remove('hanging');
   cardBox.style.top = '';
   layout();
+  // 从枝头摘下来：先轻轻抬起、摆正，再翻到正面
+  if (!still()) {
+    cardBox.classList.add('lifting');
+    setTimeout(() => cardBox.classList.remove('lifting'), 900);
+  }
   if (still()) { setFlipped(true); readDock.hidden = false; return; }
   setTimeout(() => setFlipped(true), 260);
   setTimeout(() => { readDock.hidden = false; }, 900);
@@ -563,11 +595,17 @@ window.addEventListener('pointermove', e => {
   tiltRAF = requestAnimationFrame(() => {
     card.style.setProperty('--tx', (-ny * 2.4).toFixed(2) + 'deg');
     card.style.setProperty('--ty', (nx * 3).toFixed(2) + 'deg');
+    // 背景的柔光跟着手走一点点，纸片和光之间就有了距离
+    const root = document.documentElement.style;
+    root.setProperty('--px', nx.toFixed(3));
+    root.setProperty('--py', ny.toFixed(3));
   });
 });
 window.addEventListener('pointerleave', () => {
   card.style.setProperty('--tx', '0deg');
   card.style.setProperty('--ty', '0deg');
+  document.documentElement.style.setProperty('--px', '0');
+  document.documentElement.style.setProperty('--py', '0');
 });
 
 window.addEventListener('resize', () => {
@@ -595,4 +633,6 @@ window.visualViewport?.addEventListener('resize', () => { layout(); });
   fitText();
   setFlipped(false);
   app.dataset.phase = 'edit';
+  // 封面静下来的时候，背景里有几片叶子在慢慢往下飘
+  fx.ambient(byId(state.theme));
 })();

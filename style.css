@@ -39,6 +39,9 @@ body::before{
   content:"";position:fixed;inset:0;pointer-events:none;z-index:0;
   background:
     radial-gradient(ellipse 70% 60% at 50% 34%, #f4f5f6 0%, #e4e6e8 52%, #d2d5d8 100%);
+  /* 跟着指针轻轻挪一点，前景的卡片就有了厚度 */
+  transform:translate3d(calc(var(--px,0) * 14px),calc(var(--py,0) * 10px),0) scale(1.07);
+  transition:transform .9s var(--ease);
 }
 body::after{
   content:"";position:fixed;inset:-20%;pointer-events:none;z-index:0;opacity:.22;
@@ -73,8 +76,9 @@ body::after{
 .hint{
   position:absolute;z-index:5;left:0;right:0;bottom:max(56px,calc(env(safe-area-inset-bottom) + 46px));
   text-align:center;font-size:12px;letter-spacing:.08em;color:var(--ink-soft);
-  animation:rise .6s var(--ease) both;
+  animation:rise .6s var(--ease) both,hintPulse 3.8s ease-in-out .9s infinite;
 }
+@keyframes hintPulse{0%,100%{opacity:.6}50%{opacity:1}}
 
 @keyframes rise{from{opacity:0;transform:translateY(10px)}}
 @keyframes fadeIn{from{opacity:0}}
@@ -83,6 +87,19 @@ body::after{
 .stage{
   position:absolute;inset:0;z-index:2;isolation:isolate;
   perspective:1400px;perspective-origin:50% 44%;
+}
+/* 一层很慢的柔光，像云影从林子上头挪过去 */
+.stage::before{
+  content:"";position:absolute;z-index:0;left:50%;top:38%;
+  width:min(74vw,580px);aspect-ratio:1;pointer-events:none;
+  transform:translate(-50%,-50%);
+  background:radial-gradient(circle,rgba(255,255,255,.5) 0%,rgba(255,255,255,0) 66%);
+  filter:blur(14px);opacity:.75;
+  animation:glowDrift 26s ease-in-out infinite alternate;
+}
+@keyframes glowDrift{
+  from{transform:translate(-56%,-53%) scale(.94)}
+  to{transform:translate(-44%,-45%) scale(1.1)}
 }
 .fx{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:1}
 .fx-front{z-index:5}
@@ -183,7 +200,7 @@ body::after{
   transition:background .2s,transform .2s var(--ease),opacity .3s;
   white-space:nowrap;
 }
-.pill:hover{background:var(--frost-strong)}
+.pill:hover{background:var(--frost-strong);transform:translateY(-1px)}
 .pill:active{transform:scale(.97)}
 .pill.strong{color:#fff;background:rgba(38,40,44,.86);box-shadow:0 8px 22px rgba(20,22,26,.22)}
 .pill.strong:hover{background:rgba(24,26,30,.94)}
@@ -334,7 +351,10 @@ body::after{
 }
 
 @media (prefers-reduced-motion:reduce){
-  *{animation-duration:.01ms!important;transition-duration:.01ms!important}
+  /* 让入场动画一帧放完就直接停；否则无限循环的动画在 .01ms 下会空转 */
+  *{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}
+  /* 这几处是纯装饰的循环动画，直接停掉，连一帧都不重绘 */
+  .card-box,.stage::before,.hint,.finish::after,.fronts .swatch{animation:none!important}
 }
 
 /* ---------- motion states ---------- */
@@ -408,6 +428,12 @@ body::after{
   }
   /* 上方的空间不够，把"写好了"挪到卡片右侧 */
   .finish{left:calc(100% + 12px);right:auto;top:0;bottom:auto}
+  /* 阅读端的两个按钮也别压在信纸上，跟着挪到右侧 */
+  .read-dock{
+    left:auto;right:max(16px,env(safe-area-inset-right));
+    top:50%;bottom:auto;transform:translateY(-50%);
+    flex-direction:column;gap:10px;
+  }
 }
 
 /* ---------- 宽屏：卡片偏左，封面竖排成一列 ---------- */
@@ -431,3 +457,69 @@ body::after{
   content:"";position:absolute;left:0;right:0;bottom:0;height:44vh;z-index:4;pointer-events:none;
   background:linear-gradient(to top,rgba(217,219,221,.92) 0%,rgba(217,219,221,.55) 35%,rgba(217,219,221,0) 100%);
 }
+
+/* ---------- 动效：全部只用 transform / opacity / translate / scale ----------
+   这些属性由合成层处理，不触发布局和重绘，所以可以放心多加几层。 */
+
+/* 卡片在桌上轻轻起伏 */
+.app[data-mode="compose"][data-phase="edit"] .card-box:not(.hanging):not(.lifting):not(.dropping){
+  animation:breathe 8s ease-in-out infinite;
+}
+@keyframes breathe{50%{translate:0 -5px}}
+
+/* 落枝：从上方落下，带一点回弹 */
+.card-box.dropping .card{animation:dropIn .95s var(--ease)}
+@keyframes dropIn{
+  0%{translate:0 -30px;scale:1.12;opacity:0}
+  55%{translate:0 5px;scale:.985;opacity:1}
+  78%{translate:0 -2px;scale:1.008}
+  100%{translate:0 0;scale:1;opacity:1}
+}
+
+/* 从枝头摘下来：抬起、摆正 */
+.card-box.lifting{animation:liftOff .9s var(--ease)}
+@keyframes liftOff{
+  0%{translate:0 8px;rotate:-2.2deg}
+  45%{translate:0 -16px;rotate:.8deg}
+  100%{translate:0 0;rotate:0deg}
+}
+
+/* 封面缩略图依次浮上来 */
+.fronts .swatch{animation:swIn .5s var(--ease) backwards}
+.fronts .swatch:nth-child(1){animation-delay:.02s}
+.fronts .swatch:nth-child(2){animation-delay:.06s}
+.fronts .swatch:nth-child(3){animation-delay:.1s}
+.fronts .swatch:nth-child(4){animation-delay:.14s}
+.fronts .swatch:nth-child(5){animation-delay:.18s}
+.fronts .swatch:nth-child(6){animation-delay:.22s}
+.fronts .swatch:nth-child(7){animation-delay:.26s}
+@keyframes swIn{from{opacity:0;translate:0 12px}}
+.swatch:hover{transform:translateY(-2px)}
+.swatch:active{transform:scale(.95)}
+
+/* 写作 / 阅读面板依次出现 */
+.share>*,.read-dock>*{animation:swIn .5s var(--ease) backwards}
+.share>*:nth-child(2){animation-delay:.06s}
+.share>*:nth-child(3){animation-delay:.12s}
+.read-dock>*:nth-child(2){animation-delay:.06s}
+.share,.read-dock{animation:none}
+@keyframes shareIn{from{opacity:0;translate:0 10px}}
+
+/* "写好了"外面一圈很轻的呼吸环，提示可以点 */
+.finish::after{
+  content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;
+  box-shadow:0 0 0 1px rgba(38,40,44,.22);
+  animation:halo 2.8s ease-out infinite;
+}
+@keyframes halo{
+  0%{transform:scale(1);opacity:.55}
+  70%,100%{transform:scale(1.22);opacity:0}
+}
+
+/* 提示条：进出都带一点弹性 */
+.toast.out{animation:toastOut .22s var(--ease) both}
+@keyframes toastOut{to{opacity:0;translate:0 -6px}}
+
+/* 复制成功：按钮轻轻一跳 */
+.pill.did{animation:didPop .46s var(--ease)}
+@keyframes didPop{35%{scale:1.07}70%{scale:.985}100%{scale:1}}
