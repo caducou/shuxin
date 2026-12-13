@@ -266,10 +266,11 @@ body::after{
   animation:rise .5s var(--ease) both;
 }
 .share-note{
-  font-size:12px;letter-spacing:.05em;color:var(--ink-soft);
+  font-size:12px;letter-spacing:.05em;color:rgba(38,40,44,.82);
   padding:7px 14px;border-radius:16px;
-  background:rgba(255,255,255,.55);
+  background:rgba(255,255,255,.82);
   -webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px);
+  box-shadow:0 4px 14px rgba(30,34,40,.06);
 }
 .by-hand{
   width:100%;height:44px;border-radius:22px;padding:0 16px;
@@ -498,11 +499,11 @@ body::after{
 .swatch:active{transform:scale(.95)}
 
 /* 写作 / 阅读面板依次出现 */
-.share>*,.read-dock>*{animation:swIn .5s var(--ease) backwards}
-.share>*:nth-child(2){animation-delay:.06s}
-.share>*:nth-child(3){animation-delay:.12s}
+.read-dock>*{animation:swIn .5s var(--ease) backwards}
 .read-dock>*:nth-child(2){animation-delay:.06s}
-.share,.read-dock{animation:none}
+.read-dock{animation:none}
+/* 分享面板只在出现时整体升起一次，内部切换（选项 → 链接）不要再淡入 */
+.share{animation:rise .5s var(--ease) both}
 @keyframes shareIn{from{opacity:0;translate:0 10px}}
 
 /* "写好了"外面一圈很轻的呼吸环，提示可以点 */
@@ -523,3 +524,91 @@ body::after{
 /* 复制成功：按钮轻轻一跳 */
 .pill.did{animation:didPop .46s var(--ease)}
 @keyframes didPop{35%{scale:1.07}70%{scale:.985}100%{scale:1}}
+
+/* ---------- 短链 / 密码 / 有效期 ---------- */
+.share-actions{display:grid;grid-template-columns:1fr 1fr;gap:8px;width:100%}
+.share-opts .share-actions .pill{padding:0 10px}
+.share-link .share-actions #copyBtn{grid-column:1 / -1}
+.share-opts,.share-link{
+  width:100%;display:flex;flex-direction:column;align-items:center;gap:10px;
+  padding:14px 14px 12px;border-radius:18px;
+  background:rgba(255,255,255,.62);
+  -webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px);
+  box-shadow:inset 0 0 0 1px rgba(255,255,255,.66),0 10px 30px rgba(30,34,40,.08);
+}
+.opt-row{display:flex;gap:6px}
+.chip{
+  height:30px;padding:0 12px;border-radius:15px;
+  font-size:12px;letter-spacing:.06em;color:var(--ink-soft);
+  background:rgba(255,255,255,.6);
+  box-shadow:inset 0 0 0 1px rgba(38,40,44,.1);
+  transition:background .2s,color .2s,transform .2s var(--ease);
+}
+.chip:hover{transform:translateY(-1px)}
+.chip.is-on{color:#fff;background:rgba(38,40,44,.84);box-shadow:0 4px 12px rgba(24,26,30,.18)}
+.pass-field{
+  display:flex;align-items:center;gap:8px;width:100%;height:42px;padding:0 14px;
+  border-radius:21px;color:var(--ink-soft);
+  background:rgba(255,255,255,.72);
+  box-shadow:inset 0 0 0 1px rgba(255,255,255,.85),0 4px 14px rgba(30,34,40,.06);
+}
+.pass-field input{
+  flex:1;min-width:0;border:0;outline:none;background:none;
+  font:12px/1 var(--serif);letter-spacing:.03em;color:var(--ink);
+  -webkit-user-select:text;user-select:text;
+}
+.pass-field input::placeholder{color:rgba(38,40,44,.42)}
+.pass-field:focus-within{box-shadow:inset 0 0 0 1.5px rgba(38,40,44,.28),0 4px 14px rgba(30,34,40,.06)}
+.share-opts .pill,.share-link .pill{height:42px}
+.share .pill:not(.strong){
+  background:rgba(255,255,255,.92);
+  box-shadow:inset 0 0 0 1px rgba(38,40,44,.1),0 4px 12px rgba(30,34,40,.06);
+}
+.manage-link{
+  font-size:11px;color:var(--ink-soft);
+  border-bottom:1px solid rgba(38,40,44,.22);padding-bottom:1px;
+}
+.manage-link:hover{color:var(--ink)}
+
+/* 上锁的信 */
+.lock{
+  position:absolute;z-index:8;left:50%;top:50%;transform:translate(-50%,-50%);
+  width:min(86vw,330px);
+  display:flex;flex-direction:column;align-items:center;gap:10px;
+  padding:26px 22px 20px;border-radius:20px;text-align:center;
+  background:rgba(252,252,250,.9);
+  -webkit-backdrop-filter:blur(18px);backdrop-filter:blur(18px);
+  box-shadow:0 26px 70px rgba(20,24,28,.24),inset 0 0 0 1px rgba(255,255,255,.7);
+  animation:rise .5s var(--ease) both;
+}
+.lock .lock-field{height:44px;margin:2px 0 2px}
+.lock .pill{width:100%;height:44px}
+.lock-note{font-size:12px;line-height:1.9;color:var(--ink-soft)}
+.lock-err{font-size:12px;color:#a63b28}
+.lock.shake{animation:lockShake .4s var(--ease)}
+@keyframes lockShake{
+  0%,100%{transform:translate(-50%,-50%)}
+  20%{transform:translate(calc(-50% - 7px),-50%)}
+  45%{transform:translate(calc(-50% + 6px),-50%)}
+  70%{transform:translate(calc(-50% - 3px),-50%)}
+}
+
+/* 横屏时面板可能比屏幕高，允许内部滚动 */
+@media (max-height:560px) and (orientation:landscape){
+  .share{
+    max-height:calc(100vh - 20px);
+    overflow:auto;overscroll-behavior:contain;
+    -webkit-overflow-scrolling:touch;
+  }
+  .share-opts,.share-link{padding:10px;gap:8px}
+  .share .pill{height:36px;font-size:15px;padding:0 16px}
+  .chip{height:26px;font-size:11px;padding:0 10px}
+  .lock{top:50%;width:min(60vw,360px);padding:18px 18px 14px}
+  .lock-note{display:none}
+  .lock .lock-field,.lock .pill{height:38px}
+}
+
+/* 居中面板的入场用 translate 而不是 transform，
+   否则动画会把 translate(-50%,-50%) 一起覆盖，面板会从旁边滑进来 */
+@keyframes popIn{from{opacity:0;translate:0 10px}}
+.share,.lock,.broken{animation:popIn .5s var(--ease) both}

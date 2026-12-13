@@ -1,0 +1,11 @@
+# 这些不进 Cloudflare 静态资源
+.git
+.gitignore
+.wrangler
+node_modules
+worker
+wrangler.toml
+README.md
+.assetsignore
+package.json
+package-lock.json

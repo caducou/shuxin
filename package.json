@@ -1,0 +1,14 @@
+{
+  "name": "shuxin",
+  "private": true,
+  "version": "1.0.0",
+  "description": "见信如树 — 写一封信，种成一棵树，把短链接寄出去",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "tail": "wrangler tail"
+  },
+  "devDependencies": {
+    "wrangler": "^4.42.0"
+  }
+}

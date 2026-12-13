@@ -1,0 +1,17 @@
+name = "shuxin"
+main = "worker/index.js"
+compatibility_date = "2025-09-01"
+
+# 站点本身就是静态资源（根目录），Worker 只在 /s、/m、/api 这些路径上接管
+[assets]
+directory = "."
+binding = "ASSETS"
+
+[[kv_namespaces]]
+binding = "LETTERS"
+id = "00000000000000000000000000000000"
+
+# 域名接入 Cloudflare 之后，把下面两行取消注释并重新 deploy
+# [[routes]]
+# pattern = "caducous.indevs.in"
+# custom_domain = true

@@ -6,8 +6,8 @@
 <meta name="theme-color" content="#d9dbdd" />
 <title>见信如树</title>
 <meta name="description" content="写一封信，把它撕开、种下，长成一棵树，再把链接寄出去。" />
-<link rel="canonical" href="https://caducou.github.io/shuxin/" />
-<meta property="og:url" content="https://caducou.github.io/shuxin/" />
+<link rel="canonical" href="https://caducous.indevs.in/" />
+<meta property="og:url" content="https://caducous.indevs.in/" />
 <meta property="og:site_name" content="见信如树" />
 <meta property="og:locale" content="zh_CN" />
 <meta property="og:title" content="见信如树" />
@@ -23,7 +23,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-title" content="见信如树" />
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%23d9dbdd'/%3E%3Cpath d='M16 27V13M16 17C16 17 9 16 8 9c6-1 8 5 8 5M16 20c0 0 7-1 8-8-6-1-8 5-8 5' stroke='%232f4a2c' stroke-width='2.5' fill='none'/%3E%3C/svg%3E" />
-<link rel="stylesheet" href="style.css?v=17" />
+<link rel="stylesheet" href="style.css?v=18" />
 </head>
 <body>
 <main class="app" id="app" data-mode="compose" data-phase="edit">
@@ -89,12 +89,45 @@
   </div>
 
   <div class="share" id="sharePanel" hidden>
-    <p class="share-note" id="shareNote">这封信长成一棵树了，把链接发给朋友吧</p>
-    <input class="by-hand" id="shareUrl" readonly aria-label="链接" />
-    <div class="share-actions">
-      <button class="pill strong" id="copyBtn">分享</button>
-      <button class="pill" id="againBtn">再写一封</button>
+    <p class="share-note" id="shareNote">这封信长成一棵树了</p>
+
+    <div class="share-opts" id="shareOpts">
+      <div class="opt-row" role="group" aria-label="链接有效期">
+        <button class="chip" data-exp="1d" aria-pressed="false">1 天</button>
+        <button class="chip" data-exp="7d" aria-pressed="false">7 天</button>
+        <button class="chip is-on" data-exp="30d" aria-pressed="true">30 天</button>
+        <button class="chip" data-exp="never" aria-pressed="false">永久</button>
+      </div>
+      <label class="pass-field">
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="5" y="10.5" width="14" height="9.5" rx="2"/><path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5"/></svg>
+        <input id="sharePass" type="password" maxlength="32" autocomplete="new-password" placeholder="加个密码（可不填）" aria-label="给链接加一个密码" />
+      </label>
+      <div class="share-actions">
+        <button class="pill strong" id="makeLinkBtn">生成链接</button>
+        <button class="pill" id="againBtn">再写一封</button>
+      </div>
     </div>
+
+    <div class="share-link" id="shareLink" hidden>
+      <input class="by-hand" id="shareUrl" readonly aria-label="链接" />
+      <div class="share-actions">
+        <button class="pill strong" id="copyBtn">复制链接</button>
+        <button class="pill" id="revokeBtn">撤回</button>
+        <button class="pill" id="againBtn2">再写一封</button>
+      </div>
+      <button class="manage-link" id="manageBtn" hidden>复制管理链接</button>
+    </div>
+  </div>
+
+  <div class="lock" id="lockPanel" hidden>
+    <p class="broken-title">这封信上了锁</p>
+    <p class="lock-note">输入对方告诉你的密码。密码只在你的浏览器里用，不会发到服务器。</p>
+    <label class="pass-field lock-field">
+      <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="5" y="10.5" width="14" height="9.5" rx="2"/><path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5"/></svg>
+      <input id="lockPass" type="password" maxlength="32" autocomplete="off" placeholder="密码" aria-label="信件密码" />
+    </label>
+    <p class="lock-err" id="lockErr" hidden>密码不对，再试一次</p>
+    <button class="pill strong" id="unlockBtn">打开</button>
   </div>
 
   <div class="broken" id="broken" hidden>
@@ -121,6 +154,6 @@
 
   <input type="file" id="fileInput" accept="image/*" hidden />
 </main>
-<script type="module" src="js/app.js?v=17"></script>
+<script type="module" src="js/app.js?v=18"></script>
 </body>
 </html>

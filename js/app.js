@@ -1,5 +1,5 @@
-import { THEMES, CARD, byId, paintCover, paintSwatch, paintPaper, pixelatePhoto } from './art.js?v=17';
-import { Fx } from './tree.js?v=17';
+import { THEMES, CARD, byId, paintCover, paintSwatch, paintPaper, pixelatePhoto } from './art.js?v=18';
+import { Fx } from './tree.js?v=18';
 
 const $ = s => document.querySelector(s);
 const app = $('#app');
@@ -12,6 +12,11 @@ const toName = $('#toName');
 const fromName = $('#fromName');
 const toastEl = $('#toast');
 const sharePanel = $('#sharePanel');
+const shareOpts = $('#shareOpts');
+const shareLink = $('#shareLink');
+const lockPanel = $('#lockPanel');
+const lockPass = $('#lockPass');
+const lockErr = $('#lockErr');
 const shareUrl = $('#shareUrl');
 const shareNote = $('#shareNote');
 const dock = $('#dock');
@@ -35,6 +40,10 @@ const state = {
   busy: false,
   opened: false,
   payload: null,
+  expires: '30d',      // 短链有效期
+  remote: null,        // { id, key, manage, locked }
+  sealed: null,        // 加密信件的密文包
+  meta: null,
 };
 
 /* ---------- 工具 ---------- */
@@ -376,9 +385,14 @@ async function commit() {
 
 function showShare() {
   sharePanel.hidden = false;
-  shareUrl.hidden = true;
-  shareNote.textContent = '这封信长成一棵树了，把链接发给朋友吧';
-  $('#copyBtn').textContent = '分享';
+  shareOpts.hidden = false;
+  shareLink.hidden = true;
+  shareUrl.value = '';
+  $('#copyBtn').disabled = false;
+  $('#revokeBtn').disabled = false;
+  $('#makeLinkBtn').disabled = false;
+  $('#makeLinkBtn').textContent = '生成链接';
+  shareNote.textContent = '这封信长成一棵树了，选个有效期再生成链接';
   hint.hidden = true;
 }
 
@@ -392,8 +406,8 @@ function encodePhoto(canvas) {
   } catch { return canvas.toDataURL('image/png'); }
 }
 
-function makeLink() {
-  const payload = {
+function payloadData() {
+  return {
     v: 1,
     t: state.theme,
     to: toName.textContent.trim(),
@@ -401,13 +415,126 @@ function makeLink() {
     m: letterText(),
     p: state.photo ? encodePhoto(state.photo.canvas) : '',
   };
-  return location.origin + location.pathname + '#l=' + b64encode(JSON.stringify(payload));
+}
+function makeLink() {
+  return location.origin + location.pathname + '#l=' + b64encode(JSON.stringify(payloadData()));
 }
 
-$('#copyBtn').addEventListener('click', async () => {
-  const url = makeLink();
+/* ---------- 加密：密码只在本机派生密钥，服务器拿到的只有密文 ---------- */
+const encoder = new TextEncoder();
+function b64u(buf) {
+  const u8 = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+  let bin = '';
+  for (let i = 0; i < u8.length; i += 0x8000) {
+    bin += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000));
+  }
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+function unb64u(str) {
+  const bin = atob(str.replace(/-/g, '+').replace(/_/g, '/'));
+  const u8 = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+  return u8;
+}
+async function deriveKey(pass, salt) {
+  const base = await crypto.subtle.importKey('raw', encoder.encode(pass), 'PBKDF2', false, ['deriveKey']);
+  return crypto.subtle.deriveKey(
+    { name: 'PBKDF2', salt, iterations: 180000, hash: 'SHA-256' },
+    base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']
+  );
+}
+async function encryptPayload(text, pass) {
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const key = await deriveKey(pass, salt);
+  const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, encoder.encode(text));
+  return { v: 1, enc: 1, s: b64u(salt), i: b64u(iv), d: b64u(ct) };
+}
+async function decryptPayload(sealed, pass) {
+  const key = await deriveKey(pass, unb64u(sealed.s));
+  const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64u(sealed.i) }, key, unb64u(sealed.d));
+  return new TextDecoder().decode(pt);
+}
+
+async function postJSON(url, body, ms = 8000) {
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), ms);
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+      signal: ac.signal,
+    });
+    let data = null;
+    try { data = await res.json(); } catch { }
+    return { ok: res.ok, status: res.status, data };
+  } finally { clearTimeout(timer); }
+}
+
+document.querySelectorAll('#sharePanel .chip').forEach(chip => {
+  chip.addEventListener('click', () => {
+    document.querySelectorAll('#sharePanel .chip').forEach(c => {
+      const on = c === chip;
+      c.classList.toggle('is-on', on);
+      c.setAttribute('aria-pressed', String(on));
+    });
+    state.expires = chip.dataset.exp;
+  });
+});
+
+function showLink(url, manage, locked, fallback) {
+  shareOpts.hidden = true;
+  shareLink.hidden = false;
   shareUrl.value = url;
-  shareUrl.hidden = false;
+  const mbtn = $('#manageBtn');
+  mbtn.hidden = !manage;
+  if (manage) mbtn.dataset.url = manage;
+  $('#revokeBtn').hidden = !(state.remote && state.remote.key);
+  $('#revokeBtn').disabled = false;
+  $('#copyBtn').disabled = false;
+  $('#copyBtn').textContent = '复制链接';
+  shareNote.textContent = fallback
+    ? '网络没接通，先用长链接分享（内容都写在链接里）'
+    : locked
+      ? '链接好了，密码记得另外发给他'
+      : '链接好了，发给朋友吧';
+}
+
+$('#makeLinkBtn').addEventListener('click', async () => {
+  if (state.busy) return;
+  const btn = $('#makeLinkBtn');
+  const pass = $('#sharePass').value.trim();
+  btn.disabled = true;
+  btn.textContent = pass ? '正在加密…' : '正在生成…';
+  try {
+    let body;
+    if (pass) {
+      const sealed = await encryptPayload(JSON.stringify(payloadData()), pass);
+      body = { payload: JSON.stringify(sealed), enc: 1, expires: state.expires, theme: state.theme };
+    } else {
+      body = { payload: JSON.stringify(payloadData()), enc: 0, expires: state.expires, theme: state.theme };
+    }
+    const r = await postJSON('/api/letters', body);
+    if (!r.ok || !r.data || !r.data.id) throw new Error((r.data && r.data.error) || 'failed');
+    state.remote = { id: r.data.id, key: r.data.key, manage: r.data.manage, locked: !!pass };
+    showLink(r.data.url, r.data.manage, !!pass);
+  } catch (err) {
+    if (pass) {
+      // 加密只能配短链：退成长链接就等于把密码丢了，宁可让用户重试
+      toast('加了密码的链接要联网生成，检查网络后再试', true, 3000);
+      btn.disabled = false;
+      btn.textContent = '生成链接';
+      return;
+    }
+    state.remote = null;
+    showLink(makeLink(), null, false, true);
+  }
+});
+
+$('#copyBtn').addEventListener('click', async () => {
+  const url = shareUrl.value;
+  if (!url) return;
 
   if (navigator.share && matchMedia('(pointer:coarse)').matches) {
     try {
@@ -418,9 +545,8 @@ $('#copyBtn').addEventListener('click', async () => {
       shareNote.textContent = '已经分享出去了。对方打开时，树会重新长一遍。';
       return;
     } catch (err) {
-      // 用户在系统面板里点了取消：不偷偷复制，也不弹"已复制"
       if (err && err.name === 'AbortError') {
-        shareNote.textContent = '取消了分享。链接就在下面，也可以自己复制。';
+        shareNote.textContent = '取消了分享。链接就在上面，也可以自己复制。';
         return;
       }
     }
@@ -438,20 +564,55 @@ $('#copyBtn').addEventListener('click', async () => {
     pop($('#copyBtn'));
     shareNote.textContent = '链接已复制。对方打开时，树会重新长一遍。';
   } else {
-    toast('没复制成功，手动全选下面的链接吧', true);
+    toast('没复制成功，手动全选上面的链接吧', true);
     shareUrl.focus(); shareUrl.select();
   }
 });
 
-$('#againBtn').addEventListener('click', () => {
+$('#revokeBtn').addEventListener('click', async () => {
+  const r = state.remote;
+  if (!r || !r.key) return;
+  if (!confirm('撤回后这个链接就打不开了，确定吗？')) return;
+  $('#revokeBtn').disabled = true;
+  const res = await postJSON('/api/letters/' + r.id + '/revoke', { key: r.key });
+  if (res.ok) {
+    shareNote.textContent = '已撤回，这个链接现在打不开了';
+    $('#copyBtn').disabled = true;
+    toast('已撤回');
+  } else {
+    $('#revokeBtn').disabled = false;
+    toast('撤回没成功，稍后再试', true);
+  }
+});
+
+$('#manageBtn').addEventListener('click', async () => {
+  const url = $('#manageBtn').dataset.url;
+  if (!url) return;
+  try { await navigator.clipboard.writeText(url); toast('管理链接已复制，存好可以用它撤回'); }
+  catch { toast('复制失败，长按选中管理链接吧', true); }
+});
+
+function resetCompose() {
   if (state.busy) return;
   fx.clear();
   letter.value = '';
   toName.textContent = ''; fromName.textContent = '';
   state.photo = null;
   state.theme = 'leaves';
+  state.remote = null;
+  state.sealed = null;
   paintAll();
   sharePanel.hidden = true;
+  sharePanel.classList.remove('revoked');
+  shareOpts.hidden = false;
+  shareLink.hidden = true;
+  $('#sharePass').value = '';
+  document.querySelectorAll('#sharePanel .chip').forEach(c => {
+    const on = c.dataset.exp === '30d';
+    c.classList.toggle('is-on', on);
+    c.setAttribute('aria-pressed', String(on));
+  });
+  state.expires = '30d';
   cardBox.classList.remove('hanging');
   cardBox.style.top = '';
   app.dataset.phase = 'edit';
@@ -464,7 +625,9 @@ $('#againBtn').addEventListener('click', () => {
   layout();
   window.scrollTo(0, 0);
   fx.ambient(byId(state.theme));
-});
+}
+$('#againBtn').addEventListener('click', resetCompose);
+$('#againBtn2').addEventListener('click', resetCompose);
 
 /* ---------- 阅读端 ---------- */
 function readPayload() {
@@ -477,18 +640,133 @@ function readPayload() {
   } catch { return { kind: 'bad' }; }
 }
 
-/* 链接被聊天软件截断、或者复制时少了一截：别让人对着空白页发呆 */
-function showBroken() {
+/* 各种"打不开"都收在这里，别让人对着空白页发呆 */
+const GONE = {
+  missing: ['这封信没能打开', '链接可能不完整，或者这封信已经不在了。'],
+  revoked: ['这封信被撤回了', '写信的人把链接收回去了，现在打不开了。'],
+  expired: ['这封信过期了', '它只保留到写信人设定的时间。'],
+  limit: ['这封信已经看过了', '写信的人把它设成了只能打开一次。'],
+  offline: ['网络没接通', '检查一下网络，再刷新一次试试。'],
+  old: ['浏览器有点旧', '这封信在你的浏览器里解密，请换新版 Chrome 或 Safari 打开。'],
+};
+
+function showGone(kind) {
+  const [title, note] = GONE[kind] || GONE.missing;
   state.mode = 'broken';
   app.dataset.mode = 'broken';
   app.dataset.phase = 'broken';
   cardBox.style.display = 'none';
   dock.hidden = true;
   under.hidden = true;
+  sharePanel.hidden = true;
+  lockPanel.hidden = true;
   $('#aboutBtn').hidden = true;
   document.querySelector('.wordmark').hidden = true;
-  $('#broken').hidden = false;
+  const box = $('#broken');
+  box.querySelector('.broken-title').textContent = title;
+  box.querySelector('.broken-note').textContent = note;
+  box.hidden = false;
 }
+
+function showBroken() {
+  showGone('missing');
+  $('#broken').querySelector('.broken-note').textContent =
+    '链接可能被聊天软件截断，或者复制的时候少了一截。可以让对方重发一次，也可以自己写一封。';
+}
+
+/* ---------- 短链阅读：/s/xxxx ---------- */
+function shortId() {
+  const m = location.pathname.match(/\/s\/([a-z0-9]{6,16})\/?$/);
+  return m ? m[1] : null;
+}
+
+async function gunzipText(buf) {
+  if (typeof DecompressionStream !== 'function') throw new Error('no DecompressionStream');
+  const stream = new Blob([buf]).stream().pipeThrough(new DecompressionStream('gzip'));
+  return new Response(stream).text();
+}
+
+async function bootShort(id) {
+  state.mode = 'read';
+  app.dataset.mode = 'read';
+  app.dataset.phase = 'read';
+  dock.hidden = true;
+  under.hidden = true;
+  sharePanel.hidden = true;
+
+  let res;
+  try { res = await fetch('/api/letters/' + id, { cache: 'no-store' }); }
+  catch { return showGone('offline'); }
+
+  if (!res.ok) {
+    let err = {};
+    try { err = await res.json(); } catch { }
+    return showGone(err.error || 'missing');
+  }
+
+  let meta = {};
+  try { meta = JSON.parse(decodeURIComponent(res.headers.get('x-letter-meta') || '%7B%7D')); } catch { }
+  state.meta = meta;
+  state.theme = byId(meta.t).id;
+  $('#aboutBtn').hidden = true;
+
+  if (meta.x) {
+    // 上锁的信：封面留着，像一只还没拆开的信封，锁面板压在它上面
+    try {
+      state.sealed = JSON.parse(await gunzipText(await res.arrayBuffer()));
+    } catch { return showGone('old'); }
+    paintAll();
+    showLock();
+    return;
+  }
+
+  card.classList.add('gone');
+  card.style.opacity = '0';
+
+  try {
+    const data = JSON.parse(await gunzipText(await res.arrayBuffer()));
+    await bootReader(data);
+  } catch {
+    showGone('old');
+  }
+}
+
+function showLock() {
+  lockPanel.hidden = false;
+  lockErr.hidden = true;
+  lockPass.value = '';
+  setTimeout(() => { try { lockPass.focus({ preventScroll: true }); } catch { } }, 220);
+}
+
+let unlocking = false;
+async function unlock() {
+  if (unlocking || !state.sealed) return;
+  const pass = lockPass.value.trim();
+  if (!pass) { lockPass.focus(); return; }
+  if (!window.crypto || !crypto.subtle) { showGone('old'); return; }
+
+  unlocking = true;
+  const btn = $('#unlockBtn');
+  btn.disabled = true;
+  btn.textContent = '正在打开…';
+  try {
+    const data = JSON.parse(await decryptPayload(state.sealed, pass));
+    lockPanel.hidden = true;
+    await bootReader(data);
+  } catch {
+    lockErr.hidden = false;
+    lockPanel.classList.remove('shake');
+    void lockPanel.offsetWidth;
+    lockPanel.classList.add('shake');
+    lockPass.select();
+  } finally {
+    unlocking = false;
+    btn.disabled = false;
+    btn.textContent = '打开';
+  }
+}
+$('#unlockBtn').addEventListener('click', unlock);
+lockPass.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); unlock(); } });
 
 async function bootReader(data) {
   state.mode = 'read';
@@ -624,6 +902,9 @@ window.visualViewport?.addEventListener('resize', () => { layout(); });
   paintThumbs();
   paintAll();
   layout();
+
+  const sid = shortId();
+  if (sid) { await bootShort(sid); return; }
 
   const res = readPayload();
   if (res.kind === 'ok') { await bootReader(res.data); return; }

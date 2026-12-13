@@ -2,7 +2,7 @@
    页面和脚本走 network-first（保证一改就能看到），
    字体和图片走 cache-first（它们最大、也最少变）。 */
 
-const CACHE = 'shuxin-v2';
+const CACHE = 'shuxin-v3';
 const PRECACHE = [
   './',
   './index.html',
@@ -59,5 +59,7 @@ self.addEventListener('fetch', e => {
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
+  // 短链和接口是动态内容，交给网络，不进缓存
+  if (url.pathname.startsWith('/api/') || /^\/s\/[a-z0-9]+/.test(url.pathname)) return;
   e.respondWith(isAsset(url.pathname) ? cacheFirst(req) : networkFirst(req));
 });
