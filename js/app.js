@@ -21,6 +21,10 @@ const readDock = $('#readDock');
 const doneBtn = $('#doneBtn');
 const fx = new Fx($("#fx"), $("#fx2"));
 
+/* 系统开了"减少动态效果"：CSS 那边已经停掉动画，画布这边也要配合 */
+const REDUCE = window.matchMedia('(prefers-reduced-motion: reduce)');
+const still = () => REDUCE.matches;
+
 
 const state = {
   mode: 'compose',
@@ -60,9 +64,21 @@ function layout() {
   const vh = vv ? vv.height : window.innerHeight;
   const vw = vv ? vv.width : window.innerWidth;
   const typing = state.phase === 'writing';
-  const reserve = typing ? 128 : 300;
-  const s = Math.max(.52, Math.min((vw - 52) / 300, (vh - reserve) / 400, 1));
+  // 横屏时上下空间很窄，把工具栏挪到右侧，卡片可以占满高度
+  const landscape = vw > vh && vh < 560;
+  const reserve = landscape ? 52 : (typing ? 128 : 300);
+  const floor = landscape ? .36 : .52;
+  const s = Math.max(floor, Math.min((vw - 52) / 300, (vh - reserve) / 400, 1));
   app.style.setProperty('--s', s.toFixed(3));
+
+  // 软键盘弹起来会吃掉下半屏：把卡片抬到还看得见的那一半里
+  const kb = vv && vv.height < window.innerHeight - 80;
+  if (kb) {
+    const center = ((vv.offsetTop || 0) + vv.height / 2) / window.innerHeight * 100;
+    app.style.setProperty('--card-top', Math.max(24, center).toFixed(2) + '%');
+  } else {
+    app.style.removeProperty('--card-top');
+  }
   return s;
 }
 
@@ -143,6 +159,9 @@ function placeCaretEnd(el) {
 }
 
 /* ---------- 写信 ---------- */
+/* 字号从 12px 一路缩到 9px；行高在 CSS 里写成相对值，会跟着一起缩，
+   所以缩字号真的能多放字。极端情况（比如整篇回车）再兜底截断，避免看起来被裁掉。 */
+let fullWarned = false;
 function fitText() {
   letter.style.fontSize = '12px';
   let size = 12;
@@ -150,13 +169,19 @@ function fitText() {
     size -= .5;
     letter.style.fontSize = size + 'px';
   }
-  return letter.scrollHeight <= letter.clientHeight + 4;
+  let guard = 0;
+  while (letter.scrollHeight > letter.clientHeight + 1 && letter.value.length > 1 && guard++ < 400) {
+    letter.value = letter.value.slice(0, -1);
+  }
+  return letter.scrollHeight <= letter.clientHeight + 1;
 }
 function letterText() { return letter.value.replace(/\s+$/, ''); }
 
 letter.addEventListener('input', () => {
   if (letter.value.length > 300) letter.value = letter.value.slice(0, 300);
-  fitText();
+  const ok = fitText();
+  if (!ok && !fullWarned) { fullWarned = true; toast('这张纸写满了', false, 2200); }
+  if (ok) fullWarned = false;
 });
 letter.addEventListener('paste', e => {
   e.preventDefault();
@@ -190,8 +215,10 @@ document.querySelectorAll('.swatch[data-theme]').forEach(btn => {
     own.classList.remove('has-photo');
     own.querySelector('img')?.remove();
     paintAll();
-    const el = frontArt;
-    el.animate([{ opacity: .35, transform: 'scale(1.02)' }, { opacity: 1, transform: 'scale(1)' }], { duration: 320, easing: 'ease-out' });
+    if (!still()) {
+      const el = frontArt;
+      el.animate([{ opacity: .35, transform: 'scale(1.02)' }, { opacity: 1, transform: 'scale(1)' }], { duration: 320, easing: 'ease-out' });
+    }
   });
 });
 
@@ -330,8 +357,18 @@ function showShare() {
   sharePanel.hidden = false;
   shareUrl.hidden = true;
   shareNote.textContent = '这封信长成一棵树了，把链接发给朋友吧';
-  $('#copyBtn').textContent = 'Share';
+  $('#copyBtn').textContent = '分享';
   hint.hidden = true;
+}
+
+/* 照片写进链接前重新编码：像素画用 PNG 通常更小，
+   但抖动噪点多的图 JPEG 会短很多，两种都试一下取短的。 */
+function encodePhoto(canvas) {
+  try {
+    const png = canvas.toDataURL('image/png');
+    const jpg = canvas.toDataURL('image/jpeg', .86);
+    return jpg.length < png.length ? jpg : png;
+  } catch { return canvas.toDataURL('image/png'); }
 }
 
 function makeLink() {
@@ -341,7 +378,7 @@ function makeLink() {
     to: toName.textContent.trim(),
     from: fromName.textContent.trim(),
     m: letterText(),
-    p: state.photo ? state.photo.canvas.toDataURL('image/png') : '',
+    p: state.photo ? encodePhoto(state.photo.canvas) : '',
   };
   return location.origin + location.pathname + '#l=' + b64encode(JSON.stringify(payload));
 }
@@ -350,19 +387,28 @@ $('#copyBtn').addEventListener('click', async () => {
   const url = makeLink();
   shareUrl.value = url;
   shareUrl.hidden = false;
-  let ok = false;
-  try {
-    if (navigator.share && matchMedia('(pointer:coarse)').matches) {
+
+  if (navigator.share && matchMedia('(pointer:coarse)').matches) {
+    try {
       await navigator.share({ title: '见信如树', text: '给你写了一封信，长在树上。', url });
-      ok = true;
+      toast('已经分享出去了');
+      $('#copyBtn').textContent = '再分享一次';
+      shareNote.textContent = '已经分享出去了。对方打开时，树会重新长一遍。';
+      return;
+    } catch (err) {
+      // 用户在系统面板里点了取消：不偷偷复制，也不弹"已复制"
+      if (err && err.name === 'AbortError') {
+        shareNote.textContent = '取消了分享。链接就在下面，也可以自己复制。';
+        return;
+      }
     }
-  } catch { }
-  if (!ok) {
-    try { await navigator.clipboard.writeText(url); ok = true; }
-    catch {
-      shareUrl.focus(); shareUrl.select();
-      ok = document.execCommand('copy');
-    }
+  }
+
+  let ok = false;
+  try { await navigator.clipboard.writeText(url); ok = true; }
+  catch {
+    try { shareUrl.focus(); shareUrl.select(); ok = document.execCommand('copy'); }
+    catch { ok = false; }
   }
   if (ok) {
     toast('链接已复制，发给朋友吧');
@@ -397,14 +443,27 @@ $('#againBtn').addEventListener('click', () => {
 });
 
 /* ---------- 阅读端 ---------- */
-function parsePayload() {
+function readPayload() {
   const m = location.hash.match(/#l=(.+)$/);
-  if (!m) return null;
+  if (!m) return { kind: 'none' };
   try {
-    const data = JSON.parse(b64decode(m[1]));
-    if (!data || !data.m) return null;
-    return data;
-  } catch { return null; }
+    const data = JSON.parse(b64decode(decodeURIComponent(m[1])));
+    if (!data || typeof data.m !== 'string' || !data.m.trim()) return { kind: 'bad' };
+    return { kind: 'ok', data };
+  } catch { return { kind: 'bad' }; }
+}
+
+/* 链接被聊天软件截断、或者复制时少了一截：别让人对着空白页发呆 */
+function showBroken() {
+  state.mode = 'broken';
+  app.dataset.mode = 'broken';
+  app.dataset.phase = 'broken';
+  cardBox.style.display = 'none';
+  dock.hidden = true;
+  under.hidden = true;
+  $('#aboutBtn').hidden = true;
+  document.querySelector('.wordmark').hidden = true;
+  $('#broken').hidden = false;
 }
 
 async function bootReader(data) {
@@ -428,8 +487,13 @@ async function bootReader(data) {
   }
   paintAll();
 
-  toName.textContent = data.to || '';
-  fromName.textContent = data.from || '';
+  // 收信人 / 署名留空时不要露出"名字""你的名字"这种占位符
+  const to = (data.to || '').trim();
+  const from = (data.from || '').trim();
+  toName.textContent = to || '朋友';
+  fromName.textContent = from;
+  const sign = document.querySelector('.writing .sign');
+  if (sign) sign.hidden = !from;
   letter.value = data.m;
   fitText();
   setFlipped(false);
@@ -465,6 +529,7 @@ function openLetter() {
   cardBox.classList.remove('hanging');
   cardBox.style.top = '';
   layout();
+  if (still()) { setFlipped(true); readDock.hidden = false; return; }
   setTimeout(() => setFlipped(true), 260);
   setTimeout(() => { readDock.hidden = false; }, 900);
 }
@@ -488,7 +553,7 @@ $('#help').addEventListener('click', e => { if (e.target.id === 'help') $('#help
 /* 指针倾斜 */
 let tiltRAF = 0;
 window.addEventListener('pointermove', e => {
-  if (e.pointerType !== 'mouse') return;
+  if (e.pointerType !== 'mouse' || still()) return;
   const nx = (e.clientX / window.innerWidth - .5) * 2;
   const ny = (e.clientY / window.innerHeight - .5) * 2;
   cancelAnimationFrame(tiltRAF);
@@ -510,12 +575,19 @@ window.visualViewport?.addEventListener('resize', () => { layout(); });
 
 /* 启动 */
 (async function boot() {
+  // 二次打开走本地缓存，字体（几百 KB）不用再下一次
+  if ('serviceWorker' in navigator && location.protocol === 'https:') {
+    navigator.serviceWorker.register('./sw.js').catch(() => { });
+  }
   try { await document.fonts.load('12px "Fusion Pixel"'); } catch { }
   paintThumbs();
   paintAll();
   layout();
-  const data = parsePayload();
-  if (data) { await bootReader(data); return; }
+
+  const res = readPayload();
+  if (res.kind === 'ok') { await bootReader(res.data); return; }
+  if (res.kind === 'bad') { showBroken(); return; }
+
   letter.value = '';
   fitText();
   setFlipped(false);

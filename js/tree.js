@@ -40,9 +40,39 @@ export class Fx {
     this.last = 0;
     this.leaves = [];
     this.onDone = null;
+
+    this.mq = window.matchMedia('(prefers-reduced-motion: reduce)');
+    this.reduce = this.mq.matches;
+    this.mq.addEventListener?.('change', () => {
+      this.reduce = this.mq.matches;
+      if (this.reduce) { this.stop(); this.paintOnce(); }
+      else this.start();
+    });
+
     this.resize();
     this.loop = this.loop.bind(this);
+    if (!this.reduce) this.start();
+  }
+
+  start() {
+    if (this.raf) return;
+    this.last = 0;
     this.raf = requestAnimationFrame(this.loop);
+  }
+
+  stop() {
+    if (this.raf) cancelAnimationFrame(this.raf);
+    this.raf = 0;
+  }
+
+  /* 静态重绘一帧：减少动效时用这个代替持续渲染 */
+  paintOnce() {
+    if (!this.ctx) return;
+    this.ctx.clearRect(0, 0, this.w, this.h);
+    this.fctx?.clearRect(0, 0, this.w, this.h);
+    const now = performance.now();
+    if (this.mode === 'tree') this.drawTree(now, this.ctx);
+    else if (this.mode === 'shred') this.drawShred(now, this.ctx);
   }
 
   resize() {
@@ -62,7 +92,10 @@ export class Fx {
       this.fctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
       this.fctx.imageSmoothingEnabled = false;
     }
-    if (this.scene && this.mode === 'tree') this.scene.dirty = true;
+    if (this.scene && this.mode === 'tree') {
+      this.scene.dirty = true;
+      if (this.reduce) this.paintOnce();
+    }
   }
 
   clear() {
@@ -76,6 +109,8 @@ export class Fx {
 
   /* 把卡片撕成纸条，收成一堆 */
   shred({ rect, source, theme, seed = 1 }) {
+    // 开了"减少动态效果"就不播撕纸，直接跳到土里的纸堆
+    if (this.reduce) return Promise.resolve();
     const R = rng(seed + 11);
     const n = 13;
     const stripH = source.height / n;
@@ -183,10 +218,14 @@ export class Fx {
     }
 
     this.mode = 'tree';
-    this.t0 = performance.now();
+    // 减少动效时把时间拨到"已经长完"，静态画一帧就结束
+    this.t0 = this.reduce ? performance.now() - 4000 : performance.now();
     this.scene = { theme, seed, baseX: bx, baseY: by, segs, leaves, pal, grownAt: 0, H };
     this.leaves = [];
-    return new Promise(res => { this.onGrowDone = res; });
+    return new Promise(res => {
+      this.onGrowDone = res;
+      if (this.reduce) this.paintOnce();
+    });
   }
 
   setSceneBase(baseX, baseY) {
@@ -195,6 +234,7 @@ export class Fx {
     this.scene.baseX = baseX; this.scene.baseY = baseY;
     this.scene.segs.forEach(s => { s.x1 += dx; s.x2 += dx; s.y1 += dy; s.y2 += dy; });
     this.scene.leaves.forEach(l => { l.x += dx; l.y += dy; });
+    if (this.reduce) this.paintOnce();
   }
 
   loop(now) {
@@ -301,28 +341,29 @@ export class Fx {
     }
 
     // 叶（一部分画在卡片前面，让信像被叶子包住）
-    const sway = Math.sin(this.time * .9) * .9;
+    const T = this.reduce ? 0 : this.time;
+    const sway = Math.sin(T * .9) * .9;
     for (const l of sc.leaves) {
       if (p <= l.t) continue;
       const c2 = l.front && this.fctx ? this.fctx : ctx;
       const pop = clamp((p - l.t) / .08);
       const s = Math.round(l.s * (0.5 + pop * .5));
-      const x = Math.round(l.x + Math.sin(this.time * 1.1 + l.ph) * l.amp * sway);
-      const y = Math.round(l.y + Math.cos(this.time * .8 + l.ph) * l.amp * .6);
+      const x = Math.round(l.x + Math.sin(T * 1.1 + l.ph) * l.amp * sway);
+      const y = Math.round(l.y + Math.cos(T * .8 + l.ph) * l.amp * .6);
       c2.fillStyle = l.c;
       c2.fillRect(x, y, s * 2, s * 2);
       if (s > 1) { c2.fillStyle = sc.pal[4]; c2.fillRect(x, y + s * 2 - 2, s * 2, 2); }
     }
 
     // 树上偶尔飘下的叶子
-    if (pulse && Math.random() < .02) {
+    if (pulse && !this.reduce && Math.random() < .02) {
       this.leaves.push({ x: sc.baseX + (Math.random() - .5) * 200, y: sc.baseY - 140 - Math.random() * 120, vy: .2 + Math.random() * .3, ph: Math.random() * 6.28, c: sc.pal[2] });
     }
     for (let i = this.leaves.length - 1; i >= 0; i--) {
       const l = this.leaves[i];
       l.vy += .012;
       l.y += l.vy;
-      l.x += Math.sin(this.time * 1.4 + l.ph) * .7;
+      l.x += Math.sin(T * 1.4 + l.ph) * .7;
       ctx.fillStyle = l.c;
       ctx.fillRect(l.x, l.y, 3, 3);
       if (l.y > this.h + 10) this.leaves.splice(i, 1);

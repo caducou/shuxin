@@ -88,7 +88,7 @@ body::after{
 .fx-front{z-index:5}
 
 .card-box{
-  position:absolute;left:50%;top:43.5%;z-index:2;
+  position:absolute;left:50%;top:var(--card-top,43.5%);z-index:2;
   pointer-events:none;
   width:calc(300px * var(--s));height:calc(400px * var(--s));
   transform:translate(-50%,-50%);
@@ -145,8 +145,11 @@ body::after{
   padding:0 1px;
 }
 .writing .name:empty::before{
-  content:attr(data-ph);color:rgba(38,40,44,.34);
+  content:attr(data-ph);color:rgba(38,40,44,.58);
 }
+/* 阅读端不显示占位符，空白就是空白 */
+.app[data-mode="read"] .writing .name:empty::before{content:none}
+.app[data-mode="read"] .writing .name:empty{min-width:0}
 .writing .name:focus{background:rgba(255,255,255,.45);border-bottom-color:rgba(38,40,44,.28)}
 .writing .body-wrap{
   position:absolute;left:30px;top:96px;width:242px;height:220px;
@@ -155,10 +158,11 @@ body::after{
   width:100%;height:100%;display:block;
   font:inherit;color:inherit;letter-spacing:inherit;
   background:transparent;border:0;resize:none;outline:none;padding:0;
-  line-height:20px;overflow:hidden;pointer-events:auto;
+  /* 行高跟着字号走：正文缩到 9px 时行高同步收缩，纸面的可容纳字数才不会变少 */
+  line-height:1.66;overflow:hidden;pointer-events:auto;
   caret-color:#26282c;
 }
-#letter::placeholder{color:rgba(38,40,44,.32)}
+#letter::placeholder{color:rgba(38,40,44,.58)}
 #letter::-webkit-scrollbar{display:none}
 .writing .sign{
   position:absolute;right:30px;bottom:64px;
@@ -259,6 +263,21 @@ body::after{
 }
 .share-actions{display:flex;gap:10px}
 
+/* 链接损坏 */
+.broken{
+  position:absolute;z-index:7;left:50%;top:50%;transform:translate(-50%,-50%);
+  width:min(88vw,360px);
+  display:flex;flex-direction:column;align-items:center;gap:10px;
+  padding:28px 24px 22px;border-radius:20px;text-align:center;
+  background:rgba(255,255,255,.7);
+  -webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px);
+  box-shadow:0 20px 50px rgba(24,26,30,.12),inset 0 0 0 1px rgba(255,255,255,.7);
+  animation:rise .5s var(--ease) both;
+}
+.broken-title{font-size:15px;letter-spacing:.14em;text-indent:.14em}
+.broken-note{font-size:12px;line-height:1.9;color:var(--ink-soft);margin-bottom:6px}
+.broken .pill{height:44px}
+
 .read-dock{
   position:absolute;z-index:6;left:0;right:0;bottom:max(34px,calc(env(safe-area-inset-bottom) + 24px));
   display:flex;justify-content:center;gap:10px;
@@ -297,7 +316,7 @@ body::after{
 .help .pill{width:100%;height:42px}
 
 /* ---------- states ---------- */
-.app[data-phase="writing"] .card-box{top:43%}
+.app[data-phase="writing"] .card-box{top:var(--card-top,43%)}
 .app[data-phase="tree"] .wordmark{opacity:0}
 
 @media (max-width:360px){
@@ -354,12 +373,36 @@ body::after{
 .finish{
   position:absolute;z-index:9;
   right:0;top:-56px;
-  height:42px;width:88px;padding:0 18px;border-radius:21px;
+  height:42px;min-width:92px;width:auto;padding:0 20px;border-radius:21px;
   pointer-events:auto;
   animation:rise .4s var(--ease) both;
 }
 @media (min-width:640px) and (min-height:700px){
-  .finish{top:-64px;height:48px;min-width:88px;border-radius:24px}
+  .finish{top:-64px;height:48px;min-width:92px;border-radius:24px}
+}
+
+/* ---------- 横屏：卡片居中偏左，按钮竖排在右侧，封面在右下 ---------- */
+@media (max-height:560px) and (orientation:landscape){
+  .card-box{left:32%;top:var(--card-top,50%)}
+  .app[data-phase="writing"] .card-box{top:var(--card-top,50%)}
+  .under{
+    left:calc(32% + 150px * var(--s) + 16px);
+    top:50%;transform:translateY(-50%);
+    flex-direction:column;gap:8px;
+  }
+  .under .pill{height:40px;border-radius:20px}
+  .under .pill.round{width:40px;min-width:40px}
+  .dock{
+    left:auto;right:max(16px,env(safe-area-inset-right));
+    top:50%;bottom:auto;transform:translateY(-50%);
+  }
+  .tools{padding:0}
+  .fronts{grid-template-columns:repeat(4,40px);gap:8px}
+  .wordmark{display:none}
+  .hint{bottom:max(10px,env(safe-area-inset-bottom))}
+  .share{bottom:max(12px,env(safe-area-inset-bottom))}
+  /* 上方的空间不够，把"写好了"挪到卡片右侧 */
+  .finish{left:calc(100% + 12px);right:auto;top:0;bottom:auto}
 }
 
 /* ---------- 宽屏：卡片偏左，封面竖排成一列 ---------- */
