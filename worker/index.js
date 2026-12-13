@@ -5,7 +5,9 @@
 
 const ID_ALPHABET = '23456789abcdefghijkmnpqrstuvwxyz';
 const EXPIRES = { '1d': 86400, '7d': 604800, '30d': 2592000, never: null };
-const MAX_PAYLOAD = 400000;      // 字符数，约 300KB 以内
+const THEMES = new Set(['leaves', 'petals', 'ginkgo', 'maple', 'snow', 'wave']);
+const MAX_PAYLOAD = 400000;      // UTF-8 字节数，约 400KB
+const MAX_VIEWS = 99;            // "最多打开 N 次"的上限
 const RATE_LIMIT = 15;           // 同一 IP 每小时最多创建 15 封
 const KEEP_AFTER_EXPIRY = 30 * 86400;
 
@@ -45,20 +47,75 @@ async function readJson(req) {
   try { return await req.json(); } catch { return null; }
 }
 
+/* 写入前先确认这是一封能打开的信：
+   普通信件要有非空正文，加密信件要有完整的密文信封，
+   主题、照片格式也一并校验，别存进去一条打不开的记录。 */
+function validatePayload(payload, enc) {
+  let data;
+  try { data = JSON.parse(payload); } catch { return 'bad_payload'; }
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return 'bad_payload';
+
+  if (enc) {
+    if (data.enc !== 1) return 'bad_payload';
+    if (typeof data.s !== 'string' || typeof data.i !== 'string' || typeof data.d !== 'string') return 'bad_payload';
+    if (!data.s || !data.i || !data.d) return 'bad_payload';
+    return null;
+  }
+
+  if (typeof data.m !== 'string' || !data.m.trim()) return 'bad_payload';
+  if (data.m.length > 5000) return 'bad_payload';
+  if (data.t !== undefined && (typeof data.t !== 'string' || !THEMES.has(data.t))) return 'bad_payload';
+  if (data.to !== undefined && typeof data.to !== 'string') return 'bad_payload';
+  if (data.from !== undefined && typeof data.from !== 'string') return 'bad_payload';
+  if (data.p) {
+    if (typeof data.p !== 'string') return 'bad_payload';
+    if (!/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(data.p)) return 'bad_payload';
+  }
+  return null;
+}
+
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
-/* 只取元数据，不下载正文：list 的返回里带 metadata */
+/* /s 页要的只是标题和摘要，所以单独存一份很小的 meta:<id>：
+   list() 是最终一致、还可能慢半拍，读单个 key 稳得多，也不用把正文拉下来。 */
 async function metaOf(env, id) {
-  const res = await env.LETTERS.list({ prefix: 'letter:' + id, limit: 1 });
-  const k = res.keys.find(x => x.name === 'letter:' + id);
-  return k ? k.metadata || null : null;
+  const brief = await env.LETTERS.get('meta:' + id);
+  if (brief) {
+    try { return JSON.parse(brief); } catch { }
+  }
+  // 早期创建的信没有 meta:<id>，退回 KV 元数据（会顺带读正文，只发生在旧链接上）
+  const got = await env.LETTERS.getWithMetadata('letter:' + id, 'arrayBuffer');
+  return got.metadata || null;
 }
 
 /* ---------- 创建 ---------- */
 async function createLetter(req, env, ctx) {
   const body = await readJson(req);
   if (!body || typeof body.payload !== 'string' || !body.payload) return json({ error: 'bad_request' }, 400);
+
+  // 先按字符数挡一次（UTF-8 的字节数只会更多），再按真实字节数算
   if (body.payload.length > MAX_PAYLOAD) return json({ error: 'too_large' }, 413);
+  if (new TextEncoder().encode(body.payload).length > MAX_PAYLOAD) return json({ error: 'too_large' }, 413);
+
+  const enc = body.enc ? 1 : 0;
+  const bad = validatePayload(body.payload, enc);
+  if (bad) return json({ error: bad }, 400);
+
+  // 有效期只认白名单：不认识的值直接拒绝，绝不静默变成"永久"
+  const expKey = body.expires === undefined ? '30d' : body.expires;
+  if (typeof expKey !== 'string' || !Object.prototype.hasOwnProperty.call(EXPIRES, expKey)) {
+    return json({ error: 'bad_expires' }, 400);
+  }
+
+  const theme = body.theme === undefined ? 'leaves' : body.theme;
+  if (typeof theme !== 'string' || !THEMES.has(theme)) return json({ error: 'bad_theme' }, 400);
+
+  let maxViews = null;
+  if (body.maxViews !== undefined && body.maxViews !== null && body.maxViews !== 0) {
+    const n = Number(body.maxViews);
+    if (!Number.isInteger(n) || n < 1 || n > MAX_VIEWS) return json({ error: 'bad_max_views' }, 400);
+    maxViews = n;
+  }
 
   // 轻量限流：同一 IP 每小时最多创建若干封，挡一下脚本刷
   const ip = req.headers.get('cf-connecting-ip') || 'local';
@@ -69,17 +126,16 @@ async function createLetter(req, env, ctx) {
   ctx.waitUntil(env.LETTERS.put(bucket, String(used + 1), { expirationTtl: 3600 * 2 }));
 
   const now = Math.floor(Date.now() / 1000);
-  const span = EXPIRES[body.expires];
-  const expiresAt = span === undefined || span === null ? null : now + span;
-  const enc = body.enc ? 1 : 0;
+  const span = EXPIRES[expKey];
+  const expiresAt = span === null ? null : now + span;
   const ownerKey = body.owner && /^[a-f0-9]{16,64}$/i.test(body.owner) ? body.owner : randomHex(24);
 
   const meta = {
     c: now,
     e: expiresAt,
-    m: Number(body.maxViews) > 0 ? Number(body.maxViews) : null,
+    m: maxViews,
     x: enc,
-    t: typeof body.theme === 'string' ? body.theme.slice(0, 12) : 'leaves',
+    t: theme,
     o: await sha256hex(ownerKey),
   };
 
@@ -95,9 +151,13 @@ async function createLetter(req, env, ctx) {
 
   const id = randomId(8);
   const value = await gzip(body.payload);
-  const opts = { metadata: meta };
-  if (expiresAt) opts.expiration = expiresAt + KEEP_AFTER_EXPIRY;
-  await env.LETTERS.put('letter:' + id, value, opts);
+  const keep = expiresAt ? { expiration: expiresAt + KEEP_AFTER_EXPIRY } : {};
+  const brief = { c: now, e: expiresAt, x: enc, t: theme, to: meta.to, f: meta.f, s: meta.s };
+
+  await Promise.all([
+    env.LETTERS.put('letter:' + id, value, { metadata: meta, ...keep }),
+    env.LETTERS.put('meta:' + id, JSON.stringify(brief), keep),
+  ]);
 
   const origin = new URL(req.url).origin;
   return json({
@@ -106,10 +166,13 @@ async function createLetter(req, env, ctx) {
     manage: origin + '/m/' + id + '#k=' + ownerKey,
     key: ownerKey,
     expiresAt,
+    maxViews,
   });
 }
 
-/* ---------- 读取 ---------- */
+/* ---------- 读取 ----------
+   GET 只负责把信交出去，不计数：聊天软件的预览抓取、刷新、
+   加密信输错密码，都不应该消耗"只看一次"的机会。 */
 async function readLetter(id, req, env, ctx) {
   const got = await env.LETTERS.getWithMetadata('letter:' + id, 'arrayBuffer');
   const meta = got.metadata;
@@ -122,11 +185,7 @@ async function readLetter(id, req, env, ctx) {
   const views = Number(await env.LETTERS.get('views:' + id)) || 0;
   if (meta.m && views >= meta.m) return json({ error: 'limit' }, 410);
 
-  const vOpts = {};
-  if (meta.e) vOpts.expiration = meta.e + KEEP_AFTER_EXPIRY;
-  ctx.waitUntil(env.LETTERS.put('views:' + id, String(views + 1), vOpts));
-
-  const head = { x: meta.x, t: meta.t, c: meta.c, e: meta.e, v: views + 1, m: meta.m };
+  const head = { x: meta.x, t: meta.t, c: meta.c, e: meta.e, v: views, m: meta.m };
   return new Response(got.value, {
     headers: {
       'content-type': 'application/octet-stream',
@@ -138,6 +197,28 @@ async function readLetter(id, req, env, ctx) {
   });
 }
 
+/* ---------- 记一次打开 ----------
+   由前端在信真正展示出来之后调用，所以密码错的尝试不会计数。
+   KV 的读改写不是原子的：同一秒并发打开可能多记一次或少记一次，
+   次数只当"大约"用；要严格计数得换 Durable Object。 */
+async function openLetter(id, env) {
+  const got = await env.LETTERS.getWithMetadata('letter:' + id, 'arrayBuffer');
+  const meta = got.metadata;
+  if (!got.value || !meta) return json({ error: 'missing' }, 404);
+  if (meta.r) return json({ error: 'revoked' }, 410);
+
+  const now = Math.floor(Date.now() / 1000);
+  if (meta.e && now > meta.e) return json({ error: 'expired' }, 410);
+
+  const views = Number(await env.LETTERS.get('views:' + id)) || 0;
+  if (meta.m && views >= meta.m) return json({ error: 'limit' }, 410);
+
+  const next = views + 1;
+  const vOpts = meta.e ? { expiration: meta.e + KEEP_AFTER_EXPIRY } : {};
+  await env.LETTERS.put('views:' + id, String(next), vOpts);
+  return json({ views: next, maxViews: meta.m });
+}
+
 /* ---------- 撤回 ---------- */
 async function revokeLetter(id, req, env) {
   const body = await readJson(req);
@@ -147,16 +228,18 @@ async function revokeLetter(id, req, env) {
   if (await sha256hex(key) !== got.metadata.o) return json({ error: 'forbidden' }, 403);
 
   const opts = { metadata: { ...got.metadata, r: 1 } };
-  if (got.metadata.e) opts.expiration = got.metadata.e + KEEP_AFTER_EXPIRY;
+  // 永久的信撤回后也要有个清理期限，不然会一直留在 KV 里
+  opts.expiration = (got.metadata.e || Math.floor(Date.now() / 1000)) + KEEP_AFTER_EXPIRY;
   await env.LETTERS.put('letter:' + id, got.value, opts);
   return json({ ok: true });
 }
 
 /* ---------- 管理 ---------- */
-async function manageLetter(id, url, env) {
+async function manageLetter(id, req, env) {
+  const body = await readJson(req);
+  const key = body && typeof body.key === 'string' ? body.key : '';
   const got = await env.LETTERS.getWithMetadata('letter:' + id, 'arrayBuffer');
   if (!got.value || !got.metadata) return json({ error: 'missing' }, 404);
-  const key = url.searchParams.get('key') || '';
   if (await sha256hex(key) !== got.metadata.o) return json({ error: 'forbidden' }, 403);
 
   const views = Number(await env.LETTERS.get('views:' + id)) || 0;
@@ -211,6 +294,8 @@ async function letterPage(id, url, env, req) {
       'cache-control': 'no-store',
       'referrer-policy': 'no-referrer',
       'x-content-type-options': 'nosniff',
+      'x-frame-options': 'SAMEORIGIN',
+      'permissions-policy': 'camera=(), microphone=(), geolocation=()',
       'x-robots-tag': 'noindex, nofollow',
     },
   });
@@ -245,6 +330,7 @@ function managePage(id) {
     <dt>状态</dt><dd id="s">—</dd>
     <dt>过期</dt><dd id="e">—</dd>
     <dt>打开次数</dt><dd id="v">—</dd>
+    <dt>次数说明</dt><dd>近似值，用于"只看一次"</dd>
   </dl>
   <button id="revoke">撤回这封信</button>
   <button class="ghost" id="back">回到首页</button>
@@ -256,7 +342,10 @@ const key = decodeURIComponent(location.hash.replace(/^#k=/, ''));
 const $ = s => document.querySelector(s);
 const fmt = t => t ? new Date(t * 1000).toLocaleString('zh-CN') : '永久';
 async function load() {
-  const r = await fetch('/api/letters/' + id + '/manage?key=' + encodeURIComponent(key));
+  // 密钥放在 body 里，不放进 URL：query 会进访问日志和 Referer
+  const r = await fetch('/api/letters/' + id + '/manage', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ key })
+  });
   const d = await r.json().catch(() => ({}));
   if (!r.ok) { $('#msg').textContent = d.error === 'forbidden' ? '管理密钥不对，打不开。' : '这封信已经找不到了。'; $('#revoke').disabled = true; return; }
   $('#c').textContent = fmt(d.createdAt);
@@ -281,6 +370,10 @@ load();
       'content-type': 'text/html; charset=utf-8',
       'cache-control': 'no-store',
       'x-robots-tag': 'noindex',
+      'referrer-policy': 'no-referrer',
+      'x-content-type-options': 'nosniff',
+      'x-frame-options': 'SAMEORIGIN',
+      'permissions-policy': 'camera=(), microphone=(), geolocation=()',
     },
   });
 }
@@ -295,11 +388,14 @@ export default {
     let m = p.match(/^\/api\/letters\/([a-z0-9]{6,16})\/?$/);
     if (m && req.method === 'GET') return readLetter(m[1], req, env, ctx);
 
+    m = p.match(/^\/api\/letters\/([a-z0-9]{6,16})\/opened\/?$/);
+    if (m && req.method === 'POST') return openLetter(m[1], env);
+
     m = p.match(/^\/api\/letters\/([a-z0-9]{6,16})\/revoke\/?$/);
     if (m && req.method === 'POST') return revokeLetter(m[1], req, env);
 
     m = p.match(/^\/api\/letters\/([a-z0-9]{6,16})\/manage\/?$/);
-    if (m && req.method === 'GET') return manageLetter(m[1], url, env);
+    if (m && req.method === 'POST') return manageLetter(m[1], req, env);
 
     m = p.match(/^\/s\/([a-z0-9]{6,16})\/?$/);
     if (m) return letterPage(m[1], url, env, req);
@@ -309,6 +405,13 @@ export default {
 
     if (p.startsWith('/api/')) return json({ error: 'not_found' }, 404);
 
-    return env.ASSETS.fetch(req);
+    // 静态资源也套一层安全头；cache-control 等原有头保持不动
+    const res = await env.ASSETS.fetch(req);
+    const h = new Headers(res.headers);
+    h.set('referrer-policy', 'no-referrer');
+    h.set('x-content-type-options', 'nosniff');
+    h.set('x-frame-options', 'SAMEORIGIN');
+    h.set('permissions-policy', 'camera=(), microphone=(), geolocation=()');
+    return new Response(res.body, { status: res.status, statusText: res.statusText, headers: h });
   },
 };

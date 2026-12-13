@@ -1,5 +1,5 @@
-import { THEMES, CARD, byId, paintCover, paintSwatch, paintPaper, pixelatePhoto } from './art.js?v=21';
-import { Fx } from './tree.js?v=21';
+import { THEMES, CARD, byId, paintCover, paintSwatch, paintPaper, pixelatePhoto } from './art.js?v=24';
+import { Fx } from './tree.js?v=24';
 
 const $ = s => document.querySelector(s);
 const app = $('#app');
@@ -41,6 +41,7 @@ const state = {
   opened: false,
   payload: null,
   expires: '30d',      // 短链有效期
+  maxViews: 0,         // 0 = 不限次数，1 = 只看一次
   remote: null,        // { id, key, manage, locked }
   sealed: null,        // 加密信件的密文包
   meta: null,
@@ -129,6 +130,20 @@ function paintThumbs() {
   });
 }
 
+/* 链接里存的照片通常已经是 120×160 的像素画。
+   再走一遍 pixelatePhoto 会把抖动和暗角叠第二次，所以尺寸对就直接贴。 */
+function photoFromImage(img) {
+  if (img.width === CARD.artW && img.height === CARD.artH) {
+    const c = document.createElement('canvas');
+    c.width = CARD.artW; c.height = CARD.artH;
+    const ctx = c.getContext('2d');
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(img, 0, 0);
+    return c;
+  }
+  return pixelatePhoto(img);
+}
+
 /* ---------- 状态 ---------- */
 function setFlipped(v) {
   state.flipped = v;
@@ -137,7 +152,7 @@ function setFlipped(v) {
   const editable = v && state.mode !== 'read';
   toName.setAttribute('contenteditable', editable ? 'true' : 'false');
   fromName.setAttribute('contenteditable', editable ? 'true' : 'false');
-  letter.style.pointerEvents = editable ? 'auto' : 'none';
+  letter.style.pointerEvents = editable || letter.classList.contains('is-scroll') ? 'auto' : 'none';
   letter.tabIndex = editable ? 0 : -1;
 }
 function toWriting(focus = true) {
@@ -187,18 +202,24 @@ function placeCaretEnd(el) {
 /* 字号从 12px 一路缩到 9px；行高在 CSS 里写成相对值，会跟着一起缩，
    所以缩字号真的能多放字。极端情况（比如整篇回车）再兜底截断，避免看起来被裁掉。 */
 let fullWarned = false;
-function fitText() {
+function fitText(opts) {
+  // 写信时可以截断兜底；阅读端绝不能改原正文，超长就让它滚
+  const trim = !opts || opts.trim !== false;
   letter.style.fontSize = '12px';
   let size = 12;
   while (size > 9 && letter.scrollHeight > letter.clientHeight + 4) {
     size -= .5;
     letter.style.fontSize = size + 'px';
   }
-  let guard = 0;
-  while (letter.scrollHeight > letter.clientHeight + 1 && letter.value.length > 1 && guard++ < 400) {
-    letter.value = letter.value.slice(0, -1);
+  if (trim) {
+    let guard = 0;
+    while (letter.scrollHeight > letter.clientHeight + 1 && letter.value.length > 1 && guard++ < 400) {
+      letter.value = letter.value.slice(0, -1);
+    }
   }
-  return letter.scrollHeight <= letter.clientHeight + 1;
+  const over = letter.scrollHeight > letter.clientHeight + 1;
+  letter.classList.toggle('is-scroll', !trim && over);
+  return !over;
 }
 function letterText() { return letter.value.replace(/\s+$/, ''); }
 
@@ -474,14 +495,25 @@ async function postJSON(url, body, ms = 8000) {
   } finally { clearTimeout(timer); }
 }
 
-document.querySelectorAll('#sharePanel .chip').forEach(chip => {
+document.querySelectorAll('#sharePanel .chip[data-exp]').forEach(chip => {
   chip.addEventListener('click', () => {
-    document.querySelectorAll('#sharePanel .chip').forEach(c => {
+    document.querySelectorAll('#sharePanel .chip[data-exp]').forEach(c => {
       const on = c === chip;
       c.classList.toggle('is-on', on);
       c.setAttribute('aria-pressed', String(on));
     });
     state.expires = chip.dataset.exp;
+  });
+});
+
+document.querySelectorAll('#sharePanel .chip[data-views]').forEach(chip => {
+  chip.addEventListener('click', () => {
+    document.querySelectorAll('#sharePanel .chip[data-views]').forEach(c => {
+      const on = c === chip;
+      c.classList.toggle('is-on', on);
+      c.setAttribute('aria-pressed', String(on));
+    });
+    state.maxViews = Number(chip.dataset.views) || 0;
   });
 });
 
@@ -497,10 +529,14 @@ function showLink(url, manage, locked, fallback) {
   $('#copyBtn').disabled = false;
   $('#copyBtn').textContent = '复制链接';
   shareNote.textContent = fallback
-    ? '网络没接通，先用长链接分享（内容都写在链接里）'
+    ? (state.maxViews
+      ? '网络没接通，先用长链接分享；这次没法限制打开次数'
+      : '网络没接通，先用长链接分享（内容都写在链接里）')
     : locked
       ? '链接好了，密码记得另外发给他'
-      : '链接好了，发给朋友吧';
+      : state.maxViews === 1
+        ? '链接好了；这封信只能被打开一次'
+        : '链接好了，发给朋友吧';
 }
 
 $('#makeLinkBtn').addEventListener('click', async () => {
@@ -511,24 +547,37 @@ $('#makeLinkBtn').addEventListener('click', async () => {
   btn.textContent = pass ? '正在加密…' : '正在生成…';
   try {
     let body;
+    const extra = state.maxViews ? { maxViews: state.maxViews } : {};
     if (pass) {
       const sealed = await encryptPayload(JSON.stringify(payloadData()), pass);
-      body = { payload: JSON.stringify(sealed), enc: 1, expires: state.expires, theme: state.theme };
+      body = { payload: JSON.stringify(sealed), enc: 1, expires: state.expires, theme: state.theme, ...extra };
     } else {
-      body = { payload: JSON.stringify(payloadData()), enc: 0, expires: state.expires, theme: state.theme };
+      body = { payload: JSON.stringify(payloadData()), enc: 0, expires: state.expires, theme: state.theme, ...extra };
     }
     const r = await postJSON('/api/letters', body);
-    if (!r.ok || !r.data || !r.data.id) throw new Error((r.data && r.data.error) || 'failed');
-    state.remote = { id: r.data.id, key: r.data.key, manage: r.data.manage, locked: !!pass };
+    if (!r.ok || !r.data || !r.data.id) {
+      const e = new Error((r.data && r.data.error) || 'failed');
+      e.status = r.status;
+      throw e;
+    }
+    state.remote = { id: r.data.id, key: r.data.key, manage: r.data.manage, locked: !!pass, maxViews: state.maxViews };
     showLink(r.data.url, r.data.manage, !!pass);
   } catch (err) {
+    const status = err && err.status;
+    const again = () => {
+      btn.disabled = false;
+      btn.textContent = '生成链接';
+    };
     if (pass) {
       // 加密只能配短链：退成长链接就等于把密码丢了，宁可让用户重试
       toast('加了密码的链接要联网生成，检查网络后再试', true, 3000);
-      btn.disabled = false;
-      btn.textContent = '生成链接';
+      again();
       return;
     }
+    if (status === 429) { toast('今天写得有点多，过一会儿再试', true, 3000); again(); return; }
+    if (status === 413) { toast('这封信太大了，换一张小一点的照片试试', true, 3000); again(); return; }
+    if (status >= 400 && status < 500) { toast('这封信的参数有点问题，刷新页面再试一次', true, 3000); again(); return; }
+    // 只有网络断了、或者服务端出错，才退回把信写进链接的长链接
     state.remote = null;
     showLink(makeLink(), null, false, true);
   }
@@ -609,12 +658,18 @@ function resetCompose() {
   shareOpts.hidden = false;
   shareLink.hidden = true;
   $('#sharePass').value = '';
-  document.querySelectorAll('#sharePanel .chip').forEach(c => {
+  document.querySelectorAll('#sharePanel .chip[data-exp]').forEach(c => {
     const on = c.dataset.exp === '30d';
     c.classList.toggle('is-on', on);
     c.setAttribute('aria-pressed', String(on));
   });
+  document.querySelectorAll('#sharePanel .chip[data-views]').forEach(c => {
+    const on = c.dataset.views === '0';
+    c.classList.toggle('is-on', on);
+    c.setAttribute('aria-pressed', String(on));
+  });
   state.expires = '30d';
+  state.maxViews = 0;
   cardBox.classList.remove('hanging');
   cardBox.style.top = '';
   app.dataset.phase = 'edit';
@@ -787,7 +842,7 @@ async function bootReader(data) {
     const img = new Image();
     img.src = data.p;
     await new Promise(r => { img.onload = r; img.onerror = r; });
-    if (img.width) state.photo = { canvas: pixelatePhoto(img) };
+    if (img.width) state.photo = { canvas: photoFromImage(img) };
   }
   paintAll();
 
@@ -799,7 +854,7 @@ async function bootReader(data) {
   const sign = document.querySelector('.writing .sign');
   if (sign) sign.hidden = !from;
   letter.value = data.m;
-  fitText();
+  fitText({ trim: false });
   setFlipped(false);
   letter.style.pointerEvents = 'none';
   toName.setAttribute('contenteditable', 'false');
@@ -829,12 +884,29 @@ async function growReader() {
   setTimeout(() => cardBox.classList.remove('dropping'), 950);
   hint.textContent = '点一下那张卡片，打开这封信';
   hint.hidden = false;
+  reportOpened();
+}
+
+/* 短链才算一次打开：长链接没有服务端记录。
+   "再长一次"不会再算，刷新页面才会。 */
+let openedReported = false;
+async function reportOpened() {
+  if (openedReported) return;
+  const id = shortId();
+  if (!id) return;
+  openedReported = true;
+  try { await fetch('/api/letters/' + id + '/opened', { method: 'POST', cache: 'no-store' }); }
+  catch { }
 }
 
 function openLetter() {
   if (state.opened) return;
   state.opened = true;
   hint.hidden = true;
+  // 阅读端不裁字，超长的信要让人知道还能往下滑
+  if (letter.classList.contains('is-scroll')) {
+    setTimeout(() => toast('这封信有点长，可以在纸面上下滑动', false, 3200), 1200);
+  }
   fx.clear();
   cardBox.classList.remove('hanging');
   cardBox.style.top = '';

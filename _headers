@@ -1,4 +1,12 @@
-# 版本号写在 URL 上（?v=19），所以脚本、样式、字体可以放心长缓存；
+# 静态资源默认由 Cloudflare 的 assets 层直接返回，Worker 拦不到，
+# 所以安全头要写在这里；Worker 里那层只是兜底。
+/*
+  Referrer-Policy: no-referrer
+  X-Content-Type-Options: nosniff
+  X-Frame-Options: SAMEORIGIN
+  Permissions-Policy: camera=(), microphone=(), geolocation=()
+
+# 版本号写在 URL 上（?v=），所以脚本、样式、字体可以放心长缓存；
 # 这样浏览器不用每次发 If-None-Match 做 304 协商，某些代理把 304 处理坏的时候也不会拿到空 body。
 /js/*
   Cache-Control: public, max-age=31536000, immutable

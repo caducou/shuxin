@@ -181,6 +181,10 @@ body::after{
 }
 #letter::placeholder{color:rgba(38,40,44,.58)}
 #letter::-webkit-scrollbar{display:none}
+/* 阅读端遇到超长正文：不删字，让纸面自己滚 */
+#letter.is-scroll{overflow-y:auto;scrollbar-width:thin;scrollbar-color:rgba(38,40,44,.3) transparent}
+#letter.is-scroll::-webkit-scrollbar{display:block;width:4px}
+#letter.is-scroll::-webkit-scrollbar-thumb{background:rgba(38,40,44,.28);border-radius:2px}
 .writing .sign{
   position:absolute;right:30px;bottom:64px;
   display:flex;align-items:baseline;justify-content:flex-end;gap:2px;
@@ -525,6 +529,13 @@ body::after{
 .pill.did{animation:didPop .46s var(--ease)}
 @keyframes didPop{35%{scale:1.07}70%{scale:.985}100%{scale:1}}
 
+/* 键盘 Tab 时给一个看得见的焦点；鼠标点击不显示 */
+:where(button, a, input, textarea, [contenteditable="true"]):focus-visible{
+  outline:2px solid rgba(38,40,44,.42);
+  outline-offset:2px;
+}
+#letter:focus-visible{outline:none}
+
 /* ---------- 短链 / 密码 / 有效期 ---------- */
 .share-actions{display:grid;grid-template-columns:1fr 1fr;gap:8px;width:100%}
 .share-opts .share-actions .pill{padding:0 10px}
@@ -536,6 +547,7 @@ body::after{
   -webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px);
   box-shadow:inset 0 0 0 1px rgba(255,255,255,.66),0 10px 30px rgba(30,34,40,.08);
 }
+.opt-group{display:flex;flex-direction:column;gap:6px;align-items:center}
 .opt-row{display:flex;gap:6px}
 .chip{
   height:30px;padding:0 12px;border-radius:15px;
