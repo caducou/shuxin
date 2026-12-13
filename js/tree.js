@@ -24,6 +24,105 @@ const TREE_PALETTES = {
   wave: ['#ddf1f5', '#a9d3e0', '#74aec4', '#478297', '#2b5b6d'],
 };
 
+/* ---------- 用户自己的照片：压成一张小调色板 + 色格 ----------
+   树上长的叶子不再用主题色，而是直接从这张图的像素里取色：
+   树冠于是成了照片的像素拼贴，远看仍认得出画的是什么。 */
+const PHOTO_GW = 26, PHOTO_GH = 30;
+
+/* 中位切分：把上千种颜色收成 20 个代表色，色差不大的像素会被并到一起 */
+function medianCut(points, max) {
+  // 传进来的点集可能还要用（网格要按原顺序取色），先拷一份再切
+  let boxes = [{ list: points.slice() }];
+  while (boxes.length < max) {
+    let pick = -1, best = 0;
+    for (let i = 0; i < boxes.length; i++) {
+      const list = boxes[i].list;
+      if (list.length < 2) continue;
+      let span = [0, 0, 0], lo = [255, 255, 255], hi = [0, 0, 0];
+      for (const p of list) {
+        for (let k = 0; k < 3; k++) {
+          if (p[k] < lo[k]) lo[k] = p[k];
+          if (p[k] > hi[k]) hi[k] = p[k];
+        }
+      }
+      for (let k = 0; k < 3; k++) span[k] = hi[k] - lo[k];
+      const sc = Math.max(span[0], span[1], span[2]) * Math.sqrt(list.length);
+      if (sc > best) { best = sc; pick = i; }
+    }
+    if (pick < 0) break;
+    const list = boxes[pick].list;
+    const lo = [255, 255, 255], hi = [0, 0, 0];
+    for (const p of list) {
+      for (let k = 0; k < 3; k++) {
+        if (p[k] < lo[k]) lo[k] = p[k];
+        if (p[k] > hi[k]) hi[k] = p[k];
+      }
+    }
+    let ch = 0, span = -1;
+    for (let k = 0; k < 3; k++) {
+      if (hi[k] - lo[k] > span) { span = hi[k] - lo[k]; ch = k; }
+    }
+    list.sort((p, q) => p[ch] - q[ch]);
+    const mid = list.length >> 1;
+    boxes.splice(pick, 1, { list: list.slice(0, mid) }, { list: list.slice(mid) });
+  }
+  return boxes.map(b => {
+    let r = 0, g = 0, bl = 0;
+    for (const p of b.list) { r += p[0]; g += p[1]; bl += p[2]; }
+    const n = b.list.length || 1;
+    return [Math.round(r / n), Math.round(g / n), Math.round(bl / n)];
+  });
+}
+
+function buildPhotoField(canvas) {
+  const w = canvas.width, h = canvas.height;
+  if (!w || !h) return null;
+  let data;
+  try { data = canvas.getContext('2d').getImageData(0, 0, w, h).data; }
+  catch { return null; }
+
+  const gw = PHOTO_GW, gh = PHOTO_GH;
+  const avg = [];
+  for (let gy = 0; gy < gh; gy++) {
+    const y0 = Math.floor(gy * h / gh);
+    const y1 = Math.max(y0 + 1, Math.floor((gy + 1) * h / gh));
+    for (let gx = 0; gx < gw; gx++) {
+      const x0 = Math.floor(gx * w / gw);
+      const x1 = Math.max(x0 + 1, Math.floor((gx + 1) * w / gw));
+      let r = 0, g = 0, b = 0, n = 0;
+      for (let y = y0; y < y1; y++) {
+        for (let x = x0; x < x1; x++) {
+          const o = (y * w + x) * 4;
+          r += data[o]; g += data[o + 1]; b += data[o + 2]; n++;
+        }
+      }
+      avg.push([r / n, g / n, b / n]);
+    }
+  }
+
+  const rgb = medianCut(avg, 20);
+  const colors = rgb.map(c => 'rgb(' + c[0] + ',' + c[1] + ',' + c[2] + ')');
+  const grid = new Uint8Array(gw * gh);
+  for (let i = 0; i < avg.length; i++) {
+    let best = 0, bd = Infinity;
+    for (let k = 0; k < rgb.length; k++) {
+      const d = (avg[i][0] - rgb[k][0]) ** 2 + (avg[i][1] - rgb[k][1]) ** 2 + (avg[i][2] - rgb[k][2]) ** 2;
+      if (d < bd) { bd = d; best = k; }
+    }
+    grid[i] = best;
+  }
+
+  // 叶子的下落阴影：调色板里最暗的那支再压暗一点，才不会和照片里的亮色打架
+  let dark = rgb[0], lum = Infinity;
+  for (const c of rgb) {
+    const l = c[0] * .3 + c[1] * .59 + c[2] * .11;
+    if (l < lum) { lum = l; dark = c; }
+  }
+  const shadow = 'rgba(' + (dark[0] * .55 | 0) + ',' + (dark[1] * .55 | 0) + ',' + (dark[2] * .55 | 0) + ',.55)';
+
+  return { grid, gw, gh, colors, shadow };
+}
+
 export class Fx {
   constructor(canvas, frontCanvas) {
     this.cv = canvas;
@@ -249,8 +348,9 @@ export class Fx {
     return new Promise(res => { this.onShredDone = res; });
   }
 
-  /* 从纸堆里长出一棵树 */
-  grow({ theme, seed = 1, baseX, baseY }) {
+  /* 从纸堆里长出一棵树。传了 photo（用户自己那张像素画）时，
+     叶子就从照片里取色，树冠长成照片的像素拼贴。 */
+  grow({ theme, seed = 1, baseX, baseY, photo }) {
     const R = rng(seed * 7 + 3);
     const bx = baseX == null ? this.w / 2 : baseX;
     const by = baseY == null ? Math.min(this.h - 60, this.h * .9) : baseY;
@@ -258,6 +358,15 @@ export class Fx {
     const segs = [];
     const leaves = [];
     const pal = TREE_PALETTES[theme.id] || TREE_PALETTES.leaves;
+
+    let field = null;
+    if (photo) {
+      if (this._field && this._field.canvas === photo) field = this._field.field;
+      else {
+        field = buildPhotoField(photo);
+        this._field = { canvas: photo, field };
+      }
+    }
 
     const leafAt = (x, y, t0, depth, spread = 18, size = 0) => {
       const cx = bx, cy = by - H * .6;
@@ -268,7 +377,10 @@ export class Fx {
       const shade = clamp(Math.round(hgt * 3.4 + R() * 1.1 - .5), 0, 4);
       leaves.push({
         x: x + (R() - .5) * spread, y: y + (R() - .5) * spread * .8,
-        t: t0, s, c: pal[shade], ph: R() * 6.28, amp: .4 + R() * 1.1,
+        t: t0, s,
+        // 照片模式的颜色等树冠范围定下来再按位置取（见撒完叶子之后那段）
+        c: pal[shade],
+        ph: R() * 6.28, amp: .4 + R() * 1.1,
         front: R() < .18,
       });
     };
@@ -330,10 +442,43 @@ export class Fx {
       leafAt(a[0] + Math.cos(ang) * rr, a[1] + Math.sin(ang) * rr * .85, .3 + R() * .62, 2, 5, R() < .62 ? 2 : 3);
     }
 
+    // 叶子撒完了，树冠的真实范围也就定了：把照片按这个范围铺上去，
+    // 每一片叶子的颜色都是它所在位置对应的那个像素
+    if (field && leaves.length) {
+      // 用 4%~96% 分位而不是极值：几片飘出去的孤叶不该把整张照片拉变形
+      const xs = leaves.map(l => l.x).sort((a, b) => a - b);
+      const ys = leaves.map(l => l.y).sort((a, b) => a - b);
+      const q = (arr, p) => arr[Math.min(arr.length - 1, Math.max(0, Math.round((arr.length - 1) * p)))];
+      let miX = q(xs, .04), maX = q(xs, .96);
+      let miY = q(ys, .04), maY = q(ys, .96);
+      // 叶子是 2~6px 的方块，边界放宽一点，别把照片最外一圈像素切掉
+      miX -= 4; miY -= 4; maX += 6; maY += 6;
+      const w = Math.max(1, maX - miX), h = Math.max(1, maY - miY);
+      // cover 裁切：树冠比照片扁，宁可裁掉上下，也别把人的脸横向拉宽
+      const ar = w / h, pr = photo.width / photo.height;
+      let sx = 0, sy = 0, sw = 1, sh = 1;
+      if (ar > pr) sh = pr / ar; else sw = ar / pr;
+      sx = (1 - sw) / 2;
+      sy = (1 - sh) * .42;
+      for (const l of leaves) {
+        let u = (l.x - miX) / w, v = (l.y - miY) / h;
+        u = u < 0 ? 0 : u > .999 ? .999 : u;
+        v = v < 0 ? 0 : v > .999 ? .999 : v;
+        const gx = ((sx + u * sw) * field.gw) | 0;
+        const gy = ((sy + v * sh) * field.gh) | 0;
+        l.c = field.colors[field.grid[gy * field.gw + gx]];
+      }
+    }
+
     this.mode = 'tree';
     // 减少动效时把时间拨到"已经长完"，静态画一帧就结束
     this.t0 = this.reduce ? performance.now() - 4000 : performance.now();
-    this.scene = { theme, seed, baseX: bx, baseY: by, segs, leaves, pal, grownAt: 0, H, trunk: null, buckets: this.bucketize(leaves) };
+    this.scene = {
+      theme, seed, baseX: bx, baseY: by, segs, leaves, pal, grownAt: 0, H, trunk: null,
+      shadow: field ? field.shadow : pal[4],
+      leafColors: field ? field.colors : pal,
+      buckets: this.bucketize(leaves),
+    };
     this.leaves = [];
     // 树冠里慢慢游动的几点萤火
     this.flies = [];
@@ -526,7 +671,7 @@ export class Fx {
     for (const b of sc.buckets) {
       if (b.s <= 1) continue;
       const c2 = b.front && this.fctx ? this.fctx : ctx;
-      c2.fillStyle = sc.pal[4];
+      c2.fillStyle = sc.shadow;
       for (const l of b.list) {
         if (l._s > 1) c2.fillRect(l._x, l._y + l._s * 2 - 2, l._s * 2, 2);
       }
@@ -556,7 +701,7 @@ export class Fx {
         y: sc.baseY - 130 - Math.random() * 130,
         vy: .18 + Math.random() * .3,
         ph: Math.random() * 6.28,
-        c: sc.pal[1 + (Math.random() * 3 | 0)],
+        c: sc.leafColors[1 + (Math.random() * (sc.leafColors.length - 1) | 0)],
       });
     }
     for (let i = this.leaves.length - 1; i >= 0; i--) {

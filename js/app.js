@@ -1,5 +1,5 @@
-import { THEMES, CARD, byId, paintCover, paintSwatch, paintPaper, pixelatePhoto } from './art.js?v=19';
-import { Fx } from './tree.js?v=19';
+import { THEMES, CARD, byId, paintCover, paintSwatch, paintPaper, pixelatePhoto } from './art.js?v=20';
+import { Fx } from './tree.js?v=20';
 
 const $ = s => document.querySelector(s);
 const app = $('#app');
@@ -367,7 +367,7 @@ async function commit() {
   card.style.transition = 'none';
   card.style.opacity = '0';
   await fx.shred({ rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height, scale }, source: shot, theme: byId(state.theme), seed: Date.now() % 9999 });
-  await fx.grow({ theme: byId(state.theme), seed: Date.now() % 9973, baseX: rect.x + rect.width / 2, baseY: window.innerHeight * .92 });
+  await fx.grow({ theme: byId(state.theme), seed: Date.now() % 9973, baseX: rect.x + rect.width / 2, baseY: window.innerHeight * .92, photo: state.photo ? state.photo.canvas : null });
 
   // 让卡片小一点，挂回枝头
   hangCard(.42);
@@ -819,7 +819,7 @@ async function growReader() {
   // 横屏时卡片被摆在偏左的位置，树也要跟着挪，否则树在中间、卡片在左边
   const landscape = window.innerWidth > window.innerHeight && window.innerHeight < 560;
   const bx = landscape ? window.innerWidth * .32 : window.innerWidth / 2;
-  await fx.grow({ theme: th, seed: 4242 + th.id.length * 17, baseX: bx, baseY: window.innerHeight * .93 });
+  await fx.grow({ theme: th, seed: 4242 + th.id.length * 17, baseX: bx, baseY: window.innerHeight * .93, photo: state.photo ? state.photo.canvas : null });
   card.classList.remove('gone');
   cardBox.classList.add('hanging');
   hangCard(.46);
