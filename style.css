@@ -400,7 +400,12 @@ body::after{
   .fronts{grid-template-columns:repeat(4,40px);gap:8px}
   .wordmark{display:none}
   .hint{bottom:max(10px,env(safe-area-inset-bottom))}
-  .share{bottom:max(12px,env(safe-area-inset-bottom))}
+  /* 横屏没地方上下排，分享面板挪到右半边，别压住卡片 */
+  .share{
+    left:auto;right:max(16px,env(safe-area-inset-right));
+    transform:none;width:min(46vw,420px);
+    bottom:max(12px,env(safe-area-inset-bottom));
+  }
   /* 上方的空间不够，把"写好了"挪到卡片右侧 */
   .finish{left:calc(100% + 12px);right:auto;top:0;bottom:auto}
 }

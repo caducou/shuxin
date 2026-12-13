@@ -511,7 +511,10 @@ async function growReader() {
   hint.hidden = true;
   state.opened = false;
   const th = byId(state.theme);
-  await fx.grow({ theme: th, seed: 4242 + th.id.length * 17, baseX: window.innerWidth / 2, baseY: window.innerHeight * .93 });
+  // 横屏时卡片被摆在偏左的位置，树也要跟着挪，否则树在中间、卡片在左边
+  const landscape = window.innerWidth > window.innerHeight && window.innerHeight < 560;
+  const bx = landscape ? window.innerWidth * .32 : window.innerWidth / 2;
+  await fx.grow({ theme: th, seed: 4242 + th.id.length * 17, baseX: bx, baseY: window.innerHeight * .93 });
   card.classList.remove('gone');
   cardBox.classList.add('hanging');
   hangCard(.46);
