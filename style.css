@@ -101,7 +101,7 @@ body::after{
   width:calc(300px * var(--s));height:calc(400px * var(--s));
   transform:translate(-50%,-50%);
   transform-style:preserve-3d;
-  transition:top .5s var(--ease),width .3s var(--ease),height .3s var(--ease);
+  transition:top .5s var(--ease),left .5s var(--ease),width .3s var(--ease),height .3s var(--ease);
 }
 .card{
   position:absolute;left:50%;top:50%;width:300px;height:400px;
@@ -331,10 +331,32 @@ body::after{
 /* ---------- motion states ---------- */
 .card{transition:transform .9s var(--ease),opacity .45s var(--ease)}
 .card.gone{opacity:0;pointer-events:none}
-.card-box.hanging{animation:sway 6.5s ease-in-out infinite;transform-origin:50% 0}
+/* 挂到树上：卡片压在所有叶子之上，用整张快照当"照片"，避免画布层和树层混在一起 */
+.card-box.hanging{
+  z-index:6;
+  animation:sway 6.5s ease-in-out infinite;transform-origin:50% 0;
+}
+.card-box.hanging .card{
+  transform:translate(-50%,-50%) scale(var(--s));
+  will-change:auto;transition:opacity .6s var(--ease);
+}
+.card-box.hanging .face-front{
+  background-image:var(--hang-shot,none);
+  background-size:100% 100%;background-repeat:no-repeat;
+  image-rendering:pixelated;
+}
+.card-box.hanging .face-front .print,
+.card-box.hanging .face-front .grain,
+.card-box.hanging .face-back{visibility:hidden}
+.card-box.hanging .face{
+  box-shadow:
+    0 26px 44px rgba(20,24,28,.26),
+    0 6px 14px rgba(20,24,28,.16),
+    0 0 0 1px rgba(255,255,255,.65);
+}
 @keyframes sway{
-  0%,100%{transform:translate(-50%,-50%) rotate(-1.15deg)}
-  50%{transform:translate(-50%,-50%) rotate(1.15deg)}
+  0%,100%{transform:translate(-50%,-50%) rotate(-2.4deg)}
+  50%{transform:translate(-50%,-50%) rotate(-.5deg)}
 }
 .under{transition:opacity .3s var(--ease)}
 @media (prefers-reduced-motion:reduce){.card-box.hanging{animation:none}}

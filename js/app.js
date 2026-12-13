@@ -277,6 +277,39 @@ function cardSnapshot() {
   return c;
 }
 
+/* 挂在树上时卡片改用一张"照片"贴图：白卡纸 + 略宽的留白 + 细内框，
+   这样它看起来是挂在枝头的一张实体卡，而不是树冠上的一个洞。 */
+function hangShot() {
+  const W = CARD.artW, H = CARD.artH, m = 13;
+  const c = document.createElement('canvas');
+  c.width = W; c.height = H;
+  const ctx = c.getContext('2d');
+  ctx.imageSmoothingEnabled = false;
+  ctx.fillStyle = '#fdfcf8';
+  ctx.fillRect(0, 0, W, H);
+  const aw = W - m * 2, ah = H - m * 2;
+  ctx.drawImage(frontArt, m, m, aw, ah);
+  // 画面边缘压一道细影，照片就"嵌"在卡纸里，不再像一扇窗
+  ctx.strokeStyle = 'rgba(30,28,24,.16)';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(m - .5, m - .5, aw + 1, ah + 1);
+  ctx.strokeStyle = 'rgba(255,255,255,.55)';
+  ctx.strokeRect(m - 1.5, m - 1.5, aw + 3, ah + 3);
+  return 'url(' + c.toDataURL('image/png') + ')';
+}
+
+/* 把卡片缩小、挂到树冠上沿 */
+function hangCard(factor) {
+  const cur = parseFloat(getComputedStyle(app).getPropertyValue('--s')) || 1;
+  const s = Math.max(.36, cur * factor);
+  app.style.setProperty('--s', s.toFixed(3));
+  cardBox.style.setProperty('--hang-shot', hangShot());
+  const h = 400 * s;
+  const apex = fx.scene ? fx.scene.baseY - fx.scene.H : window.innerHeight * .34;
+  const top = apex + (fx.scene ? fx.scene.H * .32 : window.innerHeight * .18);
+  cardBox.style.top = ((top + h / 2) / window.innerHeight * 100).toFixed(2) + '%';
+}
+
 async function commit() {
   state.busy = true;
   state.phase = 'tree';
@@ -297,13 +330,11 @@ async function commit() {
   await fx.grow({ theme: byId(state.theme), seed: Date.now() % 9973, baseX: rect.x + rect.width / 2, baseY: window.innerHeight * .92 });
 
   // 让卡片小一点，挂回枝头
-  const canopy = fx.scene ? fx.scene.baseY - fx.scene.H * .52 : window.innerHeight * .5;
-  cardBox.style.top = (canopy / window.innerHeight * 100).toFixed(2) + '%';
-  app.style.setProperty('--s', Math.max(.4, parseFloat(getComputedStyle(app).getPropertyValue('--s')) * .42).toFixed(3));
+  hangCard(.42);
   card.style.transition = '';
   card.style.opacity = '1';
   setFlipped(false);
-  card.classList.add('hanging');
+  cardBox.classList.add('hanging');
 
   state.busy = false;
   state.phase = 'done';
@@ -372,7 +403,7 @@ $('#againBtn').addEventListener('click', () => {
   state.theme = 'leaves';
   paintAll();
   sharePanel.hidden = true;
-  card.classList.remove('hanging');
+  cardBox.classList.remove('hanging');
   cardBox.style.top = '';
   app.dataset.phase = 'edit';
   state.phase = 'edit';
@@ -439,10 +470,8 @@ async function growReader() {
   const th = byId(state.theme);
   await fx.grow({ theme: th, seed: 4242 + th.id.length * 17, baseX: window.innerWidth / 2, baseY: window.innerHeight * .93 });
   card.classList.remove('gone');
-  card.classList.add('hanging');
-  const canopy = fx.scene ? fx.scene.baseY - fx.scene.H * .52 : window.innerHeight * .57;
-  cardBox.style.top = (canopy / window.innerHeight * 100).toFixed(2) + '%';
-  app.style.setProperty('--s', Math.max(.4, parseFloat(getComputedStyle(app).getPropertyValue('--s')) * .52).toFixed(3));
+  cardBox.classList.add('hanging');
+  hangCard(.46);
   card.style.opacity = '1';
   setFlipped(false);
   hint.textContent = '点一下那张卡片，打开这封信';
@@ -454,7 +483,7 @@ function openLetter() {
   state.opened = true;
   hint.hidden = true;
   fx.clear();
-  card.classList.remove('hanging');
+  cardBox.classList.remove('hanging');
   cardBox.style.top = '';
   layout();
   setTimeout(() => setFlipped(true), 260);
@@ -494,7 +523,10 @@ window.addEventListener('pointerleave', () => {
   card.style.setProperty('--ty', '0deg');
 });
 
-window.addEventListener('resize', () => { layout(); fx.resize(); });
+window.addEventListener('resize', () => {
+  layout(); fx.resize();
+  if (cardBox.classList.contains('hanging')) hangCard(state.mode === 'read' ? .46 : .42);
+});
 window.visualViewport?.addEventListener('resize', () => { layout(); });
 
 /* 启动 */
