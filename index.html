@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+<meta name="theme-color" content="#d9dbdd" />
+<title>见信如树 – Folio 仿作</title>
+<meta name="description" content="写一封信，把它撕碎，种成一棵树。" />
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%23d9dbdd'/%3E%3Cpath d='M16 27V13M16 17C16 17 9 16 8 9c6-1 8 5 8 5M16 20c0 0 7-1 8-8-6-1-8 5-8 5' stroke='%232f4a2c' stroke-width='2.5' fill='none'/%3E%3C/svg%3E" />
+<link rel="stylesheet" href="style.css" />
+</head>
+<body>
+<main class="app" id="app" data-mode="compose" data-phase="edit">
+
+  <p class="quota" id="quota">还可免费寄 <b>5</b> 封</p>
+  <button class="quiet corner-about" id="aboutBtn" aria-label="怎么玩">
+    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="12" cy="12" r="9"/><path d="M9.6 9.4a2.5 2.5 0 1 1 3.4 2.3c-.7.3-1 .8-1 1.6"/><circle cx="12" cy="17" r=".9" fill="currentColor" stroke="none"/></svg>
+  </button>
+
+  <div class="stage" id="stage">
+    <div class="card-box" id="cardBox">
+      <div class="card" id="card">
+        <div class="face face-front">
+          <div class="print">
+            <canvas id="frontArt" width="120" height="160"></canvas>
+          </div>
+          <span class="grain" aria-hidden="true"></span>
+        </div>
+        <div class="face face-back">
+          <canvas id="paperArt" width="300" height="400"></canvas>
+          <div class="writing" id="writing">
+            <p class="salut">亲爱的<span class="name" id="toName" contenteditable="true" data-ph="名字" spellcheck="false"></span>，</p>
+            <div class="body-wrap">
+              <textarea id="letter" rows="11" maxlength="300" placeholder="写下想说的话" spellcheck="false" aria-label="信"></textarea>
+            </div>
+            <p class="sign"><span class="dash">——</span><span class="name" id="fromName" contenteditable="true" data-ph="你的名字" spellcheck="false"></span></p>
+          </div>
+        </div>
+      </div>
+      <button class="pill strong finish" id="doneBtn" hidden>Done</button>
+    </div>
+
+      <div class="under" id="under">
+        <button class="pill round" id="flipBtn" aria-label="翻过来写信">
+          <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M7 8.5A6 6 0 0 1 18 11"/><path d="M5.5 4.5v4h4"/><path d="M17 15.5A6 6 0 0 1 6 13"/><path d="M18.5 19.5v-4h-4"/></svg>
+        </button>
+        <button class="pill strong" id="breakBtn">Break</button>
+      </div>
+
+    <canvas class="fx" id="fx" aria-hidden="true"></canvas>
+    <canvas class="fx fx-front" id="fx2" aria-hidden="true"></canvas>
+  </div>
+
+  <div class="dock" id="dock">
+    <div class="tools" id="tools" role="group" aria-label="照片">
+      <div class="fronts">
+      <button class="swatch" data-theme="leaves" aria-label="绿叶"><canvas width="60" height="80"></canvas></button>
+      <button class="swatch" data-theme="petals" aria-label="粉樱"><canvas width="60" height="80"></canvas></button>
+      <button class="swatch" data-theme="ginkgo" aria-label="银杏"><canvas width="60" height="80"></canvas></button>
+      <button class="swatch" data-theme="maple" aria-label="枫红"><canvas width="60" height="80"></canvas></button>
+      <button class="swatch" data-theme="snow" aria-label="雪林"><canvas width="60" height="80"></canvas></button>
+      <button class="swatch" data-theme="wave" aria-label="海浪"><canvas width="60" height="80"></canvas></button>
+      <button class="swatch own" id="ownBtn" aria-label="选一张照片">
+        <span class="add"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M12 5v14M5 12h14"/></svg></span>
+      </button>
+      </div>
+    </div>
+  </div>
+
+  <div class="read-dock" id="readDock" hidden>
+    <button class="pill" id="regrowBtn">Regrow</button>
+    <a class="pill" href="./" id="writeBtn">Write</a>
+  </div>
+
+  <div class="share" id="sharePanel" hidden>
+    <p class="share-note" id="shareNote">这封信长成一棵树了，把链接发给朋友吧</p>
+    <input class="by-hand" id="shareUrl" readonly aria-label="链接" />
+    <div class="share-actions">
+      <button class="pill strong" id="copyBtn">Share</button>
+      <button class="pill" id="againBtn">再写一封</button>
+    </div>
+  </div>
+
+  <p class="credit">仿作 · 致敬 <a href="https://folio.theliang.com/" target="_blank" rel="noreferrer">Folio</a></p>
+  <p class="hint" id="hint" hidden>点一下那张卡片，打开这封信</p>
+
+  <div class="toast" id="toast" role="status" hidden></div>
+
+  <dialog class="help" id="help">
+    <h2>见信如树</h2>
+    <ol>
+      <li><b>挑一张封面。</b>六种季节的像素森林，也可以用自己的照片。</li>
+      <li><b>翻过来写。</b>点卡片下面的圆形按钮，写给谁、说什么。</li>
+      <li><b>Break。</b>信会被裁成纸屑，埋进土里，长成一棵树。</li>
+      <li><b>Share。</b>把链接发出去。对方打开时，树会重新长一遍，信就挂在枝头。</li>
+    </ol>
+    <p class="help-foot">每人 5 封。这是对 <a href="https://folio.theliang.com/" target="_blank" rel="noreferrer">folio.theliang.com</a> 的仿作练习。</p>
+    <button class="pill strong" id="helpClose">知道了</button>
+  </dialog>
+
+  <input type="file" id="fileInput" accept="image/*" hidden />
+</main>
+<script type="module" src="js/app.js?v=10"></script>
+</body>
+</html>

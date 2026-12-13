@@ -1,0 +1,513 @@
+import { THEMES, CARD, byId, paintCover, paintSwatch, paintPaper, pixelatePhoto } from './art.js';
+import { Fx } from './tree.js';
+
+const $ = s => document.querySelector(s);
+const app = $('#app');
+const cardBox = $('#cardBox');
+const card = $('#card');
+const frontArt = $('#frontArt');
+const paperArt = $('#paperArt');
+const letter = $('#letter');
+const toName = $('#toName');
+const fromName = $('#fromName');
+const toastEl = $('#toast');
+const sharePanel = $('#sharePanel');
+const shareUrl = $('#shareUrl');
+const shareNote = $('#shareNote');
+const dock = $('#dock');
+const under = $('#under');
+const quotaEl = $('#quota');
+const hint = $('#hint');
+const readDock = $('#readDock');
+const doneBtn = $('#doneBtn');
+const fx = new Fx($("#fx"), $("#fx2"));
+
+
+const state = {
+  mode: 'compose',
+  phase: 'edit',
+  theme: 'leaves',
+  photo: null,          // {canvas, thumb}
+  flipped: false,
+  busy: false,
+  opened: false,
+  payload: null,
+};
+
+const saved = readQuota();
+
+/* ---------- 工具 ---------- */
+function toast(msg, bad = false, ms = 2400) {
+  toastEl.textContent = msg;
+  toastEl.classList.toggle('bad', bad);
+  toastEl.hidden = false;
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => { toastEl.hidden = true; }, ms);
+}
+function readQuota() {
+  try { const v = parseInt(localStorage.getItem('shuxin.quota') ?? '5', 10); return Number.isFinite(v) ? v : 5; }
+  catch { return 5; }
+}
+function writeQuota(n) { try { localStorage.setItem('shuxin.quota', String(n)); } catch { } }
+let quota = saved;
+function renderQuota() {
+  quotaEl.innerHTML = quota > 0 ? `还可免费寄 <b>${quota}</b> 封` : '免费次数已用完（5/5）';
+  quotaEl.classList.toggle('zero', quota <= 0);
+}
+
+function b64encode(str) {
+  const bytes = new TextEncoder().encode(str);
+  let bin = '';
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+function b64decode(s) {
+  const pad = s.replace(/-/g, '+').replace(/_/g, '/');
+  const bin = atob(pad + '='.repeat((4 - pad.length % 4) % 4));
+  const bytes = Uint8Array.from(bin, c => c.charCodeAt(0));
+  return new TextDecoder().decode(bytes);
+}
+
+/* ---------- 布局 ---------- */
+function layout() {
+  const vv = window.visualViewport;
+  const vh = vv ? vv.height : window.innerHeight;
+  const vw = vv ? vv.width : window.innerWidth;
+  const typing = state.phase === 'writing';
+  const reserve = typing ? 128 : 300;
+  const s = Math.max(.52, Math.min((vw - 52) / 300, (vh - reserve) / 400, 1));
+  app.style.setProperty('--s', s.toFixed(3));
+  return s;
+}
+
+/* ---------- 绘画 ---------- */
+function paintAll() {
+  const theme = byId(state.theme);
+  if (state.photo) {
+    frontArt.width = CARD.artW; frontArt.height = CARD.artH;
+    const ctx = frontArt.getContext('2d');
+    ctx.imageSmoothingEnabled = false;
+    ctx.clearRect(0, 0, CARD.artW, CARD.artH);
+    ctx.drawImage(state.photo.canvas, 0, 0);
+  } else {
+    paintCover(frontArt, theme);
+  }
+  paintPaper(paperArt, theme);
+  document.querySelectorAll('.swatch[data-theme]').forEach(btn => {
+    btn.setAttribute('aria-pressed', String(!state.photo && btn.dataset.theme === state.theme));
+  });
+  $('#ownBtn').setAttribute('aria-pressed', String(!!state.photo));
+}
+function paintThumbs() {
+  document.querySelectorAll('.swatch[data-theme]').forEach(btn => {
+    paintSwatch(btn.querySelector('canvas'), byId(btn.dataset.theme));
+  });
+}
+
+/* ---------- 状态 ---------- */
+function setFlipped(v) {
+  state.flipped = v;
+  card.style.setProperty('--flip', v ? '180deg' : '0deg');
+  $('#flipBtn').setAttribute('aria-label', v ? '翻回正面' : '翻过来写信');
+  const editable = v && state.mode !== 'read';
+  toName.setAttribute('contenteditable', editable ? 'true' : 'false');
+  fromName.setAttribute('contenteditable', editable ? 'true' : 'false');
+  letter.style.pointerEvents = editable ? 'auto' : 'none';
+  letter.tabIndex = editable ? 0 : -1;
+}
+function toWriting(focus = true) {
+  if (state.phase !== 'edit' || state.busy) return;
+  state.phase = 'writing';
+  app.dataset.phase = 'writing';
+  dock.classList.add('gone');
+  under.style.opacity = '0';
+  under.style.pointerEvents = 'none';
+  doneBtn.hidden = false;
+  quotaEl.style.opacity = '0';
+  setFlipped(true);
+  layout();
+  if (focus) {
+    setTimeout(() => {
+      const target = letter.value.trim() || toName.textContent.trim() ? letter : toName;
+      target.focus({ preventScroll: true });
+      placeCaretEnd(target);
+    }, 520);
+  }
+}
+function toFront() {
+  if (state.phase !== 'writing') return;
+  state.phase = 'edit';
+  app.dataset.phase = 'edit';
+  document.activeElement?.blur?.();
+  setFlipped(false);
+  dock.classList.remove('gone');
+  under.style.opacity = '';
+  under.style.pointerEvents = '';
+  doneBtn.hidden = true;
+  quotaEl.style.opacity = '';
+  layout();
+}
+$('#doneBtn').addEventListener('click', toFront);
+function placeCaretEnd(el) {
+  try {
+    const r = document.createRange();
+    r.selectNodeContents(el);
+    r.collapse(false);
+    const sel = window.getSelection();
+    sel.removeAllRanges(); sel.addRange(r);
+  } catch { }
+}
+
+/* ---------- 写信 ---------- */
+function fitText() {
+  letter.style.fontSize = '12px';
+  let size = 12;
+  while (size > 9 && letter.scrollHeight > letter.clientHeight + 4) {
+    size -= .5;
+    letter.style.fontSize = size + 'px';
+  }
+  return letter.scrollHeight <= letter.clientHeight + 4;
+}
+function letterText() { return letter.value.replace(/\s+$/, ''); }
+
+letter.addEventListener('input', () => {
+  if (letter.value.length > 300) letter.value = letter.value.slice(0, 300);
+  fitText();
+});
+letter.addEventListener('paste', e => {
+  e.preventDefault();
+  const text = (e.clipboardData || window.clipboardData).getData('text');
+  document.execCommand('insertText', false, text);
+});
+[toName, fromName].forEach(el => {
+  el.addEventListener('input', () => {
+    const t = el.textContent.replace(/\n/g, ' ').slice(0, 14);
+    if (t !== el.textContent) el.textContent = t;
+    if (!el.textContent) el.innerHTML = '';
+    el.style.maxWidth = '6.4em';
+  });
+  el.addEventListener('keydown', e => {
+    if (e.key === 'Enter') { e.preventDefault(); (el === toName ? letter : letter).focus(); }
+  });
+  el.addEventListener('paste', e => {
+    e.preventDefault();
+    const text = (e.clipboardData || window.clipboardData).getData('text').replace(/\s+/g, ' ');
+    document.execCommand('insertText', false, text);
+  });
+});
+
+/* ---------- 主题 ---------- */
+document.querySelectorAll('.swatch[data-theme]').forEach(btn => {
+  btn.addEventListener('click', () => {
+    if (state.busy) return;
+    state.photo = null;
+    state.theme = btn.dataset.theme;
+    const own = $('#ownBtn');
+    own.classList.remove('has-photo');
+    own.querySelector('img')?.remove();
+    paintAll();
+    const el = frontArt;
+    el.animate([{ opacity: .35, transform: 'scale(1.02)' }, { opacity: 1, transform: 'scale(1)' }], { duration: 320, easing: 'ease-out' });
+  });
+});
+
+$('#ownBtn').addEventListener('click', () => $('#fileInput').click());
+$('#fileInput').addEventListener('change', e => {
+  const f = e.target.files?.[0];
+  e.target.value = '';
+  if (!f) return;
+  const url = URL.createObjectURL(f);
+  const img = new Image();
+  img.onload = () => {
+    try {
+      const canvas = pixelatePhoto(img);
+      state.photo = { canvas };
+      const own = $('#ownBtn');
+      own.classList.add('has-photo');
+      let thumb = own.querySelector('img');
+      if (!thumb) { thumb = document.createElement('img'); own.prepend(thumb); }
+      thumb.src = canvas.toDataURL('image/png');
+      paintAll();
+      toast('照片已经变成像素画了');
+    } catch (err) {
+      console.error(err);
+      toast('这张照片打不开，换一张试试', true);
+    } finally { URL.revokeObjectURL(url); }
+  };
+  img.onerror = () => { URL.revokeObjectURL(url); toast('这张照片打不开，换一张试试', true); };
+  img.src = url;
+});
+
+/* ---------- 翻面 ---------- */
+$('#flipBtn').addEventListener('click', () => {
+  if (state.busy) return;
+  if (state.flipped) toFront(); else toWriting();
+});
+$('#breakBtn').addEventListener('click', () => {
+  if (state.busy) return;
+  if (state.mode === 'read') return;
+  if (!letterText()) {
+    toWriting();
+    toast('先写几句话');
+    return;
+  }
+  commit();
+});
+
+/* 直接点卡片：正面→翻开写信；阅读端→打开 / 来回翻 */
+card.addEventListener('click', e => {
+  if (state.busy || e.target.isContentEditable) return;
+  if (state.mode === 'read') {
+    if (!state.opened) { openLetter(); return; }
+    setFlipped(!state.flipped);
+    return;
+  }
+  if (state.phase === 'edit') toWriting();
+});
+
+/* ---------- 撕碎 → 长树 ---------- */
+function cardSnapshot() {
+  const c = document.createElement('canvas');
+  c.width = 300; c.height = 400;
+  const ctx = c.getContext('2d');
+  ctx.imageSmoothingEnabled = false;
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(0, 0, 300, 400);
+  ctx.drawImage(frontArt, 11, 11, 278, 378);
+  return c;
+}
+
+async function commit() {
+  state.busy = true;
+  state.phase = 'tree';
+  app.dataset.phase = 'tree';
+  dock.classList.add('gone');
+  under.style.opacity = '0';
+  under.style.pointerEvents = 'none';
+  sharePanel.hidden = true;
+  hint.hidden = true;
+
+  const rect = $('#cardBox').getBoundingClientRect();
+  const scale = rect.width / 300;
+  const shot = cardSnapshot();
+
+  card.style.transition = 'none';
+  card.style.opacity = '0';
+  await fx.shred({ rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height, scale }, source: shot, theme: byId(state.theme), seed: Date.now() % 9999 });
+  await fx.grow({ theme: byId(state.theme), seed: Date.now() % 9973, baseX: rect.x + rect.width / 2, baseY: window.innerHeight * .92 });
+
+  // 让卡片小一点，挂回枝头
+  const canopy = fx.scene ? fx.scene.baseY - fx.scene.H * .52 : window.innerHeight * .5;
+  cardBox.style.top = (canopy / window.innerHeight * 100).toFixed(2) + '%';
+  app.style.setProperty('--s', Math.max(.4, parseFloat(getComputedStyle(app).getPropertyValue('--s')) * .42).toFixed(3));
+  card.style.transition = '';
+  card.style.opacity = '1';
+  setFlipped(false);
+  card.classList.add('hanging');
+
+  state.busy = false;
+  state.phase = 'done';
+  app.dataset.phase = 'done';
+  showShare();
+}
+
+function showShare() {
+  sharePanel.hidden = false;
+  shareUrl.hidden = true;
+  shareNote.textContent = '这封信长成一棵树了，把链接发给朋友吧';
+  $('#copyBtn').textContent = 'Share';
+  hint.hidden = true;
+}
+
+function makeLink() {
+  const payload = {
+    v: 1,
+    t: state.theme,
+    to: toName.textContent.trim(),
+    from: fromName.textContent.trim(),
+    m: letterText(),
+    p: state.photo ? state.photo.canvas.toDataURL('image/png') : '',
+  };
+  return location.origin + location.pathname + '#l=' + b64encode(JSON.stringify(payload));
+}
+
+$('#copyBtn').addEventListener('click', async () => {
+  if (quota <= 0) { toast('免费次数已用完（5/5）· 这是仿作，刷新页面可重置', true, 3200); return; }
+  const url = makeLink();
+  shareUrl.value = url;
+  shareUrl.hidden = false;
+  let ok = false;
+  try {
+    if (navigator.share && matchMedia('(pointer:coarse)').matches) {
+      await navigator.share({ title: '见信如树', text: '给你写了一封信，长在树上。', url });
+      ok = true;
+    }
+  } catch { }
+  if (!ok) {
+    try { await navigator.clipboard.writeText(url); ok = true; }
+    catch {
+      shareUrl.focus(); shareUrl.select();
+      ok = document.execCommand('copy');
+    }
+  }
+  if (ok) {
+    quota = Math.max(0, quota - 1);
+    writeQuota(quota);
+    renderQuota();
+    toast('链接已复制，发给朋友吧');
+    $('#copyBtn').textContent = '已复制';
+    shareNote.textContent = '链接已复制。对方打开时，树会重新长一遍。';
+  } else {
+    toast('没复制成功，手动全选下面的链接吧', true);
+    shareUrl.focus(); shareUrl.select();
+  }
+});
+
+$('#againBtn').addEventListener('click', () => {
+  if (state.busy) return;
+  fx.clear();
+  letter.value = '';
+  toName.textContent = ''; fromName.textContent = '';
+  state.photo = null;
+  state.theme = 'leaves';
+  paintAll();
+  sharePanel.hidden = true;
+  card.classList.remove('hanging');
+  cardBox.style.top = '';
+  app.dataset.phase = 'edit';
+  state.phase = 'edit';
+  state.busy = false;
+  setFlipped(false);
+  dock.classList.remove('gone');
+  under.style.opacity = '';
+  under.style.pointerEvents = '';
+  layout();
+  window.scrollTo(0, 0);
+});
+
+/* ---------- 阅读端 ---------- */
+function parsePayload() {
+  const m = location.hash.match(/#l=(.+)$/);
+  if (!m) return null;
+  try {
+    const data = JSON.parse(b64decode(m[1]));
+    if (!data || !data.m) return null;
+    return data;
+  } catch { return null; }
+}
+
+async function bootReader(data) {
+  state.mode = 'read';
+  app.dataset.mode = 'read';
+  app.dataset.phase = 'read';
+  state.theme = byId(data.t).id;
+  state.payload = data;
+  quotaEl.hidden = true;
+  $('#aboutBtn').hidden = true;
+  dock.hidden = true;
+  under.hidden = true;
+  sharePanel.hidden = true;
+  card.classList.add('gone');
+  card.style.opacity = '0';
+
+  if (data.p) {
+    const img = new Image();
+    img.src = data.p;
+    await new Promise(r => { img.onload = r; img.onerror = r; });
+    if (img.width) state.photo = { canvas: pixelatePhoto(img) };
+  }
+  paintAll();
+
+  toName.textContent = data.to || '';
+  fromName.textContent = data.from || '';
+  letter.value = data.m;
+  fitText();
+  setFlipped(false);
+  letter.style.pointerEvents = 'none';
+  toName.setAttribute('contenteditable', 'false');
+  fromName.setAttribute('contenteditable', 'false');
+
+  await growReader();
+}
+
+async function growReader() {
+  card.classList.add('gone');
+  card.style.opacity = '0';
+  readDock.hidden = true;
+  hint.hidden = true;
+  state.opened = false;
+  const th = byId(state.theme);
+  await fx.grow({ theme: th, seed: 4242 + th.id.length * 17, baseX: window.innerWidth / 2, baseY: window.innerHeight * .93 });
+  card.classList.remove('gone');
+  card.classList.add('hanging');
+  const canopy = fx.scene ? fx.scene.baseY - fx.scene.H * .52 : window.innerHeight * .57;
+  cardBox.style.top = (canopy / window.innerHeight * 100).toFixed(2) + '%';
+  app.style.setProperty('--s', Math.max(.4, parseFloat(getComputedStyle(app).getPropertyValue('--s')) * .52).toFixed(3));
+  card.style.opacity = '1';
+  setFlipped(false);
+  hint.textContent = '点一下那张卡片，打开这封信';
+  hint.hidden = false;
+}
+
+function openLetter() {
+  if (state.opened) return;
+  state.opened = true;
+  hint.hidden = true;
+  fx.clear();
+  card.classList.remove('hanging');
+  cardBox.style.top = '';
+  layout();
+  setTimeout(() => setFlipped(true), 260);
+  setTimeout(() => { readDock.hidden = false; }, 900);
+}
+
+$('#regrowBtn').addEventListener('click', () => {
+  if (state.busy) return;
+  readDock.hidden = true;
+  openLetter._skip = true;
+  state.opened = false;
+  card.classList.add('gone');
+  card.style.opacity = '0';
+  layout();
+  setTimeout(growReader, 120);
+});
+
+/* ---------- 其它 ---------- */
+$('#aboutBtn').addEventListener('click', () => $('#help').showModal());
+$('#helpClose').addEventListener('click', () => $('#help').close());
+$('#help').addEventListener('click', e => { if (e.target.id === 'help') $('#help').close(); });
+
+/* 指针倾斜 */
+let tiltRAF = 0;
+window.addEventListener('pointermove', e => {
+  if (e.pointerType !== 'mouse') return;
+  const nx = (e.clientX / window.innerWidth - .5) * 2;
+  const ny = (e.clientY / window.innerHeight - .5) * 2;
+  cancelAnimationFrame(tiltRAF);
+  tiltRAF = requestAnimationFrame(() => {
+    card.style.setProperty('--tx', (-ny * 2.4).toFixed(2) + 'deg');
+    card.style.setProperty('--ty', (nx * 3).toFixed(2) + 'deg');
+  });
+});
+window.addEventListener('pointerleave', () => {
+  card.style.setProperty('--tx', '0deg');
+  card.style.setProperty('--ty', '0deg');
+});
+
+window.addEventListener('resize', () => { layout(); fx.resize(); });
+window.visualViewport?.addEventListener('resize', () => { layout(); });
+
+/* 启动 */
+(async function boot() {
+  try { await document.fonts.load('12px "Fusion Pixel"'); } catch { }
+  paintThumbs();
+  paintAll();
+  renderQuota();
+  layout();
+  const data = parsePayload();
+  if (data) { await bootReader(data); return; }
+  letter.value = '';
+  fitText();
+  setFlipped(false);
+  app.dataset.phase = 'edit';
+})();
