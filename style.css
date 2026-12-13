@@ -49,16 +49,15 @@ body::after{
 .app{position:fixed;inset:0;z-index:1}
 
 /* ---------- chrome ---------- */
-.quota{
-  position:absolute;z-index:6;
-  top:max(14px,env(safe-area-inset-top));
+.wordmark{
+  position:absolute;z-index:6;pointer-events:none;
+  top:max(12px,env(safe-area-inset-top));
   left:max(18px,env(safe-area-inset-left));
-  font-size:12px;line-height:1.5;letter-spacing:.04em;
-  color:var(--ink-soft);
+  font-size:13px;line-height:1.4;
+  letter-spacing:.22em;text-indent:.22em;
+  color:rgba(38,40,44,.42);
   transition:opacity .4s var(--ease);
 }
-.quota b{font-weight:400}
-.quota.zero{color:#b4442e}
 
 .quiet{
   display:grid;place-items:center;width:40px;height:40px;border-radius:50%;
@@ -71,15 +70,8 @@ body::after{
   right:max(12px,env(safe-area-inset-right));
 }
 
-.credit{
-  position:absolute;left:0;right:0;bottom:max(12px,env(safe-area-inset-bottom));z-index:4;
-  text-align:center;font-size:11px;letter-spacing:.03em;color:rgba(38,40,44,.36);
-  pointer-events:none;
-}
-.credit a{pointer-events:auto;border-bottom:1px solid rgba(38,40,44,.2)}
-
 .hint{
-  position:absolute;z-index:5;left:0;right:0;bottom:max(78px,calc(env(safe-area-inset-bottom) + 68px));
+  position:absolute;z-index:5;left:0;right:0;bottom:max(56px,calc(env(safe-area-inset-bottom) + 46px));
   text-align:center;font-size:12px;letter-spacing:.08em;color:var(--ink-soft);
   animation:rise .6s var(--ease) both;
 }
@@ -288,8 +280,9 @@ body::after{
 .toast.bad{color:#a63b28}
 
 .help{
-  border:0;padding:30px 26px 24px;border-radius:20px;
+  border:0;padding:30px 26px 24px;border-radius:20px;margin:auto;
   width:min(90vw,380px);
+  max-height:calc(100dvh - 48px);overflow:auto;
   color:var(--ink);
   background:rgba(250,250,250,.94);
   -webkit-backdrop-filter:blur(20px);backdrop-filter:blur(20px);
@@ -305,9 +298,7 @@ body::after{
 
 /* ---------- states ---------- */
 .app[data-phase="writing"] .card-box{top:43%}
-.app[data-phase="tree"] .quota,
-.app[data-phase="done"] .quota{opacity:0}
-.app[data-phase="read"] .quota{opacity:0}
+.app[data-phase="tree"] .wordmark{opacity:0}
 
 @media (max-width:360px){
   .fronts{grid-template-columns:repeat(7,minmax(0,38px))}
@@ -320,8 +311,7 @@ body::after{
   .under .pill{height:50px;border-radius:25px}
   .under .pill.round{width:50px;min-width:50px}
   .dock{bottom:max(48px,calc(env(safe-area-inset-bottom) + 34px))}
-  .quota{font-size:13px}
-  .credit{font-size:12px}
+  .wordmark{font-size:14px}
 }
 
 @media (prefers-reduced-motion:reduce){
@@ -383,7 +373,7 @@ body::after{
   }
   .tools{padding:0}
   .fronts{grid-template-columns:44px;gap:9px}
-  .quota{font-size:13px}
+  .wordmark{font-size:14px}
 }
 
 /* 长树/分享时的底部柔光，保证文字可读 */

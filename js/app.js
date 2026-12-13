@@ -16,7 +16,6 @@ const shareUrl = $('#shareUrl');
 const shareNote = $('#shareNote');
 const dock = $('#dock');
 const under = $('#under');
-const quotaEl = $('#quota');
 const hint = $('#hint');
 const readDock = $('#readDock');
 const doneBtn = $('#doneBtn');
@@ -34,8 +33,6 @@ const state = {
   payload: null,
 };
 
-const saved = readQuota();
-
 /* ---------- 工具 ---------- */
 function toast(msg, bad = false, ms = 2400) {
   toastEl.textContent = msg;
@@ -44,17 +41,6 @@ function toast(msg, bad = false, ms = 2400) {
   clearTimeout(toast._t);
   toast._t = setTimeout(() => { toastEl.hidden = true; }, ms);
 }
-function readQuota() {
-  try { const v = parseInt(localStorage.getItem('shuxin.quota') ?? '5', 10); return Number.isFinite(v) ? v : 5; }
-  catch { return 5; }
-}
-function writeQuota(n) { try { localStorage.setItem('shuxin.quota', String(n)); } catch { } }
-let quota = saved;
-function renderQuota() {
-  quotaEl.innerHTML = quota > 0 ? `还可免费寄 <b>${quota}</b> 封` : '免费次数已用完（5/5）';
-  quotaEl.classList.toggle('zero', quota <= 0);
-}
-
 function b64encode(str) {
   const bytes = new TextEncoder().encode(str);
   let bin = '';
@@ -123,7 +109,6 @@ function toWriting(focus = true) {
   under.style.opacity = '0';
   under.style.pointerEvents = 'none';
   doneBtn.hidden = false;
-  quotaEl.style.opacity = '0';
   setFlipped(true);
   layout();
   if (focus) {
@@ -144,7 +129,6 @@ function toFront() {
   under.style.opacity = '';
   under.style.pointerEvents = '';
   doneBtn.hidden = true;
-  quotaEl.style.opacity = '';
   layout();
 }
 $('#doneBtn').addEventListener('click', toFront);
@@ -363,7 +347,6 @@ function makeLink() {
 }
 
 $('#copyBtn').addEventListener('click', async () => {
-  if (quota <= 0) { toast('免费次数已用完（5/5）· 这是仿作，刷新页面可重置', true, 3200); return; }
   const url = makeLink();
   shareUrl.value = url;
   shareUrl.hidden = false;
@@ -382,9 +365,6 @@ $('#copyBtn').addEventListener('click', async () => {
     }
   }
   if (ok) {
-    quota = Math.max(0, quota - 1);
-    writeQuota(quota);
-    renderQuota();
     toast('链接已复制，发给朋友吧');
     $('#copyBtn').textContent = '已复制';
     shareNote.textContent = '链接已复制。对方打开时，树会重新长一遍。';
@@ -433,7 +413,6 @@ async function bootReader(data) {
   app.dataset.phase = 'read';
   state.theme = byId(data.t).id;
   state.payload = data;
-  quotaEl.hidden = true;
   $('#aboutBtn').hidden = true;
   dock.hidden = true;
   under.hidden = true;
@@ -534,7 +513,6 @@ window.visualViewport?.addEventListener('resize', () => { layout(); });
   try { await document.fonts.load('12px "Fusion Pixel"'); } catch { }
   paintThumbs();
   paintAll();
-  renderQuota();
   layout();
   const data = parsePayload();
   if (data) { await bootReader(data); return; }
