@@ -1,6 +1,7 @@
 name = "shuxin"
 main = "worker/index.js"
 compatibility_date = "2025-09-01"
+account_id = "79f718ec939e3c6f3be2d8be28f959f7"
 
 # 站点本身就是静态资源（根目录），Worker 只在 /s、/m、/api 这些路径上接管
 [assets]
@@ -9,9 +10,12 @@ binding = "ASSETS"
 
 [[kv_namespaces]]
 binding = "LETTERS"
-id = "00000000000000000000000000000000"
+id = "b5fdd394bfea4afabb7cc1179b10a6fb"
 
-# 域名接入 Cloudflare 之后，把下面两行取消注释并重新 deploy
-# [[routes]]
-# pattern = "caducous.indevs.in"
-# custom_domain = true
+# 绑到自己的子域；Cloudflare 会自动签发证书
+[[routes]]
+pattern = "caducous.indevs.in"
+custom_domain = true
+
+[vars]
+RATE_LIMIT = "15"

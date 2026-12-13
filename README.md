@@ -2,8 +2,8 @@
 
 写一封信，把它撕开、种下，长成一棵树，再把链接寄出去。对方打开链接时，树会重新长一遍，信就挂在枝头。
 
-- Cloudflare 版：<https://caducous.indevs.in/>（域名接入后生效）
-- 旧的 GitHub Pages：<https://caducou.github.io/shuxin/>（仍可用，短链会自动退回长链接）
+- Cloudflare 版：<https://caducous.indevs.in/>（Worker + KV，短链、密码、有效期、撤回都在这里）
+- 旧的 GitHub Pages：<https://caducou.github.io/shuxin/>（仍可用；没有接口，分享会自动退回长链接）
 
 ## 流程
 
@@ -76,43 +76,41 @@ Cloudflare KV
 
 ## 部署
 
-### 1. 准备 token
+站点已经部署在 Cloudflare：Worker `shuxin`，KV `shuxin-letters`，自定义域 `caducous.indevs.in`（Zone 已 Active，证书自动签发）。
 
-Cloudflare Dashboard → My Profile → API Tokens → Create Token → Custom token，权限：
+### 凭证
+
+推荐用作用域 Token：Dashboard → My Profile → API Tokens → Create Token → Custom token，权限：
 
 - Account · Workers Scripts · Edit
 - Account · Workers KV Storage · Edit
-- Zone · Workers Routes · Edit（绑定自定义域名时才需要）
+- Zone · Workers Routes · Edit
 - Zone · Zone · Read
 
 ```bash
 export CLOUDFLARE_API_TOKEN=...
 ```
 
-### 2. 建 KV、填 id
+也可以在本地用 Global API Key（`cfk_` 开头的新格式）配账号邮箱，wrangler 认这两个变量：
 
 ```bash
-npx wrangler kv namespace create LETTERS
+export CLOUDFLARE_API_KEY=cfk_...
+export CLOUDFLARE_EMAIL=你的 Cloudflare 账号邮箱
 ```
 
-把返回的 `id` 填进 `wrangler.toml` 的 `[[kv_namespaces]]`。
-
-### 3. 部署
+### 改代码后重新发布
 
 ```bash
 npx wrangler deploy
 ```
 
-第一次会得到 `https://shuxin.<你的子域>.workers.dev`，可以先在这个地址上验收。
+`wrangler.toml` 里已经写好了 `account_id`、KV id 和 `[[routes]] custom_domain`，一条命令同时更新静态资源和 Worker。首次部署新环境时需要先建 KV，把返回的 id 填进 `[[kv_namespaces]]`：
 
-### 4. 绑域名
+```bash
+npx wrangler kv namespace create LETTERS
+```
 
-`indevs.in` 目前解析到 `165.227.92.220`，**还没有接入 Cloudflare**，所以 `caducous.indevs.in` 现在不生效。两种做法：
-
-1. 在 Cloudflare 添加站点 `indevs.in`，按提示把注册商的 NS 改成 Cloudflare 分配的那两个域名；
-2. 等站点 Active 后，把 `wrangler.toml` 末尾的 `[[routes]]` 取消注释再 `npx wrangler deploy`；或者直接在 Dashboard 里 Workers → shuxin → Settings → Domains & Routes → Add custom domain 填 `caducous.indevs.in`。
-
-接入后记得把 `index.html` 里的 `og:image` 换成 `https://caducous.indevs.in/og.png`。
+`caducous.indevs.in` 是独立 Zone（不是 `indevs.in` 的子记录），NS 指向 Cloudflare；自定义域由 Cloudflare 自动建 DNS 记录并签证书，不需要手工加 CNAME。
 
 ## 本地开发
 
