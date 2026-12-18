@@ -61,6 +61,15 @@ body::after{
   color:rgba(38,40,44,.42);
   transition:opacity .4s var(--ease);
 }
+.privacy-link{
+  position:absolute;z-index:5;
+  left:max(18px,env(safe-area-inset-left));
+  bottom:max(10px,calc(env(safe-area-inset-bottom) + 8px));
+  font-size:11px;letter-spacing:.06em;color:rgba(38,40,44,.42);
+  border-bottom:1px solid transparent;
+  transition:color .2s,border-color .2s;
+}
+.privacy-link:hover{color:rgba(38,40,44,.72);border-bottom-color:rgba(38,40,44,.28)}
 
 .quiet{
   display:grid;place-items:center;width:40px;height:40px;border-radius:50%;
@@ -539,7 +548,9 @@ body::after{
 /* ---------- 短链 / 密码 / 有效期 ---------- */
 .share-actions{display:grid;grid-template-columns:1fr 1fr;gap:8px;width:100%}
 .share-opts .share-actions .pill{padding:0 10px}
+.share-opts .share-actions #makeLinkBtn{grid-column:1 / -1}
 .share-link .share-actions #copyBtn{grid-column:1 / -1}
+.share-link .share-actions #editBtn2{grid-column:1 / -1}
 .share-opts,.share-link{
   width:100%;display:flex;flex-direction:column;align-items:center;gap:10px;
   padding:14px 14px 12px;border-radius:18px;
@@ -548,7 +559,7 @@ body::after{
   box-shadow:inset 0 0 0 1px rgba(255,255,255,.66),0 10px 30px rgba(30,34,40,.08);
 }
 .opt-group{display:flex;flex-direction:column;gap:6px;align-items:center}
-.opt-row{display:flex;gap:6px}
+.opt-row{display:flex;gap:6px;flex-wrap:wrap;justify-content:center}
 .chip{
   height:30px;padding:0 12px;border-radius:15px;
   font-size:12px;letter-spacing:.06em;color:var(--ink-soft);

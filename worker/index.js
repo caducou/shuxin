@@ -11,8 +11,19 @@ const EXPIRES = { '1d': 86400, '7d': 604800, '30d': 2592000, never: null };
 const THEMES = new Set(['leaves', 'petals', 'ginkgo', 'maple', 'snow', 'wave']);
 const MAX_PAYLOAD = 400000;      // UTF-8 字节数，约 400KB
 const MAX_VIEWS = 99;            // "最多打开 N 次"的上限
+const MAX_NAME = 14;             // 收件人 / 署名上限，与前端一致
+const MAX_BODY = 300;            // 正文上限，与前端一致
+const MAX_PHOTO_BYTES = 160 * 1024; // 单张照片解码后的上限
+const PHOTO_W = 120;             // 前端像素画固定尺寸
+const PHOTO_H = 160;
 const RATE_LIMIT = 15;           // 同一 IP 每小时最多创建 15 封
 const KEEP_AFTER_EXPIRY = 30 * 86400;
+const BACKFILL_BUDGET_MS = 15000; // 旧信补索引单次运行时间预算，超过就停，等下次请求接着跑
+
+const PUBLIC_CSP =
+  "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; " +
+  "img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; manifest-src 'self'; " +
+  "worker-src 'self'; media-src 'self' blob:; base-uri 'self'; form-action 'self'; frame-ancestors 'self'";
 
 /* 管理员后台 */
 const RISK_LEVELS = new Set(['none', 'low', 'medium', 'high']);
@@ -108,9 +119,94 @@ async function readJson(req) {
   try { return await req.json(); } catch { return null; }
 }
 
+function b64ToBytes(str) {
+  const pad = str.length % 4 ? '='.repeat(4 - (str.length % 4)) : '';
+  const bin = atob(str + pad);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+/* 只读图片头判断宽高：不依赖完整解码，避免把大图塞进 Worker 内存 */
+function imageSize(u8, kind) {
+  if (kind === 'png') {
+    if (u8.length < 24) return null;
+    if (u8[0] !== 0x89 || u8[1] !== 0x50 || u8[2] !== 0x4e || u8[3] !== 0x47 ||
+        u8[4] !== 0x0d || u8[5] !== 0x0a || u8[6] !== 0x1a || u8[7] !== 0x0a) return null;
+    if (u8[12] !== 0x49 || u8[13] !== 0x48 || u8[14] !== 0x44 || u8[15] !== 0x52) return null;
+    const w = ((u8[16] << 24) | (u8[17] << 16) | (u8[18] << 8) | u8[19]) >>> 0;
+    const h = ((u8[20] << 24) | (u8[21] << 16) | (u8[22] << 8) | u8[23]) >>> 0;
+    return { w, h };
+  }
+  if (kind === 'jpeg') {
+    if (u8[0] !== 0xff || u8[1] !== 0xd8) return null;
+    let i = 2;
+    while (i + 3 < u8.length) {
+      if (u8[i] !== 0xff) { i++; continue; }
+      let marker = u8[i + 1];
+      i += 2;
+      while (marker === 0xff && i < u8.length) { marker = u8[i]; i++; }
+      if (marker === 0xd8 || marker === 0xd9 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) continue;
+      if (i + 1 >= u8.length) return null;
+      const len = (u8[i] << 8) | u8[i + 1];
+      if (len < 2) return null;
+      if ((marker >= 0xc0 && marker <= 0xc3) || (marker >= 0xc5 && marker <= 0xc7) ||
+          (marker >= 0xc9 && marker <= 0xcb) || (marker >= 0xcd && marker <= 0xcf)) {
+        if (i + 6 >= u8.length) return null;
+        const h = (u8[i + 3] << 8) | u8[i + 4];
+        const w = (u8[i + 5] << 8) | u8[i + 6];
+        return { w, h };
+      }
+      i += len;
+    }
+    return null;
+  }
+  if (kind === 'webp') {
+    if (u8.length < 24) return null;
+    if (u8[0] !== 0x52 || u8[1] !== 0x49 || u8[2] !== 0x46 || u8[3] !== 0x46 ||
+        u8[8] !== 0x57 || u8[9] !== 0x45 || u8[10] !== 0x42 || u8[11] !== 0x50) return null;
+    const chunk = String.fromCharCode(u8[12], u8[13], u8[14], u8[15]);
+    if (chunk === 'VP8X' && u8.length >= 30) {
+      const w = 1 + (u8[24] | (u8[25] << 8) | (u8[26] << 16));
+      const h = 1 + (u8[27] | (u8[28] << 8) | (u8[29] << 16));
+      return { w, h };
+    }
+    if (chunk === 'VP8 ') {
+      if (u8.length < 30 || u8[23] !== 0x9d || u8[24] !== 0x01 || u8[25] !== 0x2a) return null;
+      const w = (u8[26] | (u8[27] << 8)) & 0x3fff;
+      const h = (u8[28] | (u8[29] << 8)) & 0x3fff;
+      return { w, h };
+    }
+    if (chunk === 'VP8L') {
+      if (u8.length < 25 || u8[20] !== 0x2f) return null;
+      const bits = (u8[21] | (u8[22] << 8) | (u8[23] << 16) | (u8[24] << 24)) >>> 0;
+      const w = (bits & 0x3fff) + 1;
+      const h = ((bits >>> 14) & 0x3fff) + 1;
+      return { w, h };
+    }
+    return null;
+  }
+  return null;
+}
+
+function validatePhoto(p) {
+  if (typeof p !== 'string') return false;
+  const m = /^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/]+={0,2})$/.exec(p);
+  if (!m) return false;
+  const b64 = m[2];
+  if (b64.length % 4 === 1) return false;
+  if (Math.floor(b64.length * 3 / 4) > MAX_PHOTO_BYTES) return false;
+  let bytes;
+  try { bytes = b64ToBytes(b64); } catch { return false; }
+  if (!bytes.length || bytes.length > MAX_PHOTO_BYTES) return false;
+  const size = imageSize(bytes, m[1]);
+  return !!(size && size.w === PHOTO_W && size.h === PHOTO_H);
+}
+
 /* 写入前先确认这是一封能打开的信：
    普通信件要有非空正文，加密信件要有完整的密文信封，
-   主题、照片格式也一并校验，别存进去一条打不开的记录。 */
+   主题、字段长度、照片格式与尺寸也一并校验，别存进去一条打不开的记录。
+   长度上限与前端一致：收件人/署名 14 字，正文 300 字，照片 120×160 像素画。 */
 function validatePayload(payload, enc) {
   let data;
   try { data = JSON.parse(payload); } catch { return 'bad_payload'; }
@@ -120,18 +216,19 @@ function validatePayload(payload, enc) {
     if (data.enc !== 1) return 'bad_payload';
     if (typeof data.s !== 'string' || typeof data.i !== 'string' || typeof data.d !== 'string') return 'bad_payload';
     if (!data.s || !data.i || !data.d) return 'bad_payload';
+    if (data.s.length > 128 || data.i.length > 128 || data.d.length > MAX_PAYLOAD) return 'bad_payload';
+    if (!/^[A-Za-z0-9_-]+$/.test(data.s) || !/^[A-Za-z0-9_-]+$/.test(data.i) || !/^[A-Za-z0-9_-]+$/.test(data.d)) {
+      return 'bad_payload';
+    }
     return null;
   }
 
   if (typeof data.m !== 'string' || !data.m.trim()) return 'bad_payload';
-  if (data.m.length > 5000) return 'bad_payload';
+  if (data.m.length > MAX_BODY) return 'bad_payload';
   if (data.t !== undefined && (typeof data.t !== 'string' || !THEMES.has(data.t))) return 'bad_payload';
-  if (data.to !== undefined && typeof data.to !== 'string') return 'bad_payload';
-  if (data.from !== undefined && typeof data.from !== 'string') return 'bad_payload';
-  if (data.p) {
-    if (typeof data.p !== 'string') return 'bad_payload';
-    if (!/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(data.p)) return 'bad_payload';
-  }
+  if (data.to !== undefined && (typeof data.to !== 'string' || data.to.length > MAX_NAME)) return 'bad_payload';
+  if (data.from !== undefined && (typeof data.from !== 'string' || data.from.length > MAX_NAME)) return 'bad_payload';
+  if (data.p && !validatePhoto(data.p)) return 'bad_payload';
   return null;
 }
 
@@ -192,6 +289,7 @@ function defaultAdminMeta(id, letterMeta, brief) {
     adminNote: '',
     flaggedAt: null,
     updatedAt: null,
+    lastAccessAt: null,
     ipHash: null,
     userAgentHash: null,
     createdAtIso: lm.c ? new Date(lm.c * 1000).toISOString() : null,
@@ -247,6 +345,7 @@ function normalizeAdminMeta(rec, id) {
     adminNote: typeof rec.adminNote === 'string' ? rec.adminNote : '',
     flaggedAt: rec.flaggedAt == null ? null : Number(rec.flaggedAt),
     updatedAt: rec.updatedAt == null ? null : Number(rec.updatedAt),
+    lastAccessAt: rec.lastAccessAt == null ? null : Number(rec.lastAccessAt),
     ipHash: typeof rec.ipHash === 'string' ? rec.ipHash : null,
     userAgentHash: typeof rec.userAgentHash === 'string' ? rec.userAgentHash : null,
     createdAtIso: rec.createdAtIso || (rec.createdAt ? new Date(Number(rec.createdAt) * 1000).toISOString() : null),
@@ -260,33 +359,105 @@ function keepFor(rec) {
   return rec.expiresAt ? { expiration: rec.expiresAt + KEEP_AFTER_EXPIRY } : {};
 }
 
-/* 旧信补建后台索引；只在第一次访问后台时跑一遍，之后靠 admin:booted 标记跳过 */
-async function backfillAdminIndex(env) {
-  let cursor;
-  let scanned = 0;
-  do {
-    const res = await env.LETTERS.list({ prefix: 'letter:', limit: 100, cursor });
-    const keys = (res && res.keys) || [];
-    for (const k of keys) {
-      const id = k.name.slice('letter:'.length);
-      if (!/^[a-z0-9]{6,16}$/.test(id)) continue;
-      const exists = await env.LETTERS.get('admin:meta:' + id);
-      if (exists) continue;
-      const rec = await getAdminMeta(env, id, k.metadata || null);
-      if (!rec) continue;
-      rec.viewCount = Number(await env.LETTERS.get('views:' + id)) || 0;
-      await saveAdminMeta(env, id, rec, keepFor(rec));
-      scanned++;
+/* 旧信补建后台索引：不在后台请求里同步跑，交给 ctx.waitUntil 分片跑，
+   单次超过时间预算就保存 cursor 等下一次请求接着补，旧信再多也不会把请求拖超时。
+   admin:booted 兼容旧标记；admin:backfill 记录进度供前端显示“索引正在生成”。 */
+const BACKFILL_META_KEY = 'admin:backfill';
+const BACKFILL_LOCK_KEY = 'admin:backfill:lock';
+
+async function backfillStatus(env) {
+  const booted = await env.LETTERS.get('admin:booted');
+  let st = null;
+  try {
+    const raw = await env.LETTERS.get(BACKFILL_META_KEY);
+    if (raw) st = JSON.parse(raw);
+  } catch { }
+  return {
+    indexing: !booted,
+    done: !!booted,
+    scanned: (st && Number(st.scanned)) || 0,
+    updatedAt: (st && st.updatedAt) || null,
+  };
+}
+
+async function runBackfill(env) {
+  if (await env.LETTERS.get('admin:booted')) return 0;
+  try {
+    if (await env.LETTERS.get(BACKFILL_LOCK_KEY)) return 0;
+    await env.LETTERS.put(BACKFILL_LOCK_KEY, String(Date.now()), { expirationTtl: 60 });
+  } catch { return 0; }
+
+  const startedMs = Date.now();
+  const now = Math.floor(startedMs / 1000);
+  let state = {};
+  try {
+    const raw = await env.LETTERS.get(BACKFILL_META_KEY);
+    if (raw) state = JSON.parse(raw) || {};
+  } catch { state = {}; }
+  let cursor = state.cursor || undefined;
+  let scanned = Number(state.scanned) || 0;
+  let finished = false;
+
+  try {
+    while (true) {
+      const res = await env.LETTERS.list({ prefix: 'letter:', limit: 100, cursor });
+      const keys = (res && res.keys) || [];
+      for (const k of keys) {
+        const id = k.name.slice('letter:'.length);
+        if (!/^[a-z0-9]{6,16}$/.test(id)) continue;
+        if (await env.LETTERS.get('admin:meta:' + id)) continue;
+        const rec = await getAdminMeta(env, id, k.metadata || null);
+        if (!rec) continue;
+        rec.viewCount = Number(await env.LETTERS.get('views:' + id)) || 0;
+        await saveAdminMeta(env, id, rec, keepFor(rec));
+        scanned++;
+      }
+      const nextCursor = res && res.cursor;
+      if (!res || res.list_complete || !nextCursor) { finished = true; cursor = null; break; }
+      cursor = nextCursor;
+      if (Date.now() - startedMs > BACKFILL_BUDGET_MS) break;
     }
-    cursor = res && !res.list_complete ? res.cursor : null;
-  } while (cursor);
-  await env.LETTERS.put('admin:booted', '1');
+    const stamp = Math.floor(Date.now() / 1000);
+    const saved = {
+      cursor: cursor || null,
+      scanned,
+      done: finished,
+      startedAt: state.startedAt || now,
+      updatedAt: stamp,
+    };
+    if (finished) {
+      await Promise.all([
+        env.LETTERS.put('admin:booted', '1'),
+        env.LETTERS.put(BACKFILL_META_KEY, JSON.stringify(saved), { expirationTtl: 7 * 86400 }),
+      ]);
+    } else {
+      await env.LETTERS.put(BACKFILL_META_KEY, JSON.stringify(saved), { expirationTtl: 7 * 86400 });
+    }
+  } finally {
+    try { await env.LETTERS.delete(BACKFILL_LOCK_KEY); } catch { }
+  }
   return scanned;
 }
 
-async function ensureAdminBoot(env) {
+async function ensureAdminBoot(env, ctx) {
   const done = await env.LETTERS.get('admin:booted');
-  if (!done) await backfillAdminIndex(env);
+  if (done) return false;
+  if (ctx && typeof ctx.waitUntil === 'function') {
+    ctx.waitUntil(runBackfill(env).catch(() => 0));
+  }
+  return true;
+}
+
+async function startAdminBackfill(env, ctx) {
+  const now = Math.floor(Date.now() / 1000);
+  await env.LETTERS.delete('admin:booted');
+  await env.LETTERS.put(BACKFILL_META_KEY, JSON.stringify({
+    cursor: null, scanned: 0, done: false, startedAt: now, updatedAt: now,
+  }), { expirationTtl: 7 * 86400 });
+  if (ctx && typeof ctx.waitUntil === 'function') {
+    ctx.waitUntil(runBackfill(env).catch(() => 0));
+  }
+  return true;
 }
 
 /* 旧信在普通撤回 / 管理员撤回时同步状态，列表才不会过期 */
@@ -385,6 +556,7 @@ async function createLetter(req, env, ctx) {
     adminNote: '',
     flaggedAt: null,
     updatedAt: now,
+    lastAccessAt: null,
     ipHash: await hashShort('ip:' + ip),
     userAgentHash: await hashShort('ua:' + ua),
     createdAtIso: new Date(now * 1000).toISOString(),
@@ -454,8 +626,16 @@ async function openLetter(id, env) {
   const next = views + 1;
   const vOpts = meta.e ? { expiration: meta.e + KEEP_AFTER_EXPIRY } : {};
   await env.LETTERS.put('views:' + id, String(next), vOpts);
-  // 给后台总览的"最近访问时间"用；不阻断主流程，失败就忽略
-  try { await env.LETTERS.put('admin:lastAccess', String(now)); } catch { }
+  // 同步后台记录与最近访问时间；不阻断主流程，失败就忽略
+  try {
+    await env.LETTERS.put('admin:lastAccess', String(now));
+    const rec = await getAdminMeta(env, id, meta);
+    if (rec) {
+      rec.viewCount = next;
+      rec.lastAccessAt = now;
+      await saveAdminMeta(env, id, rec, keepFor(rec));
+    }
+  } catch { }
   return json({ views: next, maxViews: meta.m });
 }
 
@@ -498,10 +678,41 @@ async function manageLetter(id, req, env) {
 
 /* ---------- 管理员认证 ---------- */
 
+/* 管理员密码支持两种格式：
+   - pbkdf2-sha256$<迭代次数>$<salt b64url>$<hash b64url>（推荐，带独立 salt）
+   - 旧版无盐 sha256 十六进制（保留兼容，建议用 worker/hash-admin-password.mjs 生成新格式） */
 async function verifyAdminPassword(env, password) {
   const stored = env.ADMIN_PASSWORD_HASH;
   if (!stored || typeof stored !== 'string') return { configured: false, ok: false };
-  let expected = stored.trim().toLowerCase();
+  const raw = stored.trim();
+  const lower = raw.toLowerCase();
+
+  if (lower.startsWith('pbkdf2-sha256$')) {
+    const parts = raw.split('$');
+    if (parts.length !== 4) return { configured: false, ok: false };
+    const iterations = Number(parts[1]);
+    if (!Number.isInteger(iterations) || iterations < 10000 || iterations > 2000000) {
+      return { configured: false, ok: false };
+    }
+    let salt;
+    try { salt = b64uToBytes(parts[2]); } catch { return { configured: false, ok: false }; }
+    if (!salt.length || salt.length > 64) return { configured: false, ok: false };
+    let calc;
+    try {
+      const key = await crypto.subtle.importKey(
+        'raw', new TextEncoder().encode(String(password || '')), 'PBKDF2', false, ['deriveBits']
+      );
+      const bits = await crypto.subtle.deriveBits(
+        { name: 'PBKDF2', salt, iterations, hash: 'SHA-256' }, key, 256
+      );
+      calc = bufToB64u(new Uint8Array(bits));
+    } catch {
+      return { configured: false, ok: false };
+    }
+    return { configured: true, ok: timingSafeEqual(calc, parts[3]) };
+  }
+
+  let expected = lower;
   if (expected.startsWith('sha256:')) expected = expected.slice(7);
   if (!/^[a-f0-9]{64}$/.test(expected)) return { configured: false, ok: false };
   const calc = await sha256hex(String(password || ''));
@@ -526,6 +737,17 @@ async function signSession(env, expTs) {
   return payload + '.' + bufToB64u(new Uint8Array(mac));
 }
 
+function decodeSessionPayload(token) {
+  if (!token || typeof token !== 'string') return null;
+  const dot = token.indexOf('.');
+  if (dot < 1) return null;
+  try {
+    return JSON.parse(new TextDecoder().decode(b64uToBytes(token.slice(0, dot))));
+  } catch {
+    return null;
+  }
+}
+
 async function verifySession(env, token) {
   if (!token || typeof token !== 'string') return false;
   const dot = token.indexOf('.');
@@ -534,12 +756,20 @@ async function verifySession(env, token) {
   const sig = token.slice(dot + 1);
   const mac = new Uint8Array(await crypto.subtle.sign('HMAC', await sessionKey(env), new TextEncoder().encode(payload)));
   if (!timingSafeEqual(sig, bufToB64u(mac))) return false;
-  try {
-    const obj = JSON.parse(new TextDecoder().decode(b64uToBytes(payload)));
-    return !!(obj && typeof obj.e === 'number' && obj.e > Math.floor(Date.now() / 1000));
-  } catch {
-    return false;
-  }
+  const obj = decodeSessionPayload(token);
+  if (!obj || typeof obj.e !== 'number' || !(obj.e > Math.floor(Date.now() / 1000))) return false;
+  if (typeof obj.n !== 'string' || !/^[a-f0-9]{8,32}$/.test(obj.n)) return false;
+  // 退出登录时把 nonce 写入注销名单，旧 token 在自然过期前也会被拒绝
+  if (await env.LETTERS.get('admin:revoked:' + obj.n)) return false;
+  return true;
+}
+
+async function revokeSession(env, token) {
+  const obj = decodeSessionPayload(token);
+  if (!obj || typeof obj.n !== 'string' || !/^[a-f0-9]{8,32}$/.test(obj.n)) return;
+  const now = Math.floor(Date.now() / 1000);
+  const ttl = Math.max(1, Math.min(ADMIN_SESSION_TTL, (Number(obj.e) || now + ADMIN_SESSION_TTL) - now));
+  await env.LETTERS.put('admin:revoked:' + obj.n, '1', { expirationTtl: ttl });
 }
 
 function getCookie(req, name) {
@@ -565,6 +795,7 @@ function adminCookie(value, maxAge, req) {
 async function audit(env, entry) {
   const now = Date.now();
   const id = randomHex(6);
+  const detail = String(entry.detail || '').slice(0, 160);
   const rec = {
     id,
     letterId: entry.letterId || '',
@@ -573,12 +804,13 @@ async function audit(env, entry) {
     admin: 'admin',
     time: Math.floor(now / 1000),
     timeIso: new Date(now).toISOString(),
-    detail: entry.detail || '',
+    detail,
   };
   const key = 'audit:' + String(9999999999999 - now).padStart(13, '0') + ':' + id;
   try {
     await env.LETTERS.put(key, JSON.stringify(rec), {
-      metadata: { l: rec.letterId, a: rec.action, t: rec.time },
+      // 列表要用的摘要字段直接放进 KV metadata，列表页不用逐条 GET 正文
+      metadata: { i: rec.id, l: rec.letterId, a: rec.action, t: rec.time, r: rec.result, d: detail },
       expirationTtl: ADMIN_AUDIT_TTL,
     });
   } catch { }
@@ -677,11 +909,12 @@ function publicRow(rec, views) {
     flaggedAt: rec.flaggedAt || null,
     reviewedAt: rec.reviewedAt || null,
     updatedAt: rec.updatedAt || null,
+    lastAccessAt: rec.lastAccessAt || null,
   };
 }
 
-async function adminListLetters(env, url) {
-  await ensureAdminBoot(env);
+async function adminListLetters(env, url, ctx) {
+  const indexing = await ensureAdminBoot(env, ctx);
   const sp = url.searchParams;
   const limitRaw = Number(sp.get('limit'));
   const limit = Math.min(100, Math.max(1, Number.isFinite(limitRaw) && limitRaw > 0 ? Math.floor(limitRaw) : 20));
@@ -756,7 +989,7 @@ async function adminListLetters(env, url) {
     return publicRow(rec, views);
   }));
 
-  return adminJson({ items, nextCursor });
+  return adminJson({ items, nextCursor, indexing });
 }
 
 async function adminGetLetter(id, env) {
@@ -785,6 +1018,8 @@ async function adminGetLetter(id, env) {
       snippet: '',
       body: null,
       hasCiphertext: true,
+      hasPhoto: false,
+      photoUrl: null,
       message: '信件已加密，服务端无法查看正文',
     });
   }
@@ -797,14 +1032,39 @@ async function adminGetLetter(id, env) {
     if (payload && typeof payload.m === 'string') body = payload.m;
   } catch { payload = null; }
 
+  const hasPhoto = !!(payload && typeof payload.p === 'string' && payload.p);
   return adminJson({
     ...detail,
     encrypted: false,
     body,
     to: payload && typeof payload.to === 'string' ? payload.to : row.to,
     from: payload && typeof payload.from === 'string' ? payload.from : row.from,
-    hasPhoto: !!(payload && typeof payload.p === 'string' && payload.p),
-    photo: payload && typeof payload.p === 'string' && payload.p ? payload.p : null,
+    hasPhoto,
+    // 照片不放进详情 JSON，避免大 base64 把详情接口和页面拖重；前端按需请求独立接口
+    photoUrl: hasPhoto ? '/admin/api/letters/' + id + '/photo' : null,
+  });
+}
+
+/* 后台按需取照片：独立接口返回二进制，不暴露给未登录用户，也不对加密信提供解密 */
+async function adminLetterPhoto(id, env) {
+  const got = await env.LETTERS.getWithMetadata('letter:' + id, 'arrayBuffer');
+  if (!got.value || !got.metadata) return adminJson({ error: 'not_found' }, 404);
+  if (got.metadata.x) return adminJson({ error: 'encrypted' }, 404);
+  let payload = null;
+  try { payload = JSON.parse(await gunzipText(got.value)); } catch { }
+  const p = payload && typeof payload.p === 'string' ? payload.p : '';
+  const m = /^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/]+={0,2})$/.exec(p);
+  if (!m) return adminJson({ error: 'no_photo' }, 404);
+  let bytes;
+  try { bytes = b64ToBytes(m[2]); } catch { return adminJson({ error: 'no_photo' }, 404); }
+  const ext = m[1] === 'jpeg' ? 'jpg' : m[1];
+  return new Response(bytes, {
+    status: 200,
+    headers: {
+      ...ADMIN_HEADERS,
+      'content-type': 'image/' + m[1],
+      'content-disposition': 'inline; filename="photo.' + ext + '"',
+    },
   });
 }
 
@@ -933,6 +1193,20 @@ async function adminAuditList(env, url) {
       const m = k.metadata || {};
       if (letterId && m.l !== letterId) continue;
       if (action && m.a !== action) continue;
+      // 新格式 metadata 已带全部展示字段，不用再读一遍 value
+      if (m.i && m.a && m.t) {
+        rows.push({
+          id: m.i,
+          letterId: m.l || '',
+          action: m.a,
+          result: m.r || 'ok',
+          admin: 'admin',
+          time: m.t,
+          timeIso: new Date(Number(m.t) * 1000).toISOString(),
+          detail: m.d || '',
+        });
+        continue;
+      }
       const raw = await env.LETTERS.get(k.name);
       if (!raw) continue;
       try { rows.push(JSON.parse(raw)); } catch { }
@@ -946,8 +1220,8 @@ async function adminAuditList(env, url) {
   return adminJson({ items: rows, nextCursor });
 }
 
-async function adminStats(env) {
-  await ensureAdminBoot(env);
+async function adminStats(env, ctx) {
+  const indexing = await ensureAdminBoot(env, ctx);
   let cursorIn;
   let pages = 0;
   let total = 0, plain = 0, encrypted = 0, revoked = 0, highRisk = 0, latestCreated = 0;
@@ -976,10 +1250,11 @@ async function adminStats(env) {
     highRisk,
     latestCreated: latestCreated || null,
     latestAccessed: last,
+    indexing,
   });
 }
 
-async function handleAdminApi(req, env, url) {
+async function handleAdminApi(req, env, url, ctx) {
   const p = url.pathname;
   let m;
 
@@ -992,17 +1267,26 @@ async function handleAdminApi(req, env, url) {
     return adminJson({ ok: true, sessionTtl: ADMIN_SESSION_TTL });
   }
   if (p === '/admin/api/logout' && req.method === 'POST') {
+    try { await revokeSession(env, getCookie(req, ADMIN_COOKIE)); } catch { }
     await audit(env, { action: 'admin_logout', result: 'ok' });
     return adminJson({ ok: true }, 200, { 'set-cookie': adminCookie('', 0, req) });
   }
-  if (p === '/admin/api/stats' && req.method === 'GET') return adminStats(env);
-  if (p === '/admin/api/letters' && req.method === 'GET') return adminListLetters(env, url);
+  if (p === '/admin/api/stats' && req.method === 'GET') return adminStats(env, ctx);
+  if (p === '/admin/api/letters' && req.method === 'GET') return adminListLetters(env, url, ctx);
   if (p === '/admin/api/audit' && req.method === 'GET') return adminAuditList(env, url);
+  if (p === '/admin/api/backfill' && req.method === 'GET') {
+    return adminJson(await backfillStatus(env));
+  }
   if (p === '/admin/api/backfill' && req.method === 'POST') {
-    const scanned = await backfillAdminIndex(env);
-    return adminJson({ ok: true, scanned });
+    await startAdminBackfill(env, ctx);
+    return adminJson({ ok: true, started: true, indexing: true });
   }
 
+  m = p.match(/^\/admin\/api\/letters\/([a-z0-9]{6,16})\/photo\/?$/);
+  if (m) {
+    if (req.method !== 'GET') return adminJson({ error: 'method_not_allowed' }, 405);
+    return adminLetterPhoto(m[1], env);
+  }
   m = p.match(/^\/admin\/api\/letters\/([a-z0-9]{6,16})\/?$/);
   if (m) {
     if (req.method !== 'GET') return adminJson({ error: 'method_not_allowed' }, 405);
@@ -1075,6 +1359,7 @@ async function letterPage(id, url, env, req) {
       'x-frame-options': 'SAMEORIGIN',
       'permissions-policy': 'camera=(), microphone=(), geolocation=()',
       'x-robots-tag': 'noindex, nofollow',
+      'content-security-policy': PUBLIC_CSP,
     },
   });
 }
@@ -1152,6 +1437,7 @@ load();
       'x-content-type-options': 'nosniff',
       'x-frame-options': 'SAMEORIGIN',
       'permissions-policy': 'camera=(), microphone=(), geolocation=()',
+      'content-security-policy': PUBLIC_CSP,
     },
   });
 }
@@ -1172,7 +1458,7 @@ export default {
     }
     if (p === '/admin/api' || p.startsWith('/admin/api/')) {
       try {
-        return await handleAdminApi(req, env, url);
+        return await handleAdminApi(req, env, url, ctx);
       } catch {
         // 不泄露栈信息、KV key 结构或内部细节
         return adminJson({ error: 'internal' }, 500);
@@ -1180,6 +1466,20 @@ export default {
     }
     if (p.startsWith('/admin/')) {
       return new Response('Not Found', { status: 404, headers: { ...ADMIN_HEADERS, 'content-type': 'text/plain; charset=utf-8' } });
+    }
+
+    if (p === '/privacy' || p === '/privacy/') {
+      if (req.method !== 'GET' && req.method !== 'HEAD') return new Response('Method Not Allowed', { status: 405 });
+      const res = await env.ASSETS.fetch(new URL('/privacy.html', url));
+      const h = new Headers(res.headers);
+      h.set('content-type', 'text/html; charset=utf-8');
+      h.set('cache-control', 'public, max-age=300');
+      h.set('content-security-policy', PUBLIC_CSP);
+      h.set('referrer-policy', 'no-referrer');
+      h.set('x-content-type-options', 'nosniff');
+      h.set('x-frame-options', 'SAMEORIGIN');
+      h.set('permissions-policy', 'camera=(), microphone=(), geolocation=()');
+      return new Response(res.body, { status: res.status, headers: h });
     }
 
     /* ----- 公开接口 ----- */
@@ -1212,6 +1512,7 @@ export default {
     h.set('x-content-type-options', 'nosniff');
     h.set('x-frame-options', 'SAMEORIGIN');
     h.set('permissions-policy', 'camera=(), microphone=(), geolocation=()');
+    h.set('content-security-policy', PUBLIC_CSP);
     return new Response(res.body, { status: res.status, statusText: res.statusText, headers: h });
   },
 };

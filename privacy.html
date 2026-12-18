@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="theme-color" content="#d9dbdd" />
+<title>隐私说明 · 见信如树</title>
+<meta name="description" content="见信如树会保存哪些内容、保存多久、管理员能看到什么、如何撤回，以及密码信件的保护边界。" />
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%23d9dbdd'/%3E%3Cpath d='M16 27V13M16 17C16 17 9 16 8 9c6-1 8 5 8 5M16 20c0 0 7-1 8-8-6-1-8 5-8 5' stroke='%232f4a2c' stroke-width='2.5' fill='none'/%3E%3C/svg%3E" />
+<style>
+  @font-face{
+    font-family:"Fusion Pixel";
+    src:url("/fonts/fusion-pixel-12-hans.woff2") format("woff2");
+    font-display:swap;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0}
+  body{
+    min-height:100vh;padding:28px 16px 56px;
+    background:#d9dbdd;color:#26282c;
+    font:13px/1.95 "Fusion Pixel","Songti SC","STSong","Noto Serif CJK SC",serif;
+    -webkit-font-smoothing:antialiased;
+  }
+  .wrap{max-width:680px;margin:0 auto}
+  .top{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin-bottom:16px}
+  .top a{color:rgba(38,40,44,.6);font-size:12px;text-decoration:none;border-bottom:1px solid rgba(38,40,44,.24);padding-bottom:1px}
+  .top a:hover{color:#26282c}
+  .card{
+    padding:30px 26px 26px;border-radius:20px;
+    background:rgba(253,253,251,.9);
+    box-shadow:0 20px 55px rgba(24,26,30,.1),inset 0 0 0 1px rgba(255,255,255,.7);
+  }
+  h1{margin:0 0 4px;font-size:19px;font-weight:400;letter-spacing:.16em}
+  .meta{margin:0 0 22px;font-size:11px;color:rgba(38,40,44,.5)}
+  h2{margin:26px 0 8px;font-size:14px;font-weight:400;letter-spacing:.1em;color:#26282c}
+  p{margin:0 0 10px;color:rgba(38,40,44,.82)}
+  ul{margin:0 0 10px;padding-left:18px;color:rgba(38,40,44,.82)}
+  li{margin:4px 0}
+  b{font-weight:400;color:#26282c}
+  table{width:100%;border-collapse:collapse;margin:8px 0 12px;font-size:12px}
+  th,td{padding:8px 10px;text-align:left;vertical-align:top;border-bottom:1px solid rgba(38,40,44,.08)}
+  th{width:23%;font-weight:400;color:rgba(38,40,44,.55);white-space:nowrap}
+  .note{padding:12px 14px;border-radius:12px;background:rgba(255,255,255,.68);border:1px solid rgba(38,40,44,.08);font-size:12px;color:rgba(38,40,44,.72)}
+  .foot{margin-top:24px;padding-top:14px;border-top:1px solid rgba(38,40,44,.08);font-size:11px;color:rgba(38,40,44,.48)}
+  @media (max-width:520px){
+    .card{padding:24px 18px 20px}
+    th{width:auto;white-space:normal}
+    th,td{display:block;border-bottom:0;padding:4px 0}
+    tr{display:block;border-bottom:1px solid rgba(38,40,44,.08);padding:8px 0}
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="top">
+    <a href="/">← 回去写信</a>
+    <span style="font-size:11px;color:rgba(38,40,44,.42)">见信如树</span>
+  </div>
+
+  <article class="card">
+    <h1>隐私说明</h1>
+    <p class="meta">更新日期：2026 年 12 月 18 日</p>
+
+    <p>见信如树不要求注册账号，也不收集邮箱、手机号。下面说明写信、分享和阅读过程中，哪些内容会保存到服务器、保存多久、谁可以看到，以及你可以怎么撤回。</p>
+
+    <h2>一、会保存哪些内容</h2>
+    <table>
+      <tr>
+        <th>未加密的短信件</th>
+        <td>正文、收件人、署名、主题、随信照片（上传照片会被处理成 120×160 的像素画）以及创建时间、过期时间、打开次数。因为内容没有加密，服务器可以读到这些内容，管理员后台也可以查看。</td>
+      </tr>
+      <tr>
+        <th>加了密码的信件</th>
+        <td>只保存加密后的密文信封（盐、IV、密文）和主题、时间、打开次数、过期时间等元数据。正文、收件人、署名、照片都包含在密文里，服务器和后台都看不到，也没有解密入口。</td>
+      </tr>
+      <tr>
+        <th>额外记录</th>
+        <td>创建时会记录 IP 与浏览器 UA 的<strong>截断 SHA-256 哈希</strong>（不保存原始 IP / UA，后台也只显示截断后的哈希），用于限流和安全排查；打开信件时会记录打开次数与最近一次打开时间。</td>
+      </tr>
+      <tr>
+        <th>长链接分享</th>
+        <td>接口不通时退回的 <code>#l=</code> 长链接不会上传服务器，整封信只写在链接的 <code>#</code> 后面（这部分不会随请求发给服务器）。但链接本身会留在聊天记录、剪贴板和浏览器历史里，请自行注意。</td>
+      </tr>
+    </table>
+
+    <h2>二、保存多久</h2>
+    <ul>
+      <li>写信人可以选择有效期：<b>1 天 / 7 天 / 30 天 / 永久</b>。到期后链接立即打不开。</li>
+      <li>到期后，服务器记录会再保留 <b>30 天</b>（用于给出“已过期”而不是“不存在”的提示），随后自动清理；永久信不设自动过期。</li>
+      <li>撤回后链接立即失效；记录同样再保留 <b>30 天</b> 后清理，永久信撤回后也会在 30 天内清理。</li>
+      <li>管理员操作审计日志保留 <b>180 天</b>；管理员登录会话最长 1 小时，退出登录后旧会话会被注销。</li>
+      <li>限流计数等临时键只保留很短时间（例如 1～2 小时）。</li>
+    </ul>
+
+    <h2>三、管理员能看到什么</h2>
+    <ul>
+      <li><b>未加密信件：</b>管理员监管后台可以查看正文、收件人、署名、照片和元数据，用于处理滥用、举报和合规要求；每次查看详情都会写入审计日志。</li>
+      <li><b>加密信件：</b>后台只能看到主题、创建/过期时间、打开次数、是否加密、风险标记与后台备注，以及“密文存在”的状态；<b>不提供解密入口</b>，不会尝试破解或获取密码。</li>
+      <li>管理员可以标记风险等级、填写内部备注、标记已审核和撤回信件；这些操作都会记录审计日志，普通页面和写信人的管理链接里不会出现后台字段或后台入口。</li>
+      <li>短链的聊天预览会按信件内容生成标题和描述：未加密信件可能展示署名和前几十个字的摘要；加密信件只显示“一封上了锁的信”，不会展示正文、收件人、署名或照片。</li>
+    </ul>
+
+    <h2>四、审计记录</h2>
+    <p>后台会记录管理员登录成功/失败、退出、查看信件、调整风险、添加备注、标记审核和撤回等操作；每条记录包含时间、动作、结果、相关信件 ID 和简短摘要。登录失败只记录 IP 哈希的前几位，不保存原始 IP。审计日志只用于安全审计与滥用处置，普通用户不可见，保留 180 天后自动清理。</p>
+
+    <h2>五、怎么撤回或删除</h2>
+    <ul>
+      <li>生成链接后可以在分享面板当场点<b>撤回</b>；也可以保存生成时返回的管理链接（<code>/m/&lt;id&gt;#k=…</code>），之后随时打开它撤回或查看打开次数。管理密钥只保存在你的浏览器生成的链接片段里，不放在请求 URL 中。</li>
+      <li>撤回后短链立即打不开，随后 30 天内随过期清理；管理员也可以基于滥用处置撤回某封信。</li>
+      <li>因为没有账号体系，本站无法通过登录来删除历史信件；<b>撤回</b>是最直接的停止访问方式。请不要在信里写入你不希望长期保存的敏感信息（如身份证号、银行卡、住址等）。</li>
+    </ul>
+
+    <h2>六、密码信件的边界</h2>
+    <ul>
+      <li>密码只在你的浏览器里通过 PBKDF2-SHA256（18 万次迭代、随机盐）派生密钥，再用 AES-GCM-256 加密整封信；密码不会发送到服务器，也不会被保存。</li>
+      <li>因此服务器和后台无法解密；但<b>忘记密码就无法恢复</b>，只能重新写一封。</li>
+      <li>密码保护的是存储端和传输后的内容可见性，不是访问控制：拿到链接并且知道密码的人仍然可以打开、截图或转发；对方设备或浏览器被他人控制时，也不在本站保护范围内。</li>
+      <li>加了密码的信件只能生成短链，不会退回长链接（避免把密码丢掉）。</li>
+    </ul>
+
+    <h2>七、基础设施与第三方</h2>
+    <p>本站托管在 Cloudflare（Workers、KV 与静态资源），请求会经过 Cloudflare 网络，Cloudflare 可能按其自身政策记录基础访问日志。本站不接入第三方统计、广告或跟踪脚本，字体、脚本和图片均自托管。除法律要求或必要的安全处置外，不会主动向第三方提供信件内容。</p>
+
+    <div class="note">如果这份说明有更新，会直接修改本页面并更新顶部日期；继续使用即表示你了解上述数据处理方式。</div>
+
+    <p class="foot"><a href="/" style="color:inherit">返回见信如树</a></p>
+  </article>
+</div>
+</body>
+</html>

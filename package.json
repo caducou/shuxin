@@ -7,10 +7,12 @@
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
     "tail": "wrangler tail",
-    "test": "node worker/test.mjs"
+    "test": "node worker/test.mjs",
+    "check": "node worker/check.mjs",
+    "admin:hash": "node worker/hash-admin-password.mjs"
   },
   "devDependencies": {
-    "wrangler": "^4.42.0"
+    "wrangler": "4.42.0"
   },
   "type": "module"
 }

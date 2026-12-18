@@ -1,0 +1,27 @@
+{
+  "name": "见信如树",
+  "short_name": "见信如树",
+  "description": "写一封信，把它撕开、种下，长成一棵树，再把链接寄出去。",
+  "lang": "zh-CN",
+  "dir": "ltr",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#d9dbdd",
+  "theme_color": "#d9dbdd",
+  "icons": [
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ]
+}

@@ -91,6 +91,9 @@ export function adminPage(nonce) {
   .stat span{font-size:11px;color:rgba(35,38,43,.55)}
   .panel{padding:14px;border-radius:12px;background:#fff;border:1px solid rgba(35,38,43,.07);margin-bottom:14px}
   .panel h2{margin:0 0 10px;font-size:13px;font-weight:600;letter-spacing:.06em}
+  .panel-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px}
+  .panel-head h2{margin:0}
+  .idx-note{margin:0 0 10px;padding:8px 10px;border-radius:8px;background:#fdf6e6;color:#7a5a14;font-size:12px}
   .filters{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px 10px}
   .filters label{display:flex;flex-direction:column;gap:4px;font-size:11px;color:rgba(35,38,43,.58)}
   .filters input,.filters select,.panel textarea,.panel select{height:34px;padding:0 8px;border:1px solid rgba(35,38,43,.16);border-radius:8px;background:#fafbfc;min-width:0}
@@ -214,7 +217,11 @@ export function adminPage(nonce) {
   </section>
 
   <section class="panel" aria-label="信件列表">
-    <h2>信件列表</h2>
+    <div class="panel-head">
+      <h2>信件列表</h2>
+      <button class="btn ghost sm" id="backfillBtn" type="button">补建旧信索引</button>
+    </div>
+    <p class="idx-note" id="idxNotice" hidden>旧信索引正在后台生成，列表可能暂时不完整；完成后会自动刷新。</p>
     <div class="table-wrap">
       <table>
         <thead><tr>
@@ -306,7 +313,7 @@ export function adminPage(nonce) {
     note_added:'添加备注',
     risk_changed:'调整风险'
   };
-  var state = { stack: [null], nextCursor: null, detail: null, detailId: null };
+  var state = { stack: [null], nextCursor: null, detail: null, detailId: null, indexing: false, idxTimer: 0 };
 
   function api(path, opts){
     opts = opts || {};
@@ -334,9 +341,31 @@ export function adminPage(nonce) {
     n.className = 'msg' + (isErr ? ' err' : '');
   }
 
+  function setIndexing(flag){
+    var was = state.indexing;
+    state.indexing = !!flag;
+    var notice = $('#idxNotice');
+    if (notice) notice.hidden = !flag;
+    clearTimeout(state.idxTimer);
+    if (flag) {
+      state.idxTimer = setTimeout(function(){
+        if (!state.indexing) return;
+        loadList(state.stack[state.stack.length - 1]);
+        loadStats();
+      }, 2500);
+    } else if (was) {
+      say('listMsg', '旧信索引已补建完成');
+      if (!state.indexing) {
+        loadList(state.stack[state.stack.length - 1]);
+        loadStats();
+      }
+    }
+  }
+
   /* ---------- 总览 ---------- */
   function loadStats(){
     return api('/admin/api/stats').then(function(d){
+      setIndexing(d.indexing);
       var box = $('#stats');
       box.textContent = '';
       var cards = [
@@ -386,6 +415,7 @@ export function adminPage(nonce) {
     p.set('limit', '20');
     if (cursor) p.set('cursor', cursor);
     return api('/admin/api/letters?' + p.toString()).then(function(d){
+      setIndexing(d.indexing);
       state.nextCursor = d.nextCursor || null;
       renderRows(d.items || []);
       $('#prevBtn').disabled = state.stack.length <= 1;
@@ -498,6 +528,7 @@ export function adminPage(nonce) {
     grid.appendChild(kv('IP 哈希（截断）', d.ipHash ? d.ipHash.slice(0, 12) : '—', true));
     grid.appendChild(kv('UA 哈希（截断）', d.userAgentHash ? d.userAgentHash.slice(0, 12) : '—', true));
     grid.appendChild(kv('更新时间', d.updatedAt ? fmt(d.updatedAt) : '—'));
+    grid.appendChild(kv('最近打开', d.lastAccessAt ? fmt(d.lastAccessAt) : '—'));
     box.appendChild(grid);
 
     if (d.encrypted) {
@@ -511,13 +542,17 @@ export function adminPage(nonce) {
       bodyTitle.style.margin = '4px 0 6px';
       box.appendChild(bodyTitle);
       box.appendChild(el('div', 'letter-body', d.body || '（正文为空）'));
-      if (d.photo) {
+      if (d.hasPhoto && d.photoUrl) {
         var pTitle = el('div', 'muted', '随信照片');
         pTitle.style.margin = '12px 0 0';
         box.appendChild(pTitle);
         var img = el('img', 'photo');
         img.alt = '随信照片';
-        img.src = d.photo;
+        img.loading = 'lazy';
+        img.src = d.photoUrl;
+        img.addEventListener('error', function(){
+          img.replaceWith(el('div', 'muted', '照片加载失败'));
+        });
         box.appendChild(img);
       } else {
         box.appendChild(el('div', 'muted', '随信照片：无'));
@@ -630,6 +665,20 @@ export function adminPage(nonce) {
     if (!state.nextCursor) return;
     state.stack.push(state.nextCursor);
     loadList(state.nextCursor);
+  });
+
+  $('#backfillBtn').addEventListener('click', function(){
+    var b = $('#backfillBtn');
+    b.disabled = true;
+    say('listMsg', '正在启动索引补建…');
+    api('/admin/api/backfill', { method: 'POST', body: {} }).then(function(){
+      setIndexing(true);
+      say('listMsg', '索引补建已启动，完成后会自动刷新');
+      setTimeout(function(){ b.disabled = false; }, 1200);
+    }).catch(function(e){
+      b.disabled = false;
+      say('listMsg', '启动失败：' + e.message, true);
+    });
   });
 
   $('#logout').addEventListener('click', function(){

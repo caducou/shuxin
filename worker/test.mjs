@@ -73,7 +73,16 @@ function makeEnv(over = {}) {
   };
 }
 
-const ctx = { waitUntil() { } };
+const pending = [];
+const ctx = {
+  waitUntil(p) { pending.push(Promise.resolve(p).catch(() => { })); },
+};
+async function flushCtx() {
+  while (pending.length) {
+    const batch = pending.splice(0);
+    await Promise.all(batch);
+  }
+}
 const BASE = 'https://shuxin.test';
 
 async function call(env, path, { method = 'GET', body, headers } = {}) {
@@ -82,8 +91,15 @@ async function call(env, path, { method = 'GET', body, headers } = {}) {
     init.headers['content-type'] = 'application/json';
     init.body = JSON.stringify(body);
   }
-  return worker.fetch(new Request(BASE + path, init), env, ctx);
+  const res = await worker.fetch(new Request(BASE + path, init), env, ctx);
+  // 等后台任务（旧信补索引等）跑完，测试里保持确定性
+  await flushCtx();
+  return res;
 }
+
+const PHOTO120 = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAHgAAACgCAIAAABIaz/HAAABMUlEQVR42u3bsQmAQBBFwVPODoztH8uxBGM7MNAavOCz4LxcFoZlE7npOfY22n2dw98u6/aruXNTJNCgQQs0aNAIQIMWaNCgBRq0QIMGLdCg9bXuv19mro12OkALNGjQCECDFmjQoAUatECDBi3QoAW6aN1/v8xcG+10gBZo0KARgAYt0KBBCzRogQYNWqBBC3TRvDMMzbXRTgdogQYNGgFo0AINGrRAgxZo0KAFGrRAF807w9BcG+10gBZo0KARgAYt0KBBCzRogQYNWqBBC3TRvDMMzbXRTgdogQYNGgFo0AINGrRAgxZo0KAFGrRAF+0FhwpLkq7zc1gAAAAASUVORK5CYII=';
+const PHOTO1 = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC';
+const PHOTO_WEBP = 'data:image/webp;base64,UklGRmwAAABXRUJQVlA4IGAAAACQBwCdASp4AKAAPm02mUmkIyKhIGgAgA2JaW7hdUlwAADuh1VJsmIdVSbJiHVUmyYh1VJsmIdVSbJiHVUmyYh1VJsmFgAA/v9EAH/8WtbhaWH/9XUZfkh89GqwUAAAAAA=';
 
 const letterPayload = extra => JSON.stringify({
   v: 1, t: 'leaves', to: '小满', from: '阿树', m: '海边的夕阳落在你肩上。', p: '', ...extra,
@@ -132,6 +148,11 @@ async function testPayload() {
     ['主题不认识', JSON.stringify({ m: 'hi', t: 'rainbow' }), 400],
     ['照片不是 data url', JSON.stringify({ m: 'hi', p: 'https://x/a.png' }), 400],
     ['照片 base64 非法', JSON.stringify({ m: 'hi', p: 'data:image/png;base64,@@@' }), 400],
+    ['收件人超长', JSON.stringify({ m: 'hi', to: '名'.repeat(15) }), 400],
+    ['署名超长', JSON.stringify({ m: 'hi', from: '名'.repeat(15) }), 400],
+    ['正文超长', JSON.stringify({ m: '字'.repeat(301) }), 400],
+    ['照片尺寸不对（1×1）', JSON.stringify({ m: 'hi', p: PHOTO1 }), 400],
+    ['照片体积超限', JSON.stringify({ m: 'hi', p: 'data:image/png;base64,' + 'A'.repeat(300000) }), 400],
   ];
   for (const [name, payload, status] of cases) {
     const res = await call(env, '/api/letters', {
@@ -140,6 +161,10 @@ async function testPayload() {
     await eq(res.status, status, `payload 校验：${name}`);
   }
 
+  // 边界内：14 字姓名、300 字正文、120×160 照片应通过
+  const maxOk = await create(env, { to: '名'.repeat(14), from: '字'.repeat(14), m: '字'.repeat(300) });
+  await eq(maxOk.res.status, 200, '14 字姓名 / 300 字正文应通过');
+
   // 正文按 UTF-8 字节算：14 万个汉字约 42 万字节，应 413
   const big = JSON.stringify({ m: '字'.repeat(140000) });
   const res = await call(env, '/api/letters', {
@@ -147,9 +172,11 @@ async function testPayload() {
   });
   await eq(res.status, 413, 'UTF-8 字节超限应 413');
 
-  // 照片走正常 data url 应通过
-  const withPhoto = await create(env, { p: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==' });
+  // 照片走正常 120×160 data url 应通过（PNG / WebP）
+  const withPhoto = await create(env, { p: PHOTO120 });
   await eq(withPhoto.res.status, 200, '合法照片应通过');
+  const webpPhoto = await create(env, { p: PHOTO_WEBP });
+  await eq(webpPhoto.res.status, 200, '合法 WebP 照片应通过');
 }
 
 async function testEncryptedPayload() {
@@ -189,6 +216,9 @@ async function testViews() {
   const opened = await call(env, '/api/letters/' + id + '/opened', { method: 'POST' });
   await eq(opened.status, 200, 'opened 应 200');
   await eq((await opened.json()).views, 1, 'opened 后 views=1');
+  const adminRec = JSON.parse(await env.LETTERS.get('admin:meta:' + id));
+  await eq(adminRec.viewCount, 1, '打开后同步 admin:meta.viewCount');
+  ok(adminRec.lastAccessAt > 0, '打开后记录 admin:meta.lastAccessAt');
 
   const second = await call(env, '/api/letters/' + id);
   await eq(second.status, 410, 'maxViews=1 第二次 GET 应 410');
@@ -202,6 +232,8 @@ async function testViews() {
   for (let i = 0; i < 3; i++) await call(env, '/api/letters/' + free + '/opened', { method: 'POST' });
   const r = await call(env, '/api/letters/' + free + '/opened', { method: 'POST' });
   await eq((await r.json()).views, 4, '不限次数的信按次累加');
+  const freeRec = JSON.parse(await env.LETTERS.get('admin:meta:' + free));
+  await eq(freeRec.viewCount, 4, '多次打开后 admin:meta.viewCount 同步为 4');
 
   // 非法 maxViews
   const bad = await call(env, '/api/letters', {
@@ -280,6 +312,14 @@ async function testOgAndAssets() {
   const asset = await call(env, '/');
   await eq(asset.headers.get('x-frame-options'), 'SAMEORIGIN', '静态资源补 x-frame-options');
   await eq(asset.headers.get('referrer-policy'), 'no-referrer', '静态资源补 referrer-policy');
+  ok((asset.headers.get('content-security-policy') || '').includes("default-src 'self'"), '静态资源带限制型 CSP');
+  ok((page.headers.get('content-security-policy') || '').includes("default-src 'self'"), '/s 页带限制型 CSP');
+
+  // 隐私说明路由
+  const privacy = await call(env, '/privacy');
+  await eq(privacy.status, 200, '/privacy 应可访问');
+  await eq(privacy.headers.get('content-type'), 'text/html; charset=utf-8', '/privacy 返回 HTML');
+  ok((privacy.headers.get('content-security-policy') || '').includes("default-src 'self'"), '/privacy 带 CSP');
 }
 
 async function testRateLimit() {
@@ -297,12 +337,24 @@ async function testRateLimit() {
 /* ---------- 管理员后台 ---------- */
 const ADMIN_PASS = 'test-admin-pass-只用于本地单测';
 
+async function sha256HexPass(password) {
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(password));
+  return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('');
+}
+
+async function pbkdf2Hash(password, iterations = 20000) {
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveBits']);
+  const bits = new Uint8Array(await crypto.subtle.deriveBits(
+    { name: 'PBKDF2', salt, iterations, hash: 'SHA-256' }, key, 256
+  ));
+  const b64u = bytes => Buffer.from(bytes).toString('base64url');
+  return 'pbkdf2-sha256$' + iterations + '$' + b64u(salt) + '$' + b64u(bits);
+}
+
 async function adminEnv(over = {}) {
   const env = makeEnv({ RATE_LIMIT: '500', ...over });
-  env.ADMIN_PASSWORD_HASH = await (async () => {
-    const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(ADMIN_PASS));
-    return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('');
-  })();
+  if (!env.ADMIN_PASSWORD_HASH) env.ADMIN_PASSWORD_HASH = await pbkdf2Hash(ADMIN_PASS);
   return env;
 }
 
@@ -348,6 +400,18 @@ async function testAdminAuth() {
   const barePage = await call(bare, '/admin');
   await eq(barePage.status, 401, '未配置时后台页面仍不可进');
 
+  // 哈希格式损坏时也不放行
+  const brokenEnv = makeEnv({ RATE_LIMIT: '500', ADMIN_PASSWORD_HASH: 'pbkdf2-sha256$oops' });
+  await eq((await loginAdmin(brokenEnv)).res.status, 503, '损坏的密码哈希应 503');
+
+  // 旧版无盐 SHA-256 哈希仍可登录（兼容已有 Secret）
+  const legacyEnv = makeEnv({ RATE_LIMIT: '500', ADMIN_PASSWORD_HASH: await sha256HexPass(ADMIN_PASS) });
+  await eq((await loginAdmin(legacyEnv)).res.status, 200, '旧版 SHA-256 哈希兼容登录');
+
+  // 错误的密码不能登录 PBKDF2 配置
+  const wrongPw = await loginAdmin(env, ADMIN_PASS + 'x');
+  await eq(wrongPw.res.status, 401, 'PBKDF2 配置下错误密码应 401');
+
   // 普通管理密钥不能进后台
   const ownerTry = await call(env, '/admin/api/letters/' + id + '/revoke', {
     method: 'POST', body: { key: data.key }, headers: { cookie: 'shuxin_admin=' + data.key },
@@ -363,10 +427,12 @@ async function testAdminAuth() {
   const me = await call(env, '/admin/api/stats', { headers: adminHeaders(good.cookie) });
   await eq(me.status, 200, '带会话访问后台接口应 200');
 
-  // 退出后会话失效
+  // 退出后旧 token 立即失效（不仅是清 cookie，服务端也拒绝）
   const out = await call(env, '/admin/api/logout', { method: 'POST', body: {}, headers: adminHeaders(good.cookie) });
   await eq(out.status, 200, '退出登录应 200');
   ok(/Max-Age=0/.test(out.headers.get('set-cookie') || ''), '退出应清除 cookie');
+  const afterLogout = await call(env, '/admin/api/stats', { headers: adminHeaders(good.cookie) });
+  await eq(afterLogout.status, 401, '退出后旧会话 token 应 401');
 
   // 非法/篡改 token 拒绝
   const forged = await call(env, '/admin/api/stats', { headers: { cookie: good.cookie + 'x' } });
@@ -394,7 +460,7 @@ async function testAdminLoginRateLimit() {
 
 async function testAdminLettersAndDetail() {
   const env = await adminEnv();
-  const plain = await create(env, { to: '小满', from: '阿树', m: '海边的夕阳落在你肩上。' });
+  const plain = await create(env, { to: '小满', from: '阿树', m: '海边的夕阳落在你肩上。', p: PHOTO120 });
   const sealed = JSON.stringify({ v: 1, enc: 1, s: 'salt', i: 'iv', d: 'SECRET_CIPHERTEXT' });
   const encRes = await call(env, '/api/letters', {
     method: 'POST', body: { payload: sealed, enc: 1, expires: '1d', theme: 'snow' },
@@ -414,11 +480,24 @@ async function testAdminLettersAndDetail() {
   ok(encRow && encRow.encrypted && encRow.to === '' && encRow.from === '' && encRow.snippet === '', '加密信件列表不泄露收件人/署名/摘要');
   ok(!JSON.stringify(list).includes('SECRET_CIPHERTEXT'), '列表不含密文正文');
 
-  // 未加密详情含正文
-  const d1 = await (await call(env, '/admin/api/letters/' + plain.data.id, { headers: H })).json();
+  // 未加密详情含正文，但照片不内嵌在详情 JSON 里，改由独立接口按需加载
+  const d1Res = await call(env, '/admin/api/letters/' + plain.data.id, { headers: H });
+  const d1 = await d1Res.json();
   ok(d1.body.includes('海边的夕阳落在你肩上'), '未加密详情应展示正文');
   await eq(d1.encrypted, false, '未加密标记');
-  ok(d1.hasPhoto === false, '无照片标记');
+  ok(d1.hasPhoto === true, '有照片标记');
+  await eq(d1.photoUrl, '/admin/api/letters/' + plain.data.id + '/photo', '详情返回照片接口地址');
+  ok(d1.photo === undefined, '详情不再返回完整照片 base64');
+  ok(!JSON.stringify(d1).includes('data:image'), '详情 JSON 不含照片 data URL');
+  await eq(d1.lastAccessAt, null, '未打开时最近打开为空');
+
+  // 照片接口：需要登录、返回图片二进制
+  const noAuthPhoto = await call(env, d1.photoUrl);
+  await eq(noAuthPhoto.status, 401, '照片接口未登录应 401');
+  const photoRes = await call(env, d1.photoUrl, { headers: H });
+  await eq(photoRes.status, 200, '照片接口登录后应 200');
+  await eq(photoRes.headers.get('content-type'), 'image/png', '照片接口返回图片类型');
+  ok((await photoRes.arrayBuffer()).byteLength > 0, '照片接口返回图片内容');
 
   // 加密详情不解密、不返回正文/密文
   const encDetailRes = await call(env, '/admin/api/letters/' + encId, { headers: H });
@@ -428,6 +507,15 @@ async function testAdminLettersAndDetail() {
   await eq(d2.hasCiphertext, true, '加密详情说明密文存在');
   ok(!JSON.stringify(d2).includes('SECRET_CIPHERTEXT'), '加密详情不返回密文内容');
   ok(d2.message.includes('已加密'), '加密详情给出提示');
+  await eq(d2.hasPhoto, false, '加密详情不暴露照片');
+  await eq(d2.photoUrl, null, '加密详情不提供照片接口');
+  await eq((await call(env, '/admin/api/letters/' + encId + '/photo', { headers: H })).status, 404, '加密信照片接口 404');
+
+  // 打开一次后详情里的打开次数与最近打开时间同步
+  await call(env, '/api/letters/' + plain.data.id + '/opened', { method: 'POST' });
+  const d3 = await (await call(env, '/admin/api/letters/' + plain.data.id, { headers: H })).json();
+  await eq(d3.viewCount, 1, '详情显示同步后的打开次数');
+  ok(d3.lastAccessAt > 0, '详情显示最近打开时间');
 
   // 公开页面/管理接口不泄露后台字段（风险/备注）
   await call(env, '/admin/api/letters/' + plain.data.id + '/flag', { method: 'POST', body: { risk: 'high' }, headers: H });
@@ -501,6 +589,17 @@ async function testAdminRevokeFlagNoteAudit() {
   ok(filtered.items.every(x => x.letterId === id), '审计可按信件 ID 过滤');
   const byAction = await (await call(env, '/admin/api/audit?action=note_added', { headers: H })).json();
   ok(byAction.items.length >= 1 && byAction.items.every(x => x.action === 'note_added'), '审计可按操作类型过滤');
+
+  // 摘要字段放在 KV metadata 里，正文条目丢失也能从 metadata 读出列表
+  const auditKeys = [...env.LETTERS.map.keys()].filter(k => k.startsWith('audit:'));
+  const noteKey = auditKeys.find(k => {
+    const e = env.LETTERS.map.get(k);
+    return e.metadata && e.metadata.a === 'note_added';
+  });
+  ok(noteKey && env.LETTERS.map.get(noteKey).metadata.d.includes('含违规内容'), '审计 metadata 带摘要字段');
+  if (noteKey) env.LETTERS.map.get(noteKey).value = null;
+  const fromMeta = await (await call(env, '/admin/api/audit?action=note_added', { headers: H })).json();
+  ok(fromMeta.items.some(x => (x.detail || '').includes('含违规内容')), '审计列表优先从 metadata 读取摘要');
 }
 
 async function testAdminFiltersAndStats() {
@@ -577,10 +676,30 @@ async function testAdminLegacyAndPagination() {
   await eq(dj.risk, 'none', '旧信默认风险 none');
   await eq(dj.adminNote, '', '旧信默认备注为空');
 
+  // 第一次列表/总览不等待补建，先返回 indexing:true，后台在 waitUntil 里补
+  const firstListRes = await call(env, '/admin/api/letters', { headers: H });
+  await eq(firstListRes.status, 200, '旧信后台列表不报错');
+  const firstList = await firstListRes.json();
+  await eq(firstList.indexing, true, '首次后台列表标记 indexing=true 而非阻塞等待');
+  await flushCtx();
+
   const list = await (await call(env, '/admin/api/letters', { headers: H })).json();
-  ok(list.items.some(x => x.id === lid), '旧信列表触发补索引后可列出');
+  ok(list.items.some(x => x.id === lid), '后台补索引完成后旧信可列出');
+  await eq(list.indexing, false, '补建完成后 indexing=false');
   ok(await env.LETTERS.get('admin:meta:' + lid), '补索引后写入 admin:meta');
   ok(await env.LETTERS.get('admin:booted'), '写 admin:booted 标记');
+
+  // 手动补建接口也是异步启动；GET 可查进度
+  env.LETTERS.map.delete('admin:meta:' + lid);
+  for (const k of [...env.LETTERS.map.keys()]) if (k.startsWith('admin:idx:') && k.endsWith(':' + lid)) env.LETTERS.map.delete(k);
+  const startRes = await call(env, '/admin/api/backfill', { method: 'POST', body: {}, headers: H });
+  await eq(startRes.status, 200, '手动补建应返回 200');
+  const startJson = await startRes.json();
+  await eq(startJson.started, true, '手动补建立即返回 started=true');
+  await flushCtx();
+  ok(await env.LETTERS.get('admin:meta:' + lid), '手动补建后重建 admin:meta');
+  const st = await (await call(env, '/admin/api/backfill', { headers: H })).json();
+  await eq(st.done, true, '补建状态接口返回 done=true');
 
   // 分页：新建 25 封，10 条一页，按创建时间倒序且不重不漏
   for (let i = 0; i < 25; i++) {
@@ -613,7 +732,7 @@ async function testAdminLegacyAndPagination() {
 async function testAdminXssAndLeak() {
   const env = await adminEnv();
   const evil = '<img src=x onerror=alert(1)>';
-  const payload = JSON.stringify({ v: 1, t: 'leaves', to: evil, from: '" onmouseover="x', m: evil + ' 正文' });
+  const payload = JSON.stringify({ v: 1, t: 'leaves', to: '<b>x</b>', from: '" onx="y', m: evil + ' 正文' });
   const created = await (await call(env, '/api/letters', {
     method: 'POST', body: { payload, enc: 0, expires: '30d', theme: 'leaves' },
   })).json();

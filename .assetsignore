@@ -1,6 +1,7 @@
 # 这些不进 Cloudflare 静态资源
 .git
 .gitignore
+.github
 .wrangler
 node_modules
 worker

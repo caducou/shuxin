@@ -18,6 +18,7 @@ pattern = "caducous.indevs.in"
 custom_domain = true
 
 # 管理员后台凭证用 Secret 管理，不要写在这里：
+#   生成带盐的 PBKDF2 哈希：node worker/hash-admin-password.mjs '你的管理员密码'
 #   npx wrangler secret put ADMIN_PASSWORD_HASH
 #   npx wrangler secret put ADMIN_SESSION_SECRET
 [vars]

@@ -1,5 +1,5 @@
-import { THEMES, CARD, byId, paintCover, paintSwatch, paintPaper, pixelatePhoto } from './art.js?v=24';
-import { Fx } from './tree.js?v=24';
+import { THEMES, CARD, byId, paintCover, paintSwatch, paintPaper, pixelatePhoto } from './art.js?v=25';
+import { Fx } from './tree.js?v=25';
 
 const $ = s => document.querySelector(s);
 const app = $('#app');
@@ -41,7 +41,7 @@ const state = {
   opened: false,
   payload: null,
   expires: '30d',      // 短链有效期
-  maxViews: 0,         // 0 = 不限次数，1 = 只看一次
+  maxViews: 0,         // 0 = 不限次数，其余为允许打开的次数（1 / 3 / 5）
   remote: null,        // { id, key, manage, locked }
   sealed: null,        // 加密信件的密文包
   meta: null,
@@ -536,7 +536,9 @@ function showLink(url, manage, locked, fallback) {
       ? '链接好了，密码记得另外发给他'
       : state.maxViews === 1
         ? '链接好了；这封信只能被打开一次'
-        : '链接好了，发给朋友吧';
+        : state.maxViews
+          ? '链接好了；这封信最多能被打开 ' + state.maxViews + ' 次'
+          : '链接好了，发给朋友吧';
 }
 
 $('#makeLinkBtn').addEventListener('click', async () => {
@@ -643,6 +645,45 @@ $('#manageBtn').addEventListener('click', async () => {
   catch { toast('复制失败，长按选中管理链接吧', true); }
 });
 
+/* 从分享面板回到编辑：保留照片、主题、姓名和正文，不重新播撕纸/长树动画 */
+function backToEdit() {
+  if (state.busy) return;
+  if (state.remote && !shareLink.hidden) {
+    if (!confirm('返回修改后，已经生成的链接仍然能打开旧内容，不会跟着更新。确定返回吗？')) return;
+  }
+  state.busy = true;
+  state.remote = null;
+  state.sealed = null;
+  state.opened = false;
+  sharePanel.hidden = true;
+  shareOpts.hidden = false;
+  shareLink.hidden = true;
+  shareUrl.value = '';
+  readDock.hidden = true;
+  fx.clear();
+  cardBox.classList.remove('hanging', 'dropping', 'lifting');
+  cardBox.style.top = '';
+  cardBox.style.removeProperty('--hang-shot');
+  card.style.transition = '';
+  card.style.opacity = '1';
+  card.classList.remove('gone');
+  app.dataset.mode = 'compose';
+  app.dataset.phase = 'edit';
+  state.mode = 'compose';
+  state.phase = 'edit';
+  state.busy = false;
+  state.flipped = false;
+  setFlipped(false);
+  dock.classList.remove('gone');
+  under.style.opacity = '';
+  under.style.pointerEvents = '';
+  doneBtn.hidden = true;
+  layout();
+  toWriting(true);
+}
+$('#editBtn').addEventListener('click', backToEdit);
+$('#editBtn2').addEventListener('click', backToEdit);
+
 function resetCompose() {
   if (state.busy) return;
   fx.clear();
@@ -702,7 +743,7 @@ const GONE = {
   missing: ['这封信没能打开', '链接可能不完整，或者这封信已经不在了。'],
   revoked: ['这封信被撤回了', '写信的人把链接收回去了，现在打不开了。'],
   expired: ['这封信过期了', '它只保留到写信人设定的时间。'],
-  limit: ['这封信已经看过了', '写信的人把它设成了只能打开一次。'],
+  limit: ['这封信已经看过了', '写信人设置的打开次数已经用完。'],
   offline: ['网络没接通', '检查一下网络，再刷新一次试试。'],
   old: ['浏览器有点旧', '这封信在你的浏览器里解密，请换新版 Chrome 或 Safari 打开。'],
 };

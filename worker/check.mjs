@@ -1,0 +1,58 @@
+/* 发版前自检：前端资源版本号是否一致、关键文件是否齐全、Wrangler 配置是否完整。
+   跑法：npm run check（CI 里也会执行） */
+import { readFileSync, existsSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { dirname, join } from 'node:path';
+
+const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+const read = p => readFileSync(join(root, p), 'utf8');
+const fails = [];
+const ok = (cond, msg) => { if (!cond) fails.push(msg); };
+
+const html = read('index.html');
+const app = read('js/app.js');
+const sw = read('sw.js');
+
+const cssVer = (html.match(/style\.css\?v=(\d+)/) || [])[1];
+const appVer = (html.match(/js\/app\.js\?v=(\d+)/) || [])[1];
+const artVer = (app.match(/art\.js\?v=(\d+)/) || [])[1];
+const treeVer = (app.match(/tree\.js\?v=(\d+)/) || [])[1];
+const swVer = (sw.match(/const CACHE = 'shuxin-v(\d+)'/) || [])[1];
+
+ok(cssVer, 'index.html 缺少 style.css?v=');
+ok(appVer, 'index.html 缺少 js/app.js?v=');
+ok(artVer, 'js/app.js 缺少 art.js?v=');
+ok(treeVer, 'js/app.js 缺少 tree.js?v=');
+ok(cssVer && appVer && cssVer === appVer && cssVer === artVer && cssVer === treeVer,
+  `前端版本号不一致：style=${cssVer} app=${appVer} art=${artVer} tree=${treeVer}`);
+ok(swVer, 'sw.js 缺少 CACHE 版本号');
+console.log(`前端版本 v${appVer}，SW 缓存 shuxin-v${swVer}`);
+
+for (const f of [
+  'index.html', 'style.css', 'privacy.html', 'manifest.webmanifest',
+  'og.png', 'sw.js', '_headers', 'js/app.js', 'js/art.js', 'js/tree.js',
+  'fonts/fusion-pixel-12-hans.woff2', 'icon-180.png', 'icon-192.png', 'icon-512.png',
+  'worker/index.js', 'worker/admin-page.js', 'wrangler.toml',
+]) {
+  ok(existsSync(join(root, f)), `缺少文件：${f}`);
+}
+
+ok(/href="\/privacy"/.test(html), '首页缺少隐私说明入口');
+const manifest = JSON.parse(read('manifest.webmanifest'));
+ok(manifest.name === '见信如树' && manifest.start_url === '/', 'manifest 基础字段不完整');
+for (const icon of manifest.icons || []) {
+  ok(existsSync(join(root, icon.src.replace(/^\//, ''))), `manifest 图标不存在：${icon.src}`);
+}
+
+const wrangler = read('wrangler.toml');
+ok(/^main\s*=\s*"worker\/index\.js"/m.test(wrangler), 'wrangler.toml 缺少 main');
+ok(/^\[assets\][\s\S]*?binding\s*=\s*"ASSETS"/m.test(wrangler), 'wrangler.toml 缺少 ASSETS 绑定');
+ok(/^\[\[kv_namespaces\]\][\s\S]*?binding\s*=\s*"LETTERS"/m.test(wrangler), 'wrangler.toml 缺少 LETTERS 绑定');
+ok(!/^\s*ADMIN_PASSWORD_HASH\s*=/m.test(wrangler), 'wrangler.toml 不应明文写入 ADMIN_PASSWORD_HASH');
+
+if (fails.length) {
+  console.error('自检失败：');
+  for (const f of fails) console.error(' - ' + f);
+  process.exit(1);
+}
+console.log('自检通过');
