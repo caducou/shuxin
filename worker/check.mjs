@@ -43,10 +43,33 @@ for (const f of [
   'js/app.js', 'js/art.js', 'js/tree.js', 'js/boot.js', 'js/boot-legacy.js', 'js/manage.js',
   'fonts/fusion-pixel-12-hans.woff2', 'icon-180.png', 'icon-192.png', 'icon-512.png', 'icon-maskable-512.png',
   'worker/index.js', 'worker/admin-page.js', 'worker/test.mjs', 'worker/check.mjs', 'worker/hash-admin-password.mjs',
-  'wrangler.toml', '.github/workflows/ci.yml',
+  'wrangler.toml', 'package.json', 'package-lock.json', '.github/workflows/ci.yml',
 ]) {
   ok(existsSync(join(root, f)), `缺少文件：${f}`);
 }
+
+// Service Worker 预缓存要覆盖所有版本化入口脚本和关键离线资源
+const precacheBlock = (sw.match(/const PRECACHE = \[([\s\S]*?)\];/) || [])[1] || '';
+const precache = [...precacheBlock.matchAll(/'([^']+)'/g)].map(m => m[1]);
+ok(precache.length > 0, 'sw.js 缺少 PRECACHE 列表');
+for (const p of [
+  './index.html', './privacy.html', './js/app.js', './js/art.js', './js/tree.js',
+  './js/boot.js', './js/boot-legacy.js', './icon-180.png', './icon-192.png',
+  './icon-512.png', './icon-maskable-512.png',
+]) {
+  ok(precache.includes(p), `sw.js 预缓存缺少 ${p}`);
+}
+for (const p of precache) {
+  const rel = p.replace(/^\.\//, '');
+  if (rel) ok(existsSync(join(root, rel)), `sw.js 预缓存的文件不存在：${p}`);
+}
+
+// 后端测试要覆盖这几项审计与数据边界场景
+const tests = read('worker/test.mjs');
+ok(tests.includes('note_too_long'), 'worker/test.mjs 缺少批量备注超长用例');
+ok(tests.includes('filters='), 'worker/test.mjs 缺少导出筛选条件审计用例');
+ok(tests.includes('filter_hash='), 'worker/test.mjs 缺少导出筛选条件哈希回退用例');
+ok(tests.includes('缺 createdAt'), 'worker/test.mjs 缺少旧信索引兜底清理用例');
 
 ok(/href="\/privacy"/.test(html), '首页缺少隐私说明入口');
 ok(!/script-src[^;]*unsafe-inline/.test(headers), '_headers 的 script-src 仍含 unsafe-inline');

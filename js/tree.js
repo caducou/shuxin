@@ -239,6 +239,9 @@ export class Fx {
     this.flies = [];
     this.dust = [];
     this.leaves = [];
+    this.motes = [];
+    this.motesTheme = null;
+    this._field = null;
     this.onDone = null;
     this.ctx.clearRect(0, 0, this.w, this.h);
     if (this.fctx) this.fctx.clearRect(0, 0, this.w, this.h);

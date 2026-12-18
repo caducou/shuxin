@@ -544,6 +544,7 @@ body::after{
   outline-offset:2px;
 }
 #letter:focus-visible{outline:none}
+#card[tabindex]:focus-visible{outline:2px solid rgba(38,40,44,.42);outline-offset:4px;border-radius:4px}
 
 /* ---------- 短链 / 密码 / 有效期 ---------- */
 .share-actions{display:grid;grid-template-columns:1fr 1fr;gap:8px;width:100%}

@@ -1,5 +1,5 @@
-import { THEMES, CARD, byId, paintCover, paintSwatch, paintPaper, pixelatePhoto } from './art.js?v=27';
-import { Fx } from './tree.js?v=27';
+import { THEMES, CARD, byId, paintCover, paintSwatch, paintPaper, pixelatePhoto } from './art.js?v=28';
+import { Fx } from './tree.js?v=28';
 
 const $ = s => document.querySelector(s);
 const app = $('#app');
@@ -25,6 +25,8 @@ const hint = $('#hint');
 const readDock = $('#readDock');
 const doneBtn = $('#doneBtn');
 const fx = new Fx($("#fx"), $("#fx2"));
+// 旧数据或损坏链接里的未知主题统一回退到 leaves，不让整棵树渲染中断
+const themeOf = id => byId(id) || byId('leaves');
 
 /* 系统开了"减少动态效果"：CSS 那边已经停掉动画，画布这边也要配合 */
 const REDUCE = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -154,6 +156,7 @@ function setFlipped(v) {
   fromName.setAttribute('contenteditable', editable ? 'true' : 'false');
   letter.style.pointerEvents = editable || letter.classList.contains('is-scroll') ? 'auto' : 'none';
   letter.tabIndex = editable ? 0 : -1;
+  if (state.mode === 'read') syncCardA11y();
 }
 function toWriting(focus = true) {
   if (state.phase !== 'edit' || state.busy) return;
@@ -324,6 +327,24 @@ card.addEventListener('click', e => {
   }
   if (state.phase === 'edit') toWriting();
 });
+// 阅读端卡片可聚焦，Enter / 空格等同点击（鼠标、键盘、读屏都能打开信）
+card.addEventListener('keydown', e => {
+  if (e.target !== card) return;
+  if (e.key !== 'Enter' && e.key !== ' ') return;
+  e.preventDefault();
+  card.click();
+});
+function syncCardA11y() {
+  if (state.mode !== 'read') return;
+  card.setAttribute('tabindex', '0');
+  card.setAttribute('role', 'button');
+  card.setAttribute('aria-label', !state.opened ? '打开这封信' : (state.flipped ? '翻回封面' : '查看信的内容'));
+}
+function clearCardA11y() {
+  card.removeAttribute('tabindex');
+  card.removeAttribute('role');
+  card.removeAttribute('aria-label');
+}
 
 /* ---------- 撕碎 → 长树 ---------- */
 function cardSnapshot() {
@@ -673,6 +694,7 @@ function backToEdit() {
   state.phase = 'edit';
   state.busy = false;
   state.flipped = false;
+  clearCardA11y();
   setFlipped(false);
   dock.classList.remove('gone');
   under.style.opacity = '';
@@ -716,6 +738,7 @@ function resetCompose() {
   app.dataset.phase = 'edit';
   state.phase = 'edit';
   state.busy = false;
+  clearCardA11y();
   setFlipped(false);
   dock.classList.remove('gone');
   under.style.opacity = '';
@@ -753,6 +776,7 @@ function showGone(kind) {
   state.mode = 'broken';
   app.dataset.mode = 'broken';
   app.dataset.phase = 'broken';
+  clearCardA11y();
   cardBox.style.display = 'none';
   dock.hidden = true;
   under.hidden = true;
@@ -788,6 +812,7 @@ async function bootShort(id) {
   state.mode = 'read';
   app.dataset.mode = 'read';
   app.dataset.phase = 'read';
+  clearCardA11y();
   dock.hidden = true;
   under.hidden = true;
   sharePanel.hidden = true;
@@ -805,7 +830,7 @@ async function bootShort(id) {
   let meta = {};
   try { meta = JSON.parse(decodeURIComponent(res.headers.get('x-letter-meta') || '%7B%7D')); } catch { }
   state.meta = meta;
-  state.theme = byId(meta.t).id;
+  state.theme = themeOf(meta && meta.t).id;
   $('#aboutBtn').hidden = true;
 
   if (meta.x) {
@@ -870,7 +895,7 @@ async function bootReader(data) {
   state.mode = 'read';
   app.dataset.mode = 'read';
   app.dataset.phase = 'read';
-  state.theme = byId(data.t).id;
+  state.theme = themeOf(data && data.t).id;
   state.payload = data;
   $('#aboutBtn').hidden = true;
   dock.hidden = true;
@@ -910,6 +935,7 @@ async function growReader() {
   readDock.hidden = true;
   hint.hidden = true;
   state.opened = false;
+  syncCardA11y();
   fx.stopAmbient();
   const th = byId(state.theme);
   // 横屏时卡片被摆在偏左的位置，树也要跟着挪，否则树在中间、卡片在左边
@@ -943,6 +969,7 @@ async function reportOpened() {
 function openLetter() {
   if (state.opened) return;
   state.opened = true;
+  syncCardA11y();
   hint.hidden = true;
   // 阅读端不裁字，超长的信要让人知道还能往下滑
   if (letter.classList.contains('is-scroll')) {

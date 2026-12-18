@@ -4,6 +4,7 @@
    跑法：node worker/test.mjs（或 npm test） */
 
 import worker from './index.js';
+import { gunzipSync } from 'node:zlib';
 
 /* ---------- 内存 KV ---------- */
 class MemKV {
@@ -208,6 +209,21 @@ async function testPayload() {
   await eq(withPhoto.res.status, 200, '合法照片应通过');
   const webpPhoto = await create(env, { p: PHOTO_WEBP });
   await eq(webpPhoto.res.status, 200, '合法 WebP 照片应通过');
+
+  // 普通信件的未知字段不写进 KV：按 v/t/to/from/m/p 白名单重新序列化
+  const dirty = await call(env, '/api/letters', {
+    method: 'POST',
+    body: {
+      payload: JSON.stringify({ v: 1, t: 'leaves', to: '小满', from: '阿树', m: '正文', p: '', junk: 'X'.repeat(500) }),
+      enc: 0, expires: '30d', theme: 'leaves',
+    },
+  });
+  await eq(dirty.status, 200, '带未知字段的普通信件仍可创建');
+  const dirtyId = (await dirty.json()).id;
+  const storedRaw = await env.LETTERS.get('letter:' + dirtyId);
+  const storedObj = JSON.parse(gunzipSync(Buffer.from(new Uint8Array(storedRaw))).toString('utf8'));
+  ok(Object.keys(storedObj).sort().join(',') === 'from,m,p,t,to,v', '普通信件只保存白名单字段', Object.keys(storedObj).join(','));
+  ok(!JSON.stringify(storedObj).includes('junk'), '未知字段不写入 KV');
 }
 
 async function testEncryptedPayload() {
@@ -892,6 +908,100 @@ async function testAdminBatchAndExport() {
   ok(![...env.LETTERS.map.keys()].some(k => k.startsWith('admin:idx:') && k.endsWith(':' + c.data.id)), '批量物理清理删除索引 key');
 }
 
+async function testAdminHardening() {
+  const env = await adminEnv();
+  const a = await create(env, { to: '小满', from: '阿树', m: '加固一', p: PHOTO120 });
+  const b = await create(env, { to: '阿橙', from: '阿树', m: '加固二' }, { theme: 'snow' });
+  const { cookie } = await loginAdmin(env);
+  const H = adminHeaders(cookie);
+
+  // 导出审计记录筛选条件
+  await call(env, '/admin/api/export?format=csv&to=' + encodeURIComponent('阿橙') + '&theme=snow', { headers: H });
+  let exAudits = (await (await call(env, '/admin/api/audit?action=data_exported', { headers: H })).json()).items;
+  const shortAudit = exAudits.find(x => x.detail.includes('filters=to=阿橙&theme=snow'));
+  ok(!!shortAudit, '导出审计记录筛选条件（filters=）', exAudits[0] && exAudits[0].detail);
+
+  // 条件太长放不进 detail：写 filter_hash= 并另存完整条件记录
+  const longQ = 'a'.repeat(64), longTo = 'b'.repeat(32), longFrom = 'c'.repeat(32);
+  await call(env, '/admin/api/export?format=json&q=' + longQ + '&to=' + longTo + '&from=' + longFrom + '&theme=snow', { headers: H });
+  exAudits = (await (await call(env, '/admin/api/audit?action=data_exported', { headers: H })).json()).items;
+  const longAudit = exAudits.find(x => x.detail.includes('filter_hash='));
+  const longDetail = (longAudit && longAudit.detail) || '';
+  ok(longDetail.includes('filter_hash='), '导出筛选条件过长时写入 filter_hash=');
+  const hash = (longDetail.match(/filter_hash=([a-f0-9]+)/) || [])[1];
+  const savedFilter = hash ? await env.LETTERS.get('exportfilter:' + hash) : null;
+  ok(!!savedFilter && savedFilter.includes('q=' + longQ) && savedFilter.includes('to=' + longTo) && savedFilter.includes('theme=snow'),
+    '导出筛选条件过长时另存完整条件记录');
+
+  // 批量备注合并超长：保留旧备注，不裁切
+  const oldNote = '旧'.repeat(980);
+  await call(env, '/admin/api/letters/' + a.data.id + '/note', { method: 'POST', headers: H, body: { note: oldNote } });
+  const append = await call(env, '/admin/api/batch', {
+    method: 'POST', headers: H, body: { action: 'note', note: '新'.repeat(50), ids: [a.data.id, b.data.id] },
+  });
+  const ad = await append.json();
+  ok(ad.okCount === 1 && ad.failCount === 1, '批量备注合并超长只拒绝超长项');
+  ok(ad.results.some(x => x.id === a.data.id && !x.ok && x.error === 'note_too_long'), '批量备注超长返回 note_too_long');
+  ok(JSON.parse(await env.LETTERS.get('admin:meta:' + a.data.id)).adminNote === oldNote, '批量备注超长时不裁切旧备注');
+  ok(JSON.parse(await env.LETTERS.get('admin:meta:' + b.data.id)).adminNote === '新'.repeat(50), '批量备注正常项照常写入');
+
+  // 缺 createdAt 的旧信：按 admin:idx: 前缀扫描，删掉末尾匹配 ID 的旧索引
+  const ghostId = 'ghost123';
+  await env.LETTERS.put('letter:' + ghostId, new Uint8Array([1]), { metadata: { t: 'leaves', e: 0, x: 0, r: 0 } });
+  await env.LETTERS.put('meta:' + ghostId, JSON.stringify({ t: 'leaves' }));
+  await env.LETTERS.put('admin:idx:0000000001:' + ghostId, '', { metadata: { i: ghostId, c: 0 } });
+  const gp = await call(env, '/admin/api/letters/' + ghostId + '/purge', { method: 'POST', headers: H, body: {} });
+  await eq(gp.status, 200, '缺 createdAt 的旧信可以物理清理');
+  ok(![...env.LETTERS.map.keys()].some(k => k.startsWith('admin:idx:') && k.endsWith(':' + ghostId)),
+    '缺 createdAt 的旧信也能按前缀扫描清掉旧索引');
+
+  // 最近访问的恰好被清理：全局 admin:lastAccess 不残留
+  await call(env, '/api/letters/' + a.data.id + '/opened', { method: 'POST' });
+  const stBefore = await (await call(env, '/admin/api/stats', { headers: H })).json();
+  ok(stBefore.latestAccessed > 0, '打开后统计有最近访问时间');
+  await call(env, '/admin/api/letters/' + a.data.id + '/purge', { method: 'POST', headers: H, body: {} });
+  ok(!(await env.LETTERS.get('admin:lastAccess')) && !(await env.LETTERS.get('admin:lastAccessId')),
+    '清理最近打开的信后一并清除全局访问标记');
+  const stAfter = await (await call(env, '/admin/api/stats', { headers: H })).json();
+  await eq(stAfter.latestAccessed, null, '清理后统计不再残留旧访问时间');
+
+  // 审计写入失败自动重试一次
+  const origPut = env.LETTERS.put.bind(env.LETTERS);
+  let auditFails = 1;
+  env.LETTERS.put = async (k, v, o) => {
+    if (String(k).startsWith('audit:') && auditFails > 0) { auditFails--; throw new Error('kv down'); }
+    return origPut(k, v, o);
+  };
+  const flagRes = await call(env, '/admin/api/letters/' + b.data.id + '/flag', {
+    method: 'POST', headers: H, body: { risk: 'low' },
+  });
+  await eq(flagRes.status, 200, '审计首次写入失败后自动重试');
+  await eq(auditFails, 0, '审计重试确实发生过');
+  const retried = await (await call(env, '/admin/api/audit?action=letter_flagged&letterId=' + b.data.id, { headers: H })).json();
+  ok(retried.items.some(x => x.letterId === b.data.id), '重试成功后审计落库');
+
+  // 审计持续失败：导出与物理清理返回失败，普通操作仍可用
+  env.LETTERS.put = async (k, v, o) => {
+    if (String(k).startsWith('audit:')) throw new Error('kv down');
+    return origPut(k, v, o);
+  };
+  const expFail = await call(env, '/admin/api/export?format=json', { headers: H });
+  await eq(expFail.status, 500, '导出审计写入失败应返回 500');
+  await eq((await expFail.json()).error, 'audit_failed', '导出审计失败错误码 audit_failed');
+  const purgeFail = await call(env, '/admin/api/letters/' + b.data.id + '/purge', { method: 'POST', headers: H, body: {} });
+  await eq(purgeFail.status, 500, '物理清理审计写入失败应返回 500');
+  ok(!!(await env.LETTERS.get('letter:' + b.data.id)), '审计失败时物理清理不执行');
+  const bpFail = await call(env, '/admin/api/batch', { method: 'POST', headers: H, body: { action: 'purge', ids: [b.data.id] } });
+  const bpd = await bpFail.json();
+  ok(bpd.failCount === 1 && bpd.results[0].error === 'audit_failed', '批量物理清理审计失败逐项返回 audit_failed');
+  ok(!!(await env.LETTERS.get('letter:' + b.data.id)), '批量清理审计失败时也不删除');
+  const flagFail = await call(env, '/admin/api/letters/' + b.data.id + '/flag', {
+    method: 'POST', headers: H, body: { risk: 'high' },
+  });
+  await eq(flagFail.status, 200, '普通标记操作审计失败不影响主操作');
+  env.LETTERS.put = origPut;
+}
+
 async function testAdminXssAndLeak() {
   const env = await adminEnv();
   const evil = '<img src=x onerror=alert(1)>';
@@ -941,6 +1051,7 @@ const suites = [
   ['后台撤回/风险/备注/审计', testAdminRevokeFlagNoteAudit],
   ['后台筛选与统计', testAdminFiltersAndStats],
   ['后台批量操作与导出', testAdminBatchAndExport],
+  ['后台加固：审计/备注/清理', testAdminHardening],
   ['旧信兼容与分页', testAdminLegacyAndPagination],
   ['后台 XSS 与泄露检查', testAdminXssAndLeak],
 ];

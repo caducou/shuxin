@@ -40,6 +40,10 @@ const ADMIN_FAIL_WINDOW = 900;           // 锁 15 分钟
 const ADMIN_AUDIT_TTL = 180 * 86400;     // 审计日志保留 180 天
 const MAX_NOTE = 1000;
 const MAX_UA = 256;
+const AUDIT_DETAIL_MAX = 160;
+// 普通信件与加密信封各自只保存白名单字段，未知字段不会跟着写进 KV
+const PLAIN_FIELDS = ['v', 't', 'to', 'from', 'm', 'p'];
+const ENC_FIELDS = ['v', 'enc', 's', 'i', 'd'];
 
 const json = (obj, status = 200, extra = {}) => new Response(JSON.stringify(obj), {
   status,
@@ -250,6 +254,16 @@ function validatePayload(payload, enc) {
   if (data.from !== undefined && !validName(data.from)) return 'bad_payload';
   if (data.p && !validatePhoto(data.p)) return 'bad_payload';
   return null;
+}
+
+/* 通过校验后再按白名单重新序列化，把多余字段挡在 KV 之外 */
+function canonicalPayload(payload, enc) {
+  const d = JSON.parse(payload);
+  const out = {};
+  for (const k of (enc ? ENC_FIELDS : PLAIN_FIELDS)) {
+    if (d[k] !== undefined) out[k] = d[k];
+  }
+  return JSON.stringify(out);
 }
 
 /* 收件人 / 署名只允许普通文本：不接收换行、制表符等控制字符 */
@@ -505,6 +519,7 @@ async function createLetter(req, env, ctx) {
   const enc = body.enc ? 1 : 0;
   const bad = validatePayload(body.payload, enc);
   if (bad) return json({ error: bad }, 400);
+  const cleanPayload = canonicalPayload(body.payload, enc);
 
   // 有效期只认白名单：不认识的值（包括已下线的 never）直接拒绝
   const expKey = body.expires === undefined ? '30d' : body.expires;
@@ -547,7 +562,7 @@ async function createLetter(req, env, ctx) {
   let to = '', from = '', snippet = '';
   if (!enc) {
     try {
-      const d = JSON.parse(body.payload);
+      const d = JSON.parse(cleanPayload);
       to = String(d.to || '').slice(0, 16);
       from = String(d.from || '').slice(0, 16);
       snippet = String(d.m || '').replace(/\s+/g, ' ').slice(0, 48);
@@ -564,7 +579,7 @@ async function createLetter(req, env, ctx) {
     if (!(await env.LETTERS.get('letter:' + cand))) { id = cand; break; }
   }
   if (!id) return json({ error: 'internal' }, 500);
-  const value = await gzip(body.payload);
+  const value = await gzip(cleanPayload);
   const keep = expiresAt ? { expiration: expiresAt + KEEP_AFTER_EXPIRY } : {};
   const brief = { c: now, e: expiresAt, x: enc, t: theme, to: meta.to, f: meta.f, s: meta.s };
 
@@ -658,7 +673,10 @@ async function openLetter(id, env) {
   await env.LETTERS.put('views:' + id, String(next), vOpts);
   // 同步后台记录与最近访问时间；不阻断主流程，失败就忽略
   try {
-    await env.LETTERS.put('admin:lastAccess', String(now));
+    await Promise.all([
+      env.LETTERS.put('admin:lastAccess', String(now)),
+      env.LETTERS.put('admin:lastAccessId', id),
+    ]);
     const rec = await getAdminMeta(env, id, meta);
     if (rec) {
       rec.viewCount = next;
@@ -821,11 +839,13 @@ function adminCookie(value, maxAge, req) {
   return ADMIN_COOKIE + '=' + value + '; Path=/admin; HttpOnly; SameSite=Strict; Max-Age=' + maxAge + secure;
 }
 
-/* ---------- 审计日志 ---------- */
+/* ---------- 审计日志 ----------
+   写入失败自动重试一次，并返回是否成功：
+   普通操作可以"先操作、后记日志"，导出与物理清理这类合规敏感操作由调用方检查返回值。 */
 async function audit(env, entry) {
   const now = Date.now();
   const id = randomHex(6);
-  const detail = String(entry.detail || '').slice(0, 160);
+  const detail = String(entry.detail || '').slice(0, AUDIT_DETAIL_MAX);
   const rec = {
     id,
     letterId: entry.letterId || '',
@@ -837,13 +857,17 @@ async function audit(env, entry) {
     detail,
   };
   const key = 'audit:' + String(9999999999999 - now).padStart(13, '0') + ':' + id;
-  try {
-    await env.LETTERS.put(key, JSON.stringify(rec), {
-      // 列表要用的摘要字段直接放进 KV metadata，列表页不用逐条 GET 正文
-      metadata: { i: rec.id, l: rec.letterId, a: rec.action, t: rec.time, r: rec.result, d: detail },
-      expirationTtl: ADMIN_AUDIT_TTL,
-    });
-  } catch { }
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      await env.LETTERS.put(key, JSON.stringify(rec), {
+        // 列表要用的摘要字段直接放进 KV metadata，列表页不用逐条 GET 正文
+        metadata: { i: rec.id, l: rec.letterId, a: rec.action, t: rec.time, r: rec.result, d: detail },
+        expirationTtl: ADMIN_AUDIT_TTL,
+      });
+      return true;
+    } catch { }
+  }
+  return false;
 }
 
 async function adminLogin(req, env) {
@@ -950,13 +974,28 @@ function parseAdminFilter(sp) {
     q: (sp.get('q') || '').trim().toLowerCase().slice(0, 64),
     to: (sp.get('to') || '').trim().toLowerCase().slice(0, 32),
     from: (sp.get('from') || '').trim().toLowerCase().slice(0, 32),
-    theme: (sp.get('theme') || '').trim(),
-    enc: String(enc || ''),
-    status: (sp.get('status') || '').trim(),
-    risk: (sp.get('risk') || '').trim(),
+    theme: (sp.get('theme') || '').trim().slice(0, 24),
+    enc: String(enc || '').slice(0, 4),
+    status: (sp.get('status') || '').trim().slice(0, 24),
+    risk: (sp.get('risk') || '').trim().slice(0, 24),
     since: Number(sp.get('since')) || 0,
     until: Number(sp.get('until')) || 0,
   };
+}
+
+/* 把生效的筛选条件压成一行，写进导出审计；导出与列表共用 parseAdminFilter */
+function describeAdminFilter(f) {
+  const parts = [];
+  if (f.q) parts.push('q=' + f.q);
+  if (f.to) parts.push('to=' + f.to);
+  if (f.from) parts.push('from=' + f.from);
+  if (f.theme) parts.push('theme=' + f.theme);
+  if (f.enc !== '') parts.push('enc=' + f.enc);
+  if (f.status) parts.push('status=' + f.status);
+  if (f.risk) parts.push('risk=' + f.risk);
+  if (f.since) parts.push('since=' + f.since);
+  if (f.until) parts.push('until=' + f.until);
+  return parts.join('&');
 }
 
 async function adminEntryMatches(env, id, m, f, now) {
@@ -1049,6 +1088,29 @@ function csvCell(v) {
   return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
 }
 
+/* 导出审计带上生效的筛选条件；条件太长放不进 detail 时写哈希并另存一条条件记录 */
+async function auditExport(env, format, count, truncated, filterDesc) {
+  const base = 'format=' + format + ' count=' + count + (truncated ? ' truncated=1' : '');
+  let detail;
+  if (!filterDesc) {
+    detail = base + ' filters=none';
+  } else {
+    const full = base + ' filters=' + filterDesc;
+    if (full.length <= AUDIT_DETAIL_MAX) {
+      detail = full;
+    } else {
+      const hash = (await sha256hex(filterDesc)).slice(0, 16);
+      try {
+        await env.LETTERS.put('exportfilter:' + hash, filterDesc, { expirationTtl: ADMIN_AUDIT_TTL });
+      } catch {
+        return false;
+      }
+      detail = base + ' filter_hash=' + hash + ' filters_len=' + filterDesc.length;
+    }
+  }
+  return audit(env, { action: 'data_exported', result: 'ok', detail });
+}
+
 async function adminExport(env, url) {
   const sp = url.searchParams;
   const format = (sp.get('format') || 'json').toLowerCase();
@@ -1108,11 +1170,8 @@ async function adminExport(env, url) {
     });
   }
 
-  await audit(env, {
-    action: 'data_exported',
-    result: 'ok',
-    detail: 'format=' + format + ' count=' + rows.length + (truncated ? ' truncated=1' : ''),
-  });
+  const exportAudited = await auditExport(env, format, rows.length, truncated, describeAdminFilter(f));
+  if (!exportAudited) return adminJson({ error: 'audit_failed' }, 500);
 
   const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
   if (format === 'json') {
@@ -1319,25 +1378,56 @@ async function adminRevokeLetter(id, env) {
   return adminJson({ ok: true, id });
 }
 
-/* 物理清理：连同后台记录、打开次数、列表索引一起删掉，只留审计日志 */
+/* 物理清理：连同后台记录、打开次数、列表索引一起删掉，只留审计日志。
+   审计写失败时不执行删除，返回 audit_failed，避免"删了却没留下记录"。 */
+async function deleteIndexKeysById(env, id) {
+  let cursorIn;
+  for (let pages = 0; pages < 50; pages++) {
+    const res = await env.LETTERS.list({ prefix: 'admin:idx:', cursor: cursorIn });
+    const keys = (res && res.keys) || [];
+    for (const k of keys) {
+      if (k.name.endsWith(':' + id)) await env.LETTERS.delete(k.name).catch(() => { });
+    }
+    if (!res || res.list_complete || !res.cursor) break;
+    cursorIn = res.cursor;
+  }
+}
+
 async function purgeLetterRecord(env, id, detail) {
   const got = await env.LETTERS.getWithMetadata('letter:' + id, 'arrayBuffer');
   const recRaw = await env.LETTERS.get('admin:meta:' + id);
-  if (!got.value && !recRaw) return false;
+  if (!got.value && !recRaw) return 'not_found';
+  let recMeta = null;
+  if (recRaw) { try { recMeta = JSON.parse(recRaw); } catch { } }
   let createdAt = got.metadata && got.metadata.c;
-  if (!createdAt && recRaw) {
-    try { createdAt = Number(JSON.parse(recRaw).createdAt) || 0; } catch { }
-  }
+  if (!createdAt && recMeta) createdAt = Number(recMeta.createdAt) || 0;
+
+  const logged = await audit(env, { letterId: id, action: 'letter_purged', result: 'ok', detail });
+  if (!logged) return 'audit_failed';
+
   const keys = ['letter:' + id, 'meta:' + id, 'views:' + id, 'admin:meta:' + id];
   if (createdAt) keys.push(indexKey(createdAt, id));
   await Promise.all(keys.map(k => env.LETTERS.delete(k).catch(() => { })));
-  await audit(env, { letterId: id, action: 'letter_purged', result: 'ok', detail });
-  return true;
+  // 旧信两处都缺 createdAt 时算不出索引 key，按前缀扫描并匹配末尾 ID 兜底
+  if (!createdAt) await deleteIndexKeysById(env, id).catch(() => { });
+
+  // 被清理的恰好是最近打开的信：把全局最近访问标记一起清掉，统计页不残留旧时间
+  try {
+    const last = Number(await env.LETTERS.get('admin:lastAccess')) || 0;
+    const lastId = await env.LETTERS.get('admin:lastAccessId') || '';
+    const recLast = recMeta && Number(recMeta.lastAccessAt) || 0;
+    if ((lastId && lastId === id) || (last && recLast && last === recLast)) {
+      await env.LETTERS.delete('admin:lastAccess');
+      await env.LETTERS.delete('admin:lastAccessId');
+    }
+  } catch { }
+  return 'ok';
 }
 
 async function adminPurgeLetter(id, env) {
-  const ok = await purgeLetterRecord(env, id, 'single');
-  if (!ok) return adminJson({ error: 'not_found' }, 404);
+  const result = await purgeLetterRecord(env, id, 'single');
+  if (result === 'not_found') return adminJson({ error: 'not_found' }, 404);
+  if (result === 'audit_failed') return adminJson({ error: 'audit_failed' }, 500);
   return adminJson({ ok: true, id });
 }
 
@@ -1380,7 +1470,7 @@ async function adminBatch(req, env) {
     try {
       if (action === 'purge') {
         const done = await purgeLetterRecord(env, id, tag);
-        results.push(done ? { id, ok: true } : { id, ok: false, error: 'not_found' });
+        results.push(done === 'ok' ? { id, ok: true } : { id, ok: false, error: done });
         continue;
       }
       const got = await env.LETTERS.getWithMetadata('letter:' + id, 'arrayBuffer');
@@ -1414,7 +1504,13 @@ async function adminBatch(req, env) {
         });
       } else if (action === 'note') {
         const prev = rec.adminNote || '';
-        const merged = (prev ? prev + '\n' + note : note).slice(0, MAX_NOTE);
+        const merged = prev ? prev + '\n' + note : note;
+        // 合并后超长时整条拒绝，宁可这次不加，也不悄悄裁掉旧备注
+        if (merged.length > MAX_NOTE) {
+          await audit(env, { letterId: id, action: 'note_added', result: 'note_too_long', detail: tag + ' rejected' });
+          results.push({ id, ok: false, error: 'note_too_long' });
+          continue;
+        }
         const next = {
           ...rec, id,
           revoked: rec.revoked || !!got.metadata.r,
@@ -1706,7 +1802,7 @@ function managePage(id) {
   <button class="ghost" id="back">回到首页</button>
   <p class="msg" id="msg"></p>
 </div>
-<script src="/js/manage.js?v=27"></script>
+<script src="/js/manage.js?v=28"></script>
 </body></html>`;
   return new Response(html, {
     headers: {

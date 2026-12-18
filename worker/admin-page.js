@@ -753,7 +753,17 @@ export function adminPage(nonce) {
       $('#detail').hidden = true;
       state.detail = null;
       state.detailId = null;
-      say('batchMsg', label + '：成功 ' + d.okCount + ' 封，失败 ' + d.failCount + ' 封');
+      var tail = '';
+      if (d.failCount) {
+        var reasons = {};
+        (d.results || []).forEach(function(r){
+          if (!r.ok) reasons[r.error || 'failed'] = (reasons[r.error || 'failed'] || 0) + 1;
+        });
+        var labels = { note_too_long: '备注合并后超过 1000 字', not_found: '未找到', audit_failed: '审计写入失败', internal: '内部错误' };
+        var parts = Object.keys(reasons).map(function(k){ return (labels[k] || k) + ' ×' + reasons[k]; });
+        if (parts.length) tail = '（' + parts.join('，') + '）';
+      }
+      say('batchMsg', label + '：成功 ' + d.okCount + ' 封，失败 ' + d.failCount + ' 封' + tail, d.failCount > 0);
       return loadList(state.stack[state.stack.length - 1]).then(function(){
         loadStats();
         loadAudit('', $('#auditAction').value);
