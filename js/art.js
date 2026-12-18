@@ -106,12 +106,6 @@ function sample(L, x, y) {
   const j0 = ((x0 % n) + n) % n, j1 = ((x0 + 1) % n + n) % n;
   return lerp(lerp(a[i0 * n + j0], a[i0 * n + j1], tx), lerp(a[i1 * n + j0], a[i1 * n + j1], tx), ty);
 }
-function fbm(L, x, y, oct = 3) {
-  let v = 0, amp = .5, f = 1, sum = 0;
-  for (let i = 0; i < oct; i++) { v += amp * sample(L, x * f + i * .13, y * f + i * .07); sum += amp; f *= 2.07; amp *= .5; }
-  return v / sum;
-}
-
 function hex2rgb(h) { const n = parseInt(h.slice(1), 16); return [n >> 16 & 255, n >> 8 & 255, n & 255]; }
 function mixHex(a, b, t) {
   const A = hex2rgb(a), B = hex2rgb(b);
@@ -120,55 +114,6 @@ function mixHex(a, b, t) {
 function rgba(hex, al) { const [r, g, b] = hex2rgb(hex); return `rgba(${r},${g},${b},${al})`; }
 
 /* ---------- 封面 ---------- */
-function paintCoverNoise(canvas, theme) {
-  const W = CARD.artW, H = CARD.artH;
-  canvas.width = W; canvas.height = H;
-  const ctx = canvas.getContext('2d');
-  ctx.imageSmoothingEnabled = false;
-  const R = rng(theme.id.length * 977 + theme.id.charCodeAt(0) * 31 + 7);
-  const L1 = lattice(R, 5), L2 = lattice(R, 13), L3 = lattice(R, 29), L4 = lattice(R, 59);
-
-  if (theme.kind === 'snow') return paintSnow(ctx, theme, R, W, H);
-  if (theme.kind === 'wave') return paintWave(ctx, theme, R, W, H);
-
-  const img = ctx.createImageData(W, H);
-  const P = theme.palette;
-  const n = P.length;
-
-  for (let y = 0; y < H; y++) {
-    const t = y / (H - 1);
-    for (let x = 0; x < W; x++) {
-      const u = x / W, v = y / H;
-      const clump = fbm(L1, u * 1.35, v * 1.7, 3);       // 大团的明暗
-      const leaf = fbm(L2, u * 3.1 + .21, v * 3.5 + .13, 2); // 叶片
-      const gap = fbm(L3, u * 2.4 + .47, v * 2.9 + .31, 3);  // 缝隙
-      const fine = sample(L4, u * 5.2, v * 5.7);
-
-      let val = .60 + (clump - .5) * 1.02 - t * .5 + (leaf - .5) * .38 + (fine - .5) * .16;
-      // 缝隙里透出的天光
-      const sky = clamp((gap - .56) / .13) * clamp((.52 - v) / .4);
-      val += sky * .82;
-      if (gap < .33) val -= .14;
-      if (leaf > .70 && t < .62) val += .1;
-      if (t > .9) val -= (t - .9) * 1.2;
-
-      let f = clamp(1 - val) * (n - 1);
-      let i = Math.floor(f + (BAYER[(y & 3) * 4 + (x & 3)] - .5) * .42);
-      i = clamp(i, 0, n - 1);
-      const c = P[i];
-      const o = (y * W + x) * 4;
-      img.data[o] = parseInt(c.slice(1, 3), 16);
-      img.data[o + 1] = parseInt(c.slice(3, 5), 16);
-      img.data[o + 2] = parseInt(c.slice(5, 7), 16);
-      img.data[o + 3] = 255;
-    }
-  }
-  ctx.putImageData(img, 0, 0);
-  decorateLeaves(ctx, theme, R, W, H);
-  return canvas;
-}
-
-
 export function paintCover(canvas, theme) {
   const W = CARD.artW, H = CARD.artH;
   canvas.width = W; canvas.height = H;
@@ -665,20 +610,6 @@ function flower(ctx, x, y, c, ink, R) {
 }
 function ginkgo(ctx, x, y, c, ink, R) { stamp(ctx, GINKGO, x, y, c, ink, R, 1); }
 function maple(ctx, x, y, c, ink, R) { stamp(ctx, MAPLE, x, y, c, ink, R, 1); }
-function sprig(ctx, x, y, pp, R, flip) {
-  // 标题两侧的小叶枝
-  const dir = flip ? -1 : 1;
-  ctx.fillStyle = pp.mid;
-  ctx.fillRect(x, y + 5, 18 * 1, 1);
-  const at = (dx, dy, c) => { ctx.fillStyle = c; ctx.fillRect(x + dir * dx, y + dy, 3, 3); };
-  at(4, 1, pp.mid);
-  at(8, -2, pp.lite || pp.mid);
-  at(11, 3, pp.mid);
-  at(15, 0, pp.lite || pp.mid);
-  ctx.fillStyle = pp.ink;
-  ctx.fillRect(x + dir * 18, y + 1, 2, 2);
-}
-
 function bird(ctx, x, y, pal, pp) {
   const C = 2; // 每格 2px
   // 脚下的横枝

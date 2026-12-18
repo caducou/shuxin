@@ -1,5 +1,5 @@
-import { THEMES, CARD, byId, paintCover, paintSwatch, paintPaper, pixelatePhoto } from './art.js?v=28';
-import { Fx } from './tree.js?v=28';
+import { THEMES, CARD, byId, paintCover, paintSwatch, paintPaper, pixelatePhoto } from './art.js?v=29';
+import { Fx } from './tree.js?v=29';
 
 const $ = s => document.querySelector(s);
 const app = $('#app');
@@ -146,6 +146,26 @@ function photoFromImage(img) {
   return pixelatePhoto(img);
 }
 
+/* 手机照片常带 EXIF 方向：优先用 createImageBitmap 按 from-image 摆正，
+   老浏览器没有该能力时退回普通 Image（部分浏览器会自行按 EXIF 处理）。 */
+function loadImageUrl(url) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error('image load failed'));
+    img.src = url;
+  });
+}
+
+async function decodeUploadImage(file, url) {
+  if (typeof createImageBitmap === 'function') {
+    try {
+      return await createImageBitmap(file, { imageOrientation: 'from-image' });
+    } catch { }
+  }
+  return loadImageUrl(url);
+}
+
 /* ---------- 状态 ---------- */
 function setFlipped(v) {
   state.flipped = v;
@@ -274,31 +294,31 @@ document.querySelectorAll('.swatch[data-theme]').forEach(btn => {
 });
 
 $('#ownBtn').addEventListener('click', () => $('#fileInput').click());
-$('#fileInput').addEventListener('change', e => {
+$('#fileInput').addEventListener('change', async e => {
   const fl = e.target.files;
   const f = fl && fl[0];
   e.target.value = '';
   if (!f) return;
   const url = URL.createObjectURL(f);
-  const img = new Image();
-  img.onload = () => {
-    try {
-      const canvas = pixelatePhoto(img);
-      state.photo = { canvas };
-      const own = $('#ownBtn');
-      own.classList.add('has-photo');
-      let thumb = own.querySelector('img');
-      if (!thumb) { thumb = document.createElement('img'); own.prepend(thumb); }
-      thumb.src = canvas.toDataURL('image/png');
-      paintAll();
-      toast('照片已经变成像素画了');
-    } catch (err) {
-      console.error(err);
-      toast('这张照片打不开，换一张试试', true);
-    } finally { URL.revokeObjectURL(url); }
-  };
-  img.onerror = () => { URL.revokeObjectURL(url); toast('这张照片打不开，换一张试试', true); };
-  img.src = url;
+  let src = null;
+  try {
+    src = await decodeUploadImage(f, url);
+    const canvas = pixelatePhoto(src);
+    state.photo = { canvas };
+    const own = $('#ownBtn');
+    own.classList.add('has-photo');
+    let thumb = own.querySelector('img');
+    if (!thumb) { thumb = document.createElement('img'); own.prepend(thumb); }
+    thumb.src = canvas.toDataURL('image/png');
+    paintAll();
+    toast('照片已经变成像素画了');
+  } catch (err) {
+    console.error(err);
+    toast('这张照片打不开，换一张试试', true);
+  } finally {
+    if (src && typeof src.close === 'function') src.close();
+    URL.revokeObjectURL(url);
+  }
 });
 
 /* ---------- 翻面 ---------- */

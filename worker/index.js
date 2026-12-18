@@ -22,6 +22,8 @@ const KEEP_AFTER_EXPIRY = 30 * 86400;
 const BACKFILL_BUDGET_MS = 15000; // 旧信补索引单次运行时间预算，超过就停，等下次请求接着跑
 const MAX_BATCH = 100;           // 单次批量操作上限
 const EXPORT_MAX = 1000;         // 一次最多导出多少封
+const ADMIN_EXPORT_COOLDOWN = 30; // 同一后台会话两次导出最短间隔（秒）
+const ADMIN_BATCH_COOLDOWN = 5;   // 同一后台会话两次批量操作最短间隔（秒）
 const HSTS = 'max-age=31536000; includeSubDomains';
 
 // 启动脚本已移到 js/boot.js，公开页不再需要 script-src 'unsafe-inline'
@@ -299,6 +301,7 @@ function indexMeta(rec) {
     i: rec.id,
     c: rec.createdAt || 0,
     e: rec.expiresAt == null ? null : rec.expiresAt,
+    m: rec.maxViews == null ? null : rec.maxViews,
     x: rec.locked ? 1 : 0,
     t: rec.theme || 'leaves',
     to: rec.locked ? '' : (rec.to || ''),
@@ -834,6 +837,31 @@ async function isAdmin(req, env) {
   return verifySession(env, getCookie(req, ADMIN_COOKIE));
 }
 
+/* 会话 nonce 用于按会话做操作冷却（导出 / 批量）；无 nonce 时退化为 anon */
+function sessionNonce(req) {
+  const obj = decodeSessionPayload(getCookie(req, ADMIN_COOKIE));
+  return obj && typeof obj.n === 'string' && /^[a-f0-9]{8,32}$/.test(obj.n) ? obj.n : 'anon';
+}
+
+function adminCooldownSec(env, key, fallback) {
+  const raw = env && env[key];
+  if (raw === undefined || raw === null || raw === '') return fallback;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? n : fallback;
+}
+
+/* 返回 0 表示放行（并记下本次时间），否则返回还需等待的秒数 */
+async function adminCooldown(env, kind, nonce, sec) {
+  if (!(sec > 0)) return 0;
+  const key = 'admin:cd:' + kind + ':' + nonce;
+  const prev = Number(await env.LETTERS.get(key)) || 0;
+  const now = Date.now();
+  const wait = Math.ceil((prev + sec * 1000 - now) / 1000);
+  if (prev && wait > 0) return wait;
+  await env.LETTERS.put(key, String(now), { expirationTtl: Math.max(1, Math.ceil(sec)) });
+  return 0;
+}
+
 function adminCookie(value, maxAge, req) {
   const secure = new URL(req.url).protocol === 'https:' ? '; Secure' : '';
   return ADMIN_COOKIE + '=' + value + '; Path=/admin; HttpOnly; SameSite=Strict; Max-Age=' + maxAge + secure;
@@ -1111,12 +1139,34 @@ async function auditExport(env, format, count, truncated, filterDesc) {
   return audit(env, { action: 'data_exported', result: 'ok', detail });
 }
 
-async function adminExport(env, url) {
+async function adminExport(env, url, nonce) {
   const sp = url.searchParams;
   const format = (sp.get('format') || 'json').toLowerCase();
-  if (format !== 'json' && format !== 'csv') return adminJson({ error: 'bad_format' }, 400);
+  if (format !== 'json' && format !== 'csv') {
+    await audit(env, {
+      action: 'data_exported',
+      result: 'rejected',
+      detail: ('bad_format=' + format.slice(0, 24)).slice(0, AUDIT_DETAIL_MAX),
+    });
+    return adminJson({ error: 'bad_format' }, 400);
+  }
   const f = parseAdminFilter(sp);
+  const filterDesc = describeAdminFilter(f);
   const now = Math.floor(Date.now() / 1000);
+
+  // 同一会话导出冷却：避免会话泄露后短时间反复拉取元数据
+  const wait = await adminCooldown(
+    env, 'export', nonce || 'anon',
+    adminCooldownSec(env, 'ADMIN_EXPORT_COOLDOWN', ADMIN_EXPORT_COOLDOWN)
+  );
+  if (wait > 0) {
+    await audit(env, {
+      action: 'data_exported',
+      result: 'rate_limited',
+      detail: ('format=' + format + ' retry_after=' + wait + ' filters=' + (filterDesc || 'none')).slice(0, AUDIT_DETAIL_MAX),
+    });
+    return adminJson({ error: 'rate_limited', retryAfter: wait }, 429, { 'retry-after': String(wait) });
+  }
 
   let cursorIn;
   let pages = 0;
@@ -1170,7 +1220,7 @@ async function adminExport(env, url) {
     });
   }
 
-  const exportAudited = await auditExport(env, format, rows.length, truncated, describeAdminFilter(f));
+  const exportAudited = await auditExport(env, format, rows.length, truncated, filterDesc);
   if (!exportAudited) return adminJson({ error: 'audit_failed' }, 500);
 
   const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
@@ -1435,29 +1485,52 @@ async function adminPurgeLetter(id, env) {
    单次最多 100 封，任何一条失败都不影响其他条，结果逐项返回。 */
 const BATCH_ACTIONS = new Set(['flag', 'note', 'review', 'revoke', 'purge']);
 
-async function adminBatch(req, env) {
+async function adminBatch(req, env, nonce) {
   const body = await readJson(req);
-  if (!body || typeof body !== 'object') return adminJson({ error: 'bad_request' }, 400);
+  const reject = async (error, detail) => {
+    await audit(env, {
+      action: 'batch_completed',
+      result: 'rejected',
+      detail: ('rejected=' + error + ' ' + String(detail || '')).slice(0, AUDIT_DETAIL_MAX),
+    });
+    return adminJson({ error }, 400);
+  };
+  if (!body || typeof body !== 'object') return reject('bad_request', 'body');
   const action = body.action;
-  if (typeof action !== 'string' || !BATCH_ACTIONS.has(action)) return adminJson({ error: 'bad_action' }, 400);
-  if (!Array.isArray(body.ids)) return adminJson({ error: 'bad_ids' }, 400);
+  const rawAction = typeof action === 'string' ? action.slice(0, 24) : '';
+  if (typeof action !== 'string' || !BATCH_ACTIONS.has(action)) return reject('bad_action', 'action=' + rawAction);
+  if (!Array.isArray(body.ids)) return reject('bad_ids', 'action=' + action);
   const ids = [...new Set(body.ids.map(x => (typeof x === 'string' ? x.trim() : '')))].filter(Boolean);
-  if (!ids.length || ids.length > MAX_BATCH) return adminJson({ error: 'bad_ids' }, 400);
-  if (ids.some(id => !/^[a-z0-9]{6,16}$/.test(id))) return adminJson({ error: 'bad_ids' }, 400);
+  if (!ids.length || ids.length > MAX_BATCH) return reject('bad_ids', 'action=' + action + ' count=' + ids.length);
+  if (ids.some(id => !/^[a-z0-9]{6,16}$/.test(id))) return reject('bad_ids', 'action=' + action + ' invalid_id');
 
   let risk = null;
   let note = '';
   let reviewed = true;
   if (action === 'flag') {
     risk = body.risk;
-    if (typeof risk !== 'string' || !RISK_LEVELS.has(risk)) return adminJson({ error: 'bad_risk' }, 400);
+    if (typeof risk !== 'string' || !RISK_LEVELS.has(risk)) return reject('bad_risk', 'action=flag');
   } else if (action === 'note') {
     if (typeof body.note !== 'string' || !body.note.trim() || body.note.length > MAX_NOTE) {
-      return adminJson({ error: 'bad_note' }, 400);
+      return reject('bad_note', 'action=note');
     }
     note = body.note.trim();
   } else if (action === 'review') {
     reviewed = body.reviewed !== false;
+  }
+
+  // 同一会话批量操作短冷却，避免重复提交或误触造成的连点
+  const wait = await adminCooldown(
+    env, 'batch', nonce || 'anon',
+    adminCooldownSec(env, 'ADMIN_BATCH_COOLDOWN', ADMIN_BATCH_COOLDOWN)
+  );
+  if (wait > 0) {
+    await audit(env, {
+      action: 'batch_completed',
+      result: 'rate_limited',
+      detail: ('action=' + action + ' ids=' + ids.length + ' retry_after=' + wait).slice(0, AUDIT_DETAIL_MAX),
+    });
+    return adminJson({ error: 'rate_limited', retryAfter: wait }, 429, { 'retry-after': String(wait) });
   }
 
   const batchId = randomHex(4);
@@ -1496,12 +1569,13 @@ async function adminBatch(req, env) {
           updatedAt: now,
         };
         await saveAdminMeta(env, id, next, keepFor(next));
-        await audit(env, {
+        const logged = await audit(env, {
           letterId: id,
           action: risk === 'none' ? 'risk_changed' : 'letter_flagged',
           result: 'ok',
           detail: tag + ' ' + prev + '->' + risk,
         });
+        if (!logged) { results.push({ id, ok: false, error: 'audit_failed' }); continue; }
       } else if (action === 'note') {
         const prev = rec.adminNote || '';
         const merged = prev ? prev + '\n' + note : note;
@@ -1518,7 +1592,8 @@ async function adminBatch(req, env) {
           updatedAt: now,
         };
         await saveAdminMeta(env, id, next, keepFor(next));
-        await audit(env, { letterId: id, action: 'note_added', result: 'ok', detail: tag + ' ' + note.slice(0, 96) });
+        const logged = await audit(env, { letterId: id, action: 'note_added', result: 'ok', detail: tag + ' ' + note.slice(0, 96) });
+        if (!logged) { results.push({ id, ok: false, error: 'audit_failed' }); continue; }
       } else if (action === 'review') {
         const next = {
           ...rec, id,
@@ -1527,12 +1602,13 @@ async function adminBatch(req, env) {
           updatedAt: now,
         };
         await saveAdminMeta(env, id, next, keepFor(next));
-        await audit(env, {
+        const logged = await audit(env, {
           letterId: id,
           action: 'letter_reviewed',
           result: 'ok',
           detail: tag + ' ' + (reviewed ? 'reviewed' : 'unreviewed'),
         });
+        if (!logged) { results.push({ id, ok: false, error: 'audit_failed' }); continue; }
       } else {
         const keepExp = (got.metadata.e || now) + KEEP_AFTER_EXPIRY;
         if (!got.metadata.r) {
@@ -1543,12 +1619,13 @@ async function adminBatch(req, env) {
         }
         const next = { ...rec, id, revoked: true, updatedAt: now };
         await saveAdminMeta(env, id, next, { expiration: keepExp });
-        await audit(env, {
+        const logged = await audit(env, {
           letterId: id,
           action: 'letter_revoked_by_admin',
           result: 'ok',
           detail: tag + ' ' + (got.metadata.x ? 'encrypted' : 'plain'),
         });
+        if (!logged) { results.push({ id, ok: false, error: 'audit_failed' }); continue; }
       }
       results.push({ id, ok: true });
     } catch {
@@ -1669,8 +1746,8 @@ async function handleAdminApi(req, env, url, ctx) {
   if (p === '/admin/api/stats' && req.method === 'GET') return adminStats(env, ctx);
   if (p === '/admin/api/letters' && req.method === 'GET') return adminListLetters(env, url, ctx);
   if (p === '/admin/api/audit' && req.method === 'GET') return adminAuditList(env, url);
-  if (p === '/admin/api/export' && req.method === 'GET') return adminExport(env, url);
-  if (p === '/admin/api/batch' && req.method === 'POST') return adminBatch(req, env);
+  if (p === '/admin/api/export' && req.method === 'GET') return adminExport(env, url, sessionNonce(req));
+  if (p === '/admin/api/batch' && req.method === 'POST') return adminBatch(req, env, sessionNonce(req));
   if (p === '/admin/api/backfill' && req.method === 'GET') {
     return adminJson(await backfillStatus(env));
   }
@@ -1802,7 +1879,7 @@ function managePage(id) {
   <button class="ghost" id="back">回到首页</button>
   <p class="msg" id="msg"></p>
 </div>
-<script src="/js/manage.js?v=28"></script>
+<script src="/js/manage.js?v=29"></script>
 </body></html>`;
   return new Response(html, {
     headers: {

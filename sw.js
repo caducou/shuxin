@@ -2,7 +2,7 @@
    页面和脚本走 network-first（保证一改就能看到），
    字体和图片走 cache-first（它们最大、也最少变）。 */
 
-const CACHE = 'shuxin-v13';
+const CACHE = 'shuxin-v14';
 const PRECACHE = [
   './',
   './index.html',

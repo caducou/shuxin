@@ -70,6 +70,37 @@ ok(tests.includes('note_too_long'), 'worker/test.mjs 缺少批量备注超长用
 ok(tests.includes('filters='), 'worker/test.mjs 缺少导出筛选条件审计用例');
 ok(tests.includes('filter_hash='), 'worker/test.mjs 缺少导出筛选条件哈希回退用例');
 ok(tests.includes('缺 createdAt'), 'worker/test.mjs 缺少旧信索引兜底清理用例');
+ok(tests.includes('索引 metadata 带最大打开次数'), 'worker/test.mjs 缺少索引 maxViews 字段用例');
+ok(tests.includes('导出冷却'), 'worker/test.mjs 缺少导出冷却用例');
+ok(tests.includes('批量冷却'), 'worker/test.mjs 缺少批量操作冷却用例');
+ok(tests.includes('批量非清理操作审计失败也返回 audit_failed'), 'worker/test.mjs 缺少批量审计失败用例');
+ok(tests.includes('撤销审核清空 reviewedAt'), 'worker/test.mjs 缺少撤销审核用例');
+
+// 前后端主题清单必须完全一致，后台标签/筛选文案与前端对齐
+const art = read('js/art.js');
+const adminPageSrc = read('worker/admin-page.js');
+const frontThemes = [...art.matchAll(/\bid:\s*'([^']+)',\s*name:\s*'([^']+)'/g)].map(m => ({ id: m[1], name: m[2] }));
+ok(frontThemes.length >= 6, 'js/art.js 主题清单解析异常');
+const backThemeRaw = (worker.match(/const THEMES = new Set\(\[([^\]]*)\]\)/) || [])[1] || '';
+const backThemes = [...backThemeRaw.matchAll(/'([^']+)'/g)].map(m => m[1]);
+const frontIds = frontThemes.map(t => t.id).sort().join(',');
+ok(frontIds === [...backThemes].sort().join(','), `前后端主题 ID 不一致：前端=${frontIds} 后端=${[...backThemes].sort().join(',')}`);
+const adminMapRaw = (adminPageSrc.match(/var THEME = \{([^}]*)\};/) || [])[1] || '';
+const adminMap = {};
+for (const m of adminMapRaw.matchAll(/([a-z0-9]+)\s*:\s*'([^']+)'/g)) adminMap[m[1]] = m[2];
+for (const t of frontThemes) {
+  ok(adminMap[t.id] === t.name, `后台主题文案不一致：${t.id} 前端「${t.name}」/ 后台「${adminMap[t.id] || '缺'}」`);
+}
+const themeSelectRaw = (adminPageSrc.match(/<select id="fTheme">([\s\S]*?)<\/select>/) || [])[1] || '';
+const selectThemes = [...themeSelectRaw.matchAll(/<option value="([a-z0-9]+)">([^<]+)<\/option>/g)].map(m => ({ id: m[1], name: m[2] }));
+ok(selectThemes.map(t => t.id).sort().join(',') === frontIds, '后台主题筛选选项与前端主题集合不一致');
+for (const t of selectThemes) {
+  const ft = frontThemes.find(x => x.id === t.id);
+  ok(ft && ft.name === t.name, `后台主题筛选文案不一致：${t.id} 前端「${ft && ft.name}」/ 后台「${t.name}」`);
+}
+const swatches = [...html.matchAll(/data-theme="([^"]+)"\s+aria-label="([^"]+)"/g)].map(m => ({ id: m[1], name: m[2] }));
+ok(swatches.map(t => t.id).sort().join(',') === frontIds && swatches.every(t => (frontThemes.find(x => x.id === t.id) || {}).name === t.name),
+  '首页主题按钮文案与前端主题清单不一致');
 
 ok(/href="\/privacy"/.test(html), '首页缺少隐私说明入口');
 ok(!/script-src[^;]*unsafe-inline/.test(headers), '_headers 的 script-src 仍含 unsafe-inline');

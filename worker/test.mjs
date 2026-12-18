@@ -425,7 +425,7 @@ async function pbkdf2Hash(password, iterations = 20000) {
 }
 
 async function adminEnv(over = {}) {
-  const env = makeEnv({ RATE_LIMIT: '500', ...over });
+  const env = makeEnv({ RATE_LIMIT: '500', ADMIN_EXPORT_COOLDOWN: '0', ADMIN_BATCH_COOLDOWN: '0', ...over });
   if (!env.ADMIN_PASSWORD_HASH) env.ADMIN_PASSWORD_HASH = await pbkdf2Hash(ADMIN_PASS);
   return env;
 }
@@ -839,6 +839,16 @@ async function testAdminBatchAndExport() {
   await eq((await rv.json()).okCount, 2, '批量审核成功 2 封');
   ok(JSON.parse(await env.LETTERS.get('admin:meta:' + a.data.id)).reviewedAt > 0, '批量审核写入 reviewedAt');
 
+  // 撤销审核：单封接口支持 reviewed:false，批量也支持 reviewed:false
+  const unrv = await call(env, '/admin/api/letters/' + a.data.id + '/review', { method: 'POST', headers: H, body: { reviewed: false } });
+  await eq(unrv.status, 200, '撤销审核接口应 200');
+  ok(JSON.parse(await env.LETTERS.get('admin:meta:' + a.data.id)).reviewedAt === null, '撤销审核清空 reviewedAt');
+  const unAudit = (await (await call(env, '/admin/api/audit?action=letter_reviewed&letterId=' + a.data.id, { headers: H })).json()).items;
+  ok(unAudit.some(x => x.detail.includes('unreviewed')), '撤销审核写入 unreviewed 审计');
+  const batchUnrv = await call(env, '/admin/api/batch', { method: 'POST', headers: H, body: { action: 'review', reviewed: false, ids: [b.data.id] } });
+  await eq((await batchUnrv.json()).okCount, 1, '批量撤销审核成功');
+  ok(JSON.parse(await env.LETTERS.get('admin:meta:' + b.data.id)).reviewedAt === null, '批量撤销审核清空 reviewedAt');
+
   // 批量撤回
   const rev = await call(env, '/admin/api/batch', { method: 'POST', headers: H, body: { action: 'revoke', ids } });
   await eq((await rev.json()).okCount, 2, '批量撤回成功 2 封');
@@ -995,11 +1005,64 @@ async function testAdminHardening() {
   const bpd = await bpFail.json();
   ok(bpd.failCount === 1 && bpd.results[0].error === 'audit_failed', '批量物理清理审计失败逐项返回 audit_failed');
   ok(!!(await env.LETTERS.get('letter:' + b.data.id)), '批量清理审计失败时也不删除');
+  const bfFail = await call(env, '/admin/api/batch', { method: 'POST', headers: H, body: { action: 'flag', risk: 'high', ids: [b.data.id] } });
+  const bfd = await bfFail.json();
+  ok(bfd.failCount === 1 && bfd.results[0].error === 'audit_failed', '批量非清理操作审计失败也返回 audit_failed');
   const flagFail = await call(env, '/admin/api/letters/' + b.data.id + '/flag', {
     method: 'POST', headers: H, body: { risk: 'high' },
   });
   await eq(flagFail.status, 200, '普通标记操作审计失败不影响主操作');
   env.LETTERS.put = origPut;
+}
+
+async function testAdminCooldownAndIndex() {
+  const env = await adminEnv({ ADMIN_EXPORT_COOLDOWN: '30', ADMIN_BATCH_COOLDOWN: '5' });
+  const a = await create(env, { to: '冷却', from: '阿树', m: '冷却测试' }, { maxViews: 3 });
+  const id = a.data.id;
+
+  // 索引 metadata 带上最大打开次数
+  const idxEntry = [...env.LETTERS.map.entries()].find(([k]) => k.startsWith('admin:idx:') && k.endsWith(':' + id));
+  ok(idxEntry && idxEntry[1].metadata && idxEntry[1].metadata.m === 3, '索引 metadata 带最大打开次数');
+
+  const { cookie } = await loginAdmin(env);
+  const H = adminHeaders(cookie);
+
+  // 导出冷却：首次放行，连续第二次 429 并写审计
+  const e1 = await call(env, '/admin/api/export?format=json', { headers: H });
+  await eq(e1.status, 200, '首次导出放行');
+  const e2 = await call(env, '/admin/api/export?format=json', { headers: H });
+  await eq(e2.status, 429, '同一会话连续导出应 429');
+  const e2d = await e2.json();
+  await eq(e2d.error, 'rate_limited', '导出冷却错误码 rate_limited');
+  ok(e2d.retryAfter > 0 && e2d.retryAfter <= 30, '导出冷却返回 retryAfter');
+  ok(Number(e2.headers.get('retry-after')) > 0, '导出冷却带 Retry-After 头');
+  const exAudit = (await (await call(env, '/admin/api/audit?action=data_exported&limit=20', { headers: H })).json()).items;
+  ok(exAudit.some(x => x.result === 'rate_limited'), '被限流拒绝的导出写入审计');
+  const badExp = await call(env, '/admin/api/export?format=xml', { headers: H });
+  await eq(badExp.status, 400, '导出格式非法仍 400');
+  const exAudit2 = (await (await call(env, '/admin/api/audit?action=data_exported&limit=20', { headers: H })).json()).items;
+  ok(exAudit2.some(x => x.result === 'rejected'), '被拒绝的导出请求写入审计');
+
+  // 批量冷却：首次放行，连续第二次 429 并写审计
+  const b1 = await call(env, '/admin/api/batch', { method: 'POST', headers: H, body: { action: 'flag', risk: 'low', ids: [id] } });
+  await eq(b1.status, 200, '首次批量操作放行');
+  const b2 = await call(env, '/admin/api/batch', { method: 'POST', headers: H, body: { action: 'flag', risk: 'high', ids: [id] } });
+  await eq(b2.status, 429, '同一会话连续批量操作应 429');
+  const b2d = await b2.json();
+  await eq(b2d.error, 'rate_limited', '批量冷却错误码 rate_limited');
+  ok(b2d.retryAfter > 0 && b2d.retryAfter <= 5, '批量冷却返回 retryAfter');
+  const bAudit = (await (await call(env, '/admin/api/audit?action=batch_completed&limit=20', { headers: H })).json()).items;
+  ok(bAudit.some(x => x.result === 'rate_limited'), '被限流拒绝的批量操作写入审计');
+  const bad = await call(env, '/admin/api/batch', { method: 'POST', headers: H, body: { action: 'nope', ids: [id] } });
+  await eq(bad.status, 400, '非法批量动作仍 400');
+  const bAudit2 = (await (await call(env, '/admin/api/audit?action=batch_completed&limit=20', { headers: H })).json()).items;
+  ok(bAudit2.some(x => x.result === 'rejected'), '被拒绝的批量请求写入审计');
+
+  // 冷却按会话隔离：重新登录的新会话不受旧会话限制
+  const { cookie: cookie2 } = await loginAdmin(env);
+  const H2 = adminHeaders(cookie2);
+  const e3 = await call(env, '/admin/api/export?format=json', { headers: H2 });
+  await eq(e3.status, 200, '新会话不受旧会话导出冷却限制');
 }
 
 async function testAdminXssAndLeak() {
@@ -1052,6 +1115,7 @@ const suites = [
   ['后台筛选与统计', testAdminFiltersAndStats],
   ['后台批量操作与导出', testAdminBatchAndExport],
   ['后台加固：审计/备注/清理', testAdminHardening],
+  ['后台冷却与索引字段', testAdminCooldownAndIndex],
   ['旧信兼容与分页', testAdminLegacyAndPagination],
   ['后台 XSS 与泄露检查', testAdminXssAndLeak],
 ];

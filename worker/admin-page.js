@@ -125,6 +125,7 @@ export function adminPage(nonce) {
   .pager{display:flex;gap:10px;align-items:center;justify-content:flex-end;margin-top:10px;font-size:12px;color:rgba(35,38,43,.6)}
   .batch-bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:0 0 10px}
   .batch-bar select,.batch-bar input[type=text]{height:30px;padding:0 8px;border:1px solid rgba(35,38,43,.16);border-radius:8px;background:#fafbfc;font-size:12px;min-width:0}
+  .sel-ids{font-size:11px;color:rgba(35,38,43,.55);max-width:420px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
   .detail{margin-top:14px}
   .detail-head{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:10px}
   .detail-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:8px 18px;margin-bottom:12px}
@@ -172,10 +173,10 @@ export function adminPage(nonce) {
         <select id="fTheme">
           <option value="">全部</option>
           <option value="leaves">绿叶</option>
-          <option value="petals">花瓣</option>
+          <option value="petals">粉樱</option>
           <option value="ginkgo">银杏</option>
-          <option value="maple">枫叶</option>
-          <option value="snow">初雪</option>
+          <option value="maple">枫红</option>
+          <option value="snow">雪林</option>
           <option value="wave">海浪</option>
         </select>
       </label>
@@ -226,6 +227,8 @@ export function adminPage(nonce) {
     <p class="idx-note" id="idxNotice" hidden>旧信索引正在后台生成，列表可能暂时不完整；完成后会自动刷新。</p>
     <div class="batch-bar" id="batchBar">
       <span class="muted" id="selInfo">已选 0 封</span>
+      <span class="sel-ids" id="selIds" hidden></span>
+      <button class="btn ghost sm" id="selClear" type="button" hidden>清空选择</button>
       <select id="batchAction" aria-label="批量操作">
         <option value="flag:high">标记为高风险</option>
         <option value="flag:medium">标记为中风险</option>
@@ -233,6 +236,7 @@ export function adminPage(nonce) {
         <option value="flag:none">清除风险标记</option>
         <option value="note">追加后台备注</option>
         <option value="review">标记已审核</option>
+        <option value="review:off">取消已审核</option>
         <option value="revoke">批量撤回</option>
         <option value="purge">物理清理（不可恢复）</option>
       </select>
@@ -282,7 +286,7 @@ export function adminPage(nonce) {
         </div>
       </div>
       <div class="box">
-        <label class="muted" for="noteInput">后台备注（普通用户不可见）</label>
+        <label class="muted" for="noteInput">后台备注（普通用户不可见；保存会覆盖原备注）</label>
         <textarea id="noteInput" maxlength="1000" placeholder="记录审核情况、处置原因等"></textarea>
         <div class="row-actions" style="margin-top:0">
           <button class="btn sm" id="noteBtn" type="button">保存备注</button>
@@ -336,7 +340,7 @@ export function adminPage(nonce) {
     s = String(s == null ? '' : s);
     return s.length > n ? s.slice(0, n) + '…' : s;
   }
-  var THEME = { leaves:'绿叶', petals:'花瓣', ginkgo:'银杏', maple:'枫叶', snow:'初雪', wave:'海浪' };
+  var THEME = { leaves:'绿叶', petals:'粉樱', ginkgo:'银杏', maple:'枫红', snow:'雪林', wave:'海浪' };
   var STATUS = { normal:'正常', revoked:'已撤回', expired:'已过期', limit:'超限' };
   var RISK = { none:'无', low:'低', medium:'中', high:'高' };
   var ACTION = {
@@ -366,13 +370,29 @@ export function adminPage(nonce) {
       return r.json().catch(function(){ return {}; }).then(function(d){
         if (r.status === 401) { location.reload(); throw new Error('登录已失效'); }
         if (!r.ok) {
-          var e = new Error(d && d.error ? d.error : '请求失败');
+          var code = d && d.error ? d.error : '请求失败';
+          var e = new Error(code);
+          e.code = code;
           e.status = r.status;
+          e.retryAfter = d && d.retryAfter;
           throw e;
         }
         return d;
       });
     });
+  }
+  function errLabel(e){
+    if (!e) return '请求失败';
+    if (e.code === 'rate_limited') return '操作太频繁，请 ' + (e.retryAfter ? e.retryAfter + ' 秒后' : '稍后') + '再试';
+    var map = { audit_failed: '审计写入失败，请重试', note_too_long: '备注合并后超过 1000 字', not_found: '未找到', bad_ids: '选择中包含无效信件', forbidden: '没有权限' };
+    return map[e.code] || e.message || '请求失败';
+  }
+  function clearSelection(){
+    state.selected.clear();
+    updateSelInfo();
+  }
+  function selectedIdText(ids){
+    return ids.length <= 20 ? ids.join(', ') : ids.slice(0, 20).join(', ') + ' 等共 ' + ids.length + ' 封';
   }
   function say(id, text, isErr){
     var n = $(id.charAt(0) === '#' ? id : '#' + id);
@@ -457,7 +477,12 @@ export function adminPage(nonce) {
     return api('/admin/api/letters?' + p.toString()).then(function(d){
       setIndexing(d.indexing);
       state.nextCursor = d.nextCursor || null;
-      renderRows(d.items || []);
+      var items = d.items || [];
+      // 只保留当前页上的勾选，避免自动刷新或翻页后隐藏的旧 ID 被带入批量操作
+      var pageSet = {};
+      items.forEach(function(it){ pageSet[it.id] = 1; });
+      Array.from(state.selected).forEach(function(id){ if (!pageSet[id]) state.selected.delete(id); });
+      renderRows(items);
       $('#prevBtn').disabled = state.stack.length <= 1;
       $('#nextBtn').disabled = !state.nextCursor;
       $('#pageInfo').textContent = '第 ' + state.stack.length + ' 页 · 本页 ' + (d.items || []).length + ' 条';
@@ -468,8 +493,14 @@ export function adminPage(nonce) {
   function badge(text, cls){ return el('span', 'badge' + (cls ? ' ' + cls : ''), text); }
 
   function updateSelInfo(){
-    var n = state.selected.size;
+    var ids = Array.from(state.selected);
+    var n = ids.length;
     $('#selInfo').textContent = '已选 ' + n + ' 封';
+    var idsEl = $('#selIds');
+    idsEl.hidden = n === 0;
+    idsEl.textContent = n ? selectedIdText(ids) : '';
+    idsEl.title = ids.join(', ');
+    $('#selClear').hidden = n === 0;
     var all = state.pageItems.length > 0 && state.pageItems.every(function(it){ return state.selected.has(it.id); });
     var checkAll = $('#checkAll');
     checkAll.checked = all;
@@ -567,7 +598,6 @@ export function adminPage(nonce) {
     return api('/admin/api/letters/' + encodeURIComponent(id)).then(function(d){
       state.detail = d;
       renderDetail(d);
-      loadList(state.stack[state.stack.length - 1]);
       loadAudit(id, $('#auditAction').value);
     }).catch(function(e){
       $('#detailBody').textContent = '加载失败：' + e.message;
@@ -626,6 +656,7 @@ export function adminPage(nonce) {
     }
     $('#riskSel').value = d.risk || 'none';
     $('#noteInput').value = d.adminNote || '';
+    $('#reviewBtn').textContent = d.reviewedAt ? '撤销审核' : '标记已审核';
     $('#revokeBtn').disabled = !!d.revoked;
     $('#revokeBtn').textContent = d.revoked ? '已撤回' : '管理员撤回';
     if (!$('#detail').hidden) $('#detail').scrollIntoView({ block: 'nearest' });
@@ -633,8 +664,11 @@ export function adminPage(nonce) {
 
   function refreshAfterChange(){
     var id = state.detailId;
-    if (id) return openDetail(id).then(function(){ loadStats(); });
-    return loadStats();
+    var p = id ? openDetail(id) : Promise.resolve();
+    return p.then(function(){
+      loadList(state.stack[state.stack.length - 1]);
+      return loadStats();
+    });
   }
 
   function revoke(id, already){
@@ -659,21 +693,26 @@ export function adminPage(nonce) {
   $('#reviewBtn').addEventListener('click', function(){
     var id = state.detailId;
     if (!id) return;
+    var next = !(state.detail && state.detail.reviewedAt);
     api('/admin/api/letters/' + encodeURIComponent(id) + '/review', {
-      method: 'POST', body: { reviewed: true }
+      method: 'POST', body: { reviewed: next }
     }).then(function(){ return refreshAfterChange(); })
-      .then(function(){ say('detailMsg', '已标记为已审核。'); })
-      .catch(function(e){ say('detailMsg', '操作失败：' + e.message, true); });
+      .then(function(){ say('detailMsg', next ? '已标记为已审核。' : '已撤销审核状态。'); })
+      .catch(function(e){ say('detailMsg', '操作失败：' + errLabel(e), true); });
   });
 
   $('#noteBtn').addEventListener('click', function(){
     var id = state.detailId;
     if (!id) return;
+    var oldNote = (state.detail && state.detail.adminNote) || '';
+    var newNote = $('#noteInput').value;
+    if (newNote === oldNote) { say('detailMsg', '备注没有变化。'); return; }
+    if (oldNote && !confirm('保存将覆盖原有的后台备注。\\n\\n原备注：\\n' + oldNote + '\\n\\n新备注：\\n' + newNote + '\\n\\n确定覆盖吗？')) return;
     api('/admin/api/letters/' + encodeURIComponent(id) + '/note', {
-      method: 'POST', body: { note: $('#noteInput').value }
+      method: 'POST', body: { note: newNote }
     }).then(function(){ return refreshAfterChange(); })
       .then(function(){ say('detailMsg', '备注已保存。'); })
-      .catch(function(e){ say('detailMsg', '保存失败：' + e.message, true); });
+      .catch(function(e){ say('detailMsg', '保存失败：' + errLabel(e), true); });
   });
 
   $('#revokeBtn').addEventListener('click', function(){
@@ -719,6 +758,10 @@ export function adminPage(nonce) {
     });
     renderRows(state.pageItems);
   });
+  $('#selClear').addEventListener('click', function(){
+    clearSelection();
+    renderRows(state.pageItems);
+  });
 
   $('#batchAction').addEventListener('change', function(){
     $('#batchNote').hidden = $('#batchAction').value !== 'note';
@@ -734,22 +777,33 @@ export function adminPage(nonce) {
     var label = sel.options[sel.selectedIndex].textContent;
     var body = { action: action, ids: ids };
     if (action === 'flag') body.risk = parts[1];
+    if (action === 'review') body.reviewed = parts[1] !== 'off';
     if (action === 'note') {
       var note = $('#batchNote').value.trim();
       if (!note) { say('batchMsg', '请填写要追加的备注。', true); return; }
       body.note = note;
     }
+    // 撤回与物理清理只允许操作当前页可见的勾选，防止旧页残留 ID 被误删
+    if (action === 'revoke' || action === 'purge') {
+      var pageIds = {};
+      state.pageItems.forEach(function(it){ pageIds[it.id] = 1; });
+      if (ids.some(function(id){ return !pageIds[id]; })) {
+        say('batchMsg', '批量' + (action === 'purge' ? '物理清理' : '撤回') + '只允许操作当前页已勾选的信件，请重新勾选。', true);
+        return;
+      }
+    }
+    var idText = selectedIdText(ids);
     if (action === 'purge') {
-      if (!confirm('将对选中的 ' + ids.length + ' 封信做物理清理：正文、照片、密文、打开次数和后台记录都会被永久删除，无法恢复。确定继续吗？')) return;
+      if (!confirm('将对选中的 ' + ids.length + ' 封信做物理清理：正文、照片、密文、打开次数和后台记录都会被永久删除，无法恢复。\\n\\n涉及 ID：' + idText + '\\n\\n确定继续吗？')) return;
     } else if (action === 'revoke') {
-      if (!confirm('确定批量撤回选中的 ' + ids.length + ' 封信吗？普通短链将立即无法打开。')) return;
-    } else if (!confirm('确定对选中的 ' + ids.length + ' 封信执行「' + label + '」吗？')) {
+      if (!confirm('确定批量撤回选中的 ' + ids.length + ' 封信吗？普通短链将立即无法打开。\\n\\n涉及 ID：' + idText)) return;
+    } else if (!confirm('确定对选中的 ' + ids.length + ' 封信执行「' + label + '」吗？\\n\\n涉及 ID：' + idText)) {
       return;
     }
     $('#batchApply').disabled = true;
     say('batchMsg', '执行中…');
     api('/admin/api/batch', { method: 'POST', body: body }).then(function(d){
-      state.selected.clear();
+      clearSelection();
       $('#detail').hidden = true;
       state.detail = null;
       state.detailId = null;
@@ -769,7 +823,7 @@ export function adminPage(nonce) {
         loadAudit('', $('#auditAction').value);
       });
     }).catch(function(e){
-      say('batchMsg', '批量操作失败：' + e.message, true);
+      say('batchMsg', '批量操作失败：' + errLabel(e), true);
     }).then(function(){ $('#batchApply').disabled = false; });
   });
 
@@ -780,7 +834,16 @@ export function adminPage(nonce) {
     fetch('/admin/api/export?' + p.toString(), { credentials: 'same-origin' }).then(function(r){
       if (r.status === 401) { location.reload(); throw new Error('登录已失效'); }
       if (!r.ok) {
-        return r.json().catch(function(){ return {}; }).then(function(d){ throw new Error(d.error || '导出失败'); });
+        return r.json().catch(function(){ return {}; }).then(function(d){
+          if (d && d.error === 'rate_limited') {
+            var e = new Error('导出太频繁，请 ' + (d.retryAfter || 30) + ' 秒后再试');
+            e.code = 'rate_limited';
+            throw e;
+          }
+          var err = new Error(d.error || '导出失败');
+          err.code = d && d.error;
+          throw err;
+        });
       }
       var name = 'shuxin-letters.' + format;
       var mm = /filename="([^"]+)"/.exec(r.headers.get('content-disposition') || '');
@@ -796,7 +859,7 @@ export function adminPage(nonce) {
         setTimeout(function(){ URL.revokeObjectURL(url); }, 2000);
         say('batchMsg', '已按当前筛选条件导出 ' + format.toUpperCase());
       });
-    }).catch(function(e){ say('batchMsg', '导出失败：' + e.message, true); });
+    }).catch(function(e){ say('batchMsg', '导出失败：' + (e.code === 'rate_limited' ? e.message : errLabel(e)), true); });
   }
   $('#exportJson').addEventListener('click', function(){ exportData('json'); });
   $('#exportCsv').addEventListener('click', function(){ exportData('csv'); });
@@ -820,7 +883,7 @@ export function adminPage(nonce) {
   /* ---------- 筛选与分页 ---------- */
   function runSearch(){
     state.stack = [null];
-    state.selected.clear();
+    clearSelection();
     loadList(null);
     loadStats();
   }
@@ -832,11 +895,13 @@ export function adminPage(nonce) {
   });
   $('#prevBtn').addEventListener('click', function(){
     if (state.stack.length <= 1) return;
+    clearSelection();
     state.stack.pop();
     loadList(state.stack[state.stack.length - 1]);
   });
   $('#nextBtn').addEventListener('click', function(){
     if (!state.nextCursor) return;
+    clearSelection();
     state.stack.push(state.nextCursor);
     loadList(state.nextCursor);
   });

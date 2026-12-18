@@ -53,6 +53,8 @@ Cloudflare KV
   admin:lastAccess   = 最近一次打开时间（总览用）
   admin:lastAccessId = 最近一次打开的信件 ID（物理清理时判断是否要清掉全局时间）
   exportfilter:<hash> = 导出筛选条件过长时另存的完整条件记录（保留 180 天）
+  admin:cd:export:<nonce> = 同一后台会话的导出冷却时间戳（默认 30 秒）
+  admin:cd:batch:<nonce>  = 同一后台会话的批量操作冷却时间戳（默认 5 秒）
 ```
 
 静态资源直接挂在 Worker 的 assets 上（`directory = "."`，`.assetsignore` 排除源码），不经过 Pages 构建。
@@ -77,12 +79,12 @@ Cloudflare KV
 | GET | `/admin/api/letters/:id` | 详情；未加密返回正文与 `photoUrl`（不内嵌照片 base64），加密信只返回元数据与密文存在状态 |
 | GET | `/admin/api/letters/:id/photo` | 后台按需取未加密信件的照片（二进制，需要管理员会话；加密信返回 404） |
 | POST | `/admin/api/letters/:id/flag` | `{ risk: none\|low\|medium\|high }` 标记风险等级 |
-| POST | `/admin/api/letters/:id/note` | `{ note }` 添加后台备注（普通用户不可见） |
-| POST | `/admin/api/letters/:id/review` | `{ reviewed?: boolean }` 标记已审核 |
+| POST | `/admin/api/letters/:id/note` | `{ note }` 保存后台备注（普通用户不可见；覆盖保存，后台页有二次确认） |
+| POST | `/admin/api/letters/:id/review` | `{ reviewed?: boolean }` 标记已审核或撤销审核（`reviewed: false`） |
 | POST | `/admin/api/letters/:id/revoke` | 管理员撤回，普通短链立即返回 `revoked` |
 | POST | `/admin/api/letters/:id/purge` | 管理员物理清理：删除正文/密文、照片、打开次数、后台记录与列表索引，只留审计 |
-| POST | `/admin/api/batch` | 批量操作 `{ action: flag\|note\|review\|revoke\|purge, ids, risk?, note?, reviewed? }`，单次最多 100 封，逐条执行并逐条写审计 |
-| GET | `/admin/api/export` | 按列表筛选条件导出元数据：`format=json\|csv`，最多 1000 条，不导出正文/照片/密文 |
+| POST | `/admin/api/batch` | 批量操作 `{ action: flag\|note\|review\|revoke\|purge, ids, risk?, note?, reviewed? }`，单次最多 100 封，逐条执行并逐条写审计；同会话 5 秒冷却 |
+| GET | `/admin/api/export` | 按列表筛选条件导出元数据：`format=json\|csv`，最多 1000 条，不导出正文/照片/密文；同会话 30 秒冷却 |
 | GET | `/admin/api/audit` | 审计日志：`letterId / action / cursor / limit` |
 | GET | `/admin/api/backfill` | 旧信补建进度：`{ indexing, done, scanned, updatedAt }` |
 | POST | `/admin/api/backfill` | 手动触发旧信补建（异步启动，立即返回 `{ started: true }`） |
@@ -157,7 +159,7 @@ npx wrangler secret put ADMIN_SESSION_SECRET     # 可选；不设时由密码�
 
 ### 数据与兼容
 
-- 创建新信时同时写入 `admin:meta:<id>` 与 `admin:idx:<倒序时间>:<id>`（索引 metadata 里带可筛选的紧凑字段）。加密信不写 `to / from / snippet`，只保留密文存在标记、主题、时间、次数与风险。
+- 创建新信时同时写入 `admin:meta:<id>` 与 `admin:idx:<倒序时间>:<id>`（索引 metadata 里带可筛选的紧凑字段，含最大打开次数 `m`，后续按次数筛选不必再逐个读 `admin:meta`）。加密信不写 `to / from / snippet`，只保留密文存在标记、主题、时间、次数与风险。
 - 每次成功打开（`POST /api/letters/:id/opened`）会把 `viewCount` 与 `lastAccessAt` 回写进 `admin:meta:<id>`，后台详情也会显示「最近打开」。
 - IP 与 UA 只保存 SHA-256 截断哈希，后台详情也只显示截断后的哈希，不展示原始 IP。
 - 旧信没有 `admin:meta` / `admin:idx`：后台详情会从原 `letter` metadata 与 `meta:<id>` 兜底读取，默认 `risk=none`、备注为空。
@@ -166,10 +168,12 @@ npx wrangler secret put ADMIN_SESSION_SECRET     # 可选；不设时由密码�
 - 加密信件：后台只显示「信件已加密，服务端无法查看正文」与密文存在状态，**不提供解密入口**，也不会把密文当正文返回。
 - 未加密信件的照片不放进详情 JSON：详情只返回 `hasPhoto` 与 `photoUrl`，前端按需请求 `GET /admin/api/letters/:id/photo`，避免大 base64 把详情接口和页面拖重。
 - 管理员撤回会同时更新 `letter:<id>` 的 `r=1`，所以原 `POST /api/letters/:id/revoke` 与公开 `GET /api/letters/:id` 的过期/撤回/次数逻辑都保持不变。
-- 后台支持勾选当前页批量标记风险、追加备注（追加在原备注后，不覆盖）、标记已审核、撤回、物理清理；批量操作逐条执行并逐条写审计，再补一条 `batch_completed` 汇总（操作范围数量与成功/失败数），结果逐项返回。批量追加备注时如果“旧备注 + 新备注”合并后超过 1000 字，该条直接拒绝并返回 `note_too_long`，旧备注原样保留，不再从末尾静默裁切。
+- 后台支持勾选当前页批量标记风险、追加备注（追加在原备注后，不覆盖）、标记/撤销审核、撤回、物理清理；批量操作逐条执行并逐条写审计，再补一条 `batch_completed` 汇总（操作范围数量与成功/失败数），结果逐项返回。批量追加备注时如果“旧备注 + 新备注”合并后超过 1000 字，该条直接拒绝并返回 `note_too_long`，旧备注原样保留，不再从末尾静默裁切。
+- 勾选状态只对当前页有效：翻页/重新查询自动清空，列表自动刷新也会剔除当前页之外的 ID；批量栏会显示已选数量与 ID 列表（可一键清空），撤回与物理清理的确认框会列出涉及 ID，且服务端限制单次最多 100 封。
 - 后台可按当前列表筛选导出 JSON / CSV 元数据（收件人、署名、摘要、次数、风险、备注等，不含正文、照片、密文）；单次最多 1000 条、超出标 `truncated`，CSV 带 UTF-8 BOM 并对 `= + - @` 开头字段加前缀防公式注入；导出审计的 `detail` 会带上生效的筛选条件（`filters=…`），条件太长放不进 160 字摘要时改记 `filter_hash=…`，并把完整条件另存到 `exportfilter:<hash>`（保留 180 天）。
+- 导出与批量操作按后台会话做冷却（默认导出 30 秒、批量 5 秒，可用 `ADMIN_EXPORT_COOLDOWN` / `ADMIN_BATCH_COOLDOWN` 调整，测试里设为 0）；被冷却拒绝或参数校验拒绝的请求同样写入审计（`result=rate_limited` / `rejected`），并返回 429 与 `Retry-After`（或 400）。
 - 物理清理（单封或批量）会删除 `letter / meta / views / admin:meta / admin:idx`，短链立即 404；旧信如果 `letter` metadata 与 `admin:meta` 都缺 `createdAt`，会按 `admin:idx:` 前缀扫描并清理末尾匹配该 ID 的索引；被清理的恰好是最近打开的信时，会一并清除 `admin:lastAccess` / `admin:lastAccessId`。审计日志保留 180 天，不会被清理。
-- 审计写入失败会自动重试一次；普通标记/备注/审核等操作仍保持“先操作、后记日志”，导出与物理清理这类合规敏感操作会检查审计结果，写入失败时返回 `500 { error: "audit_failed" }` 且物理清理不执行删除（批量清理逐项返回 `audit_failed`）。
+- 审计写入失败会自动重试一次；普通标记/备注/审核等操作仍保持“先操作、后记日志”，导出与物理清理这类合规敏感操作会检查审计结果，写入失败时返回 `500 { error: "audit_failed" }` 且物理清理不执行删除；批量操作无论清理还是标记/备注/审核/撤回，单条审计写入失败都会在 `results` 里逐项返回 `audit_failed`（批量清理不执行删除）。
 - 后台审计页支持按操作类型（登录成功/失败、查看、风险标记、备注、审核、撤回、物理清理、批量汇总、导出等）和信件 ID 组合筛选，与后端 `action` 参数对齐。
 - 审计动作包括 `admin_login_success`、`admin_login_failed`、`admin_logout`、`letter_viewed`、`letter_reviewed`、`letter_flagged`、`letter_revoked_by_admin`、`note_added`、`risk_changed`、`letter_purged`、`batch_completed`、`data_exported`，记录操作人、信件 ID、时间、结果与摘要，保留 180 天。摘要字段同时写入 KV metadata，列表读取不再对每条记录单独 GET；旧日志没有完整 metadata 时自动回退读 value。
 
@@ -216,8 +220,8 @@ npx wrangler kv namespace create LETTERS
 ```bash
 npm ci                 # 按 package-lock.json 安装（wrangler 版本固定为 4.42.0）
 npx wrangler dev       # http://127.0.0.1:8788，KV 用本地模拟，不需要登录
-npm test               # Worker 单测：有效期、payload/字段白名单/照片/信封校验、次数与元数据同步、撤回、OG、CSP/HSTS、限流、后台认证/注销/PBKDF2/审计重试与失败/分页/批量备注超长/导出筛选审计/清理/旧索引兜底/XSS/照片接口/补建
-npm run check          # 发版自检：前端版本号一致性、关键文件（含 package-lock.json）、PWA manifest、SW 预缓存覆盖、安全头、Wrangler 配置
+npm test               # Worker 单测：有效期、payload/字段白名单/照片/信封校验、次数与元数据同步、撤回、OG、CSP/HSTS、限流、后台认证/注销/PBKDF2/审核撤销/审计重试与失败/分页/批量备注超长/导出筛选审计/冷却/索引字段/清理/旧索引兜底/XSS/照片接口/补建
+npm run check          # 发版自检：版本号一致性、关键文件（含 package-lock.json）、前后端主题清单/文案一致、PWA manifest、SW 预缓存覆盖、安全头、Wrangler 配置
 npm run admin:hash -- '你的管理员密码'   # 生成带盐 PBKDF2 哈希
 ```
 
@@ -233,6 +237,8 @@ npm run admin:hash -- '你的管理员密码'   # 生成带盐 PBKDF2 哈希
 - 正文行高 `1.66`，字号 12px→9px 自适应，300 字满页不裁切；写信时真超了会截断并提示，阅读端不删字——缩到 9px 还放不下就变成可滚动。
 - 分享面板提供「返回修改」：撕开长成树后可以带着照片、主题、姓名和正文回到写信面继续改，不会重播撕纸/长树动画；如果已经生成过链接，返回前会确认旧链接仍指向旧内容。
 - 分享面板的打开次数提供不限 / 只看一次 / 3 次 / 5 次，和后端 1–99 的范围对齐。
+- 上传照片会优先用 `createImageBitmap(..., { imageOrientation: 'from-image' })` 按 EXIF 方向摆正再像素化，避免手机竖拍照片在树冠/信封上横躺或倒置；不支持该选项的浏览器退回普通 `Image` 加载。
+- 前后端主题 ID（`leaves / petals / ginkgo / maple / snow / wave`）与名称（绿叶 / 粉樱 / 银杏 / 枫红 / 雪林 / 海浪）由 `npm run check` 做一致性校验，后台筛选与标签、首页按钮文案必须与 `js/art.js` 对齐。
 - 收信人或署名留空时，阅读端显示「亲爱的朋友」，也不画那根孤零零的破折号。
 - 减少动效：撕纸和生长不播动画、树静态画一帧，装饰性的循环动画用 `animation:none` 停掉。
 - 空闲不烧 CPU：没有树的时候不跑 `requestAnimationFrame`，切到后台直接停；树长完后树干烘焙、叶片按颜色合批、30fps 重绘。
