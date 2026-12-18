@@ -1192,6 +1192,104 @@ async function testAdminReviewedFilterAndNoteModes() {
   ok(legacyRv.items.some(x => x.id === id), '旧索引缺 rv 时审核筛选回退后台记录');
 }
 
+async function testPreviewPrivacyAndOpenLimit() {
+  const env = await adminEnv();
+  const past = Math.floor(Date.now() / 1000) - 10;
+
+  // 撤回：短链预览不再带署名/摘要，预览摘要键被删除
+  const a = await create(env, { to: '小满', from: '阿树', m: '只属于两个人的秘密' });
+  const html1 = await (await call(env, '/s/' + a.data.id)).text();
+  ok(html1.includes('阿树写给你的信') && html1.includes('只属于两个人的秘密'), '撤回前预览带署名与摘要');
+  await call(env, '/api/letters/' + a.data.id + '/revoke', { method: 'POST', body: { key: a.data.key } });
+  const html2 = await (await call(env, '/s/' + a.data.id)).text();
+  ok(!html2.includes('阿树写给你的信') && !html2.includes('只属于两个人的秘密'), '撤回后短链预览不再泄露署名与摘要');
+  ok(html2.includes('这封信现在打不开了'), '撤回后预览改为中性提示');
+  ok(!(await env.LETTERS.get('meta:' + a.data.id)), '撤回后删除预览摘要 meta');
+  await eq((await call(env, '/api/letters/' + a.data.id)).status, 410, '撤回后接口仍 410');
+
+  // 管理员撤回同样删除摘要
+  const b = await create(env, { to: '甲', from: '乙', m: '管理员撤回测试正文' });
+  const { cookie } = await loginAdmin(env);
+  const H = adminHeaders(cookie);
+  await call(env, '/admin/api/letters/' + b.data.id + '/revoke', { method: 'POST', body: {}, headers: H });
+  const bHtml = await (await call(env, '/s/' + b.data.id)).text();
+  ok(!bHtml.includes('乙写给你的信') && !bHtml.includes('管理员撤回测试正文'), '管理员撤回后预览不泄露');
+  ok(!(await env.LETTERS.get('meta:' + b.data.id)), '管理员撤回后删除预览摘要');
+
+  // 过期：预览中性
+  const c = await create(env, { to: '丙', from: '丁', m: '过期信的秘密正文' });
+  const cMeta = JSON.parse(await env.LETTERS.get('meta:' + c.data.id));
+  await env.LETTERS.put('meta:' + c.data.id, JSON.stringify({ ...cMeta, e: past }));
+  const cGot = await env.LETTERS.getWithMetadata('letter:' + c.data.id);
+  await env.LETTERS.put('letter:' + c.data.id, cGot.value, { metadata: { ...cGot.metadata, e: past } });
+  const cHtml = await (await call(env, '/s/' + c.data.id)).text();
+  ok(!cHtml.includes('丁写给你的信') && !cHtml.includes('过期信的秘密正文'), '过期后预览不泄露');
+  await eq((await call(env, '/api/letters/' + c.data.id)).status, 410, '过期信接口 410');
+
+  // 次数用完：预览中性
+  const d = await create(env, { to: '戊', from: '己', m: '只看一次的秘密' }, { maxViews: 1 });
+  await call(env, '/api/letters/' + d.data.id + '/opened', { method: 'POST' });
+  const dHtml = await (await call(env, '/s/' + d.data.id)).text();
+  ok(!dHtml.includes('己写给你的信') && !dHtml.includes('只看一次的秘密'), '次数用完预览不泄露');
+
+  // 页面方法限制
+  await eq((await call(env, '/s/' + d.data.id, { method: 'POST', body: {} })).status, 405, '/s 只允许 GET/HEAD');
+  await eq((await call(env, '/m/' + d.data.id, { method: 'POST', body: {} })).status, 405, '/m 只允许 GET/HEAD');
+  const mpRes = await call(env, '/m/' + d.data.id);
+  await eq(mpRes.status, 200, '/m GET 正常');
+  const mp = await mpRes.text();
+  ok(mp.includes('<button id="revoke" disabled>'), '管理页撤回按钮初始禁用');
+  ok(mp.includes('/js/manage.js?v='), '管理页脚本带版本号');
+
+  // 打开上报限流：同一 IP 每分钟最多 30 次
+  const env2 = makeEnv({ RATE_LIMIT: '500' });
+  const e = await create(env2);
+  let last = null;
+  for (let i = 0; i < 30; i++) last = await call(env2, '/api/letters/' + e.data.id + '/opened', { method: 'POST' });
+  await eq(last.status, 200, '每分钟 30 次内打开上报正常');
+  const over = await call(env2, '/api/letters/' + e.data.id + '/opened', { method: 'POST' });
+  await eq(over.status, 429, '第 31 次打开上报应 429');
+  await eq((await over.json()).error, 'rate_limited', '打开上报限流错误码');
+  ok(Number(over.headers.get('retry-after')) >= 1, '打开上报限流带 retry-after');
+
+  // 请求体声明过大直接 413，不解析 JSON
+  const huge = await worker.fetch(new Request(BASE + '/api/letters', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'content-length': '999999' },
+    body: JSON.stringify({ payload: letterPayload(), enc: 0, expires: '30d', theme: 'leaves' }),
+  }), env2, ctx);
+  await eq(huge.status, 413, '声明请求体过大直接 413');
+  await eq((await huge.json()).error, 'too_large', '请求体过大错误码');
+
+  // 读取接口带完整安全头
+  const rd = await call(env2, '/api/letters/' + e.data.id);
+  await eq(rd.headers.get('cross-origin-opener-policy'), 'same-origin', '读取接口带 COOP');
+  await eq(rd.headers.get('x-frame-options'), 'SAMEORIGIN', '读取接口带 XFO');
+  await eq(rd.headers.get('strict-transport-security'), 'max-age=31536000; includeSubDomains', '读取接口带 HSTS');
+  ok((rd.headers.get('permissions-policy') || '').includes('camera=()'), '读取接口带 permissions-policy');
+
+  // 创建限流 429 带 retry-after
+  const env3 = makeEnv({ RATE_LIMIT: '1' });
+  await create(env3);
+  const limited = await create(env3);
+  await eq(limited.res.status, 429, '限流创建 429');
+  ok(Number(limited.res.headers.get('retry-after')) >= 1, '创建限流带 retry-after');
+
+  // 统计里的已过期数（撤回的信不重复计入过期）
+  const env4 = await adminEnv();
+  const f = await create(env4);
+  const idxKey = [...env4.LETTERS.map.keys()].find(k => k.startsWith('admin:idx:') && k.endsWith(':' + f.data.id));
+  const entry = env4.LETTERS.map.get(idxKey);
+  await env4.LETTERS.put(idxKey, '', { metadata: { ...entry.metadata, e: past } });
+  const fGot = await env4.LETTERS.getWithMetadata('letter:' + f.data.id);
+  await env4.LETTERS.put('letter:' + f.data.id, fGot.value, { metadata: { ...fGot.metadata, e: past } });
+  const g = await create(env4);
+  await call(env4, '/admin/api/letters/' + g.data.id + '/revoke', { method: 'POST', body: {}, headers: adminHeaders((await loginAdmin(env4)).cookie) });
+  const stats = await (await call(env4, '/admin/api/stats', { headers: adminHeaders((await loginAdmin(env4)).cookie) })).json();
+  await eq(stats.expired, 1, '统计已过期数');
+  await eq(stats.revoked, 1, '统计撤回数不重复计入过期');
+}
+
 /* ---------- 跑 ---------- */
 const suites = [
   ['有效期白名单', testExpires],
@@ -1213,6 +1311,7 @@ const suites = [
   ['旧信兼容与分页', testAdminLegacyAndPagination],
   ['后台 XSS 与泄露检查', testAdminXssAndLeak],
   ['后台审核筛选与备注模式', testAdminReviewedFilterAndNoteModes],
+  ['预览隐私与打开上报限流', testPreviewPrivacyAndOpenLimit],
 ];
 
 for (const [name, fn] of suites) {

@@ -17,17 +17,20 @@
 <meta property="og:image:width" content="1200" />
 <meta property="og:image:height" content="630" />
 <meta property="og:image:alt" content="一张白卡纸，上面是像素画的小树，写着见信如树" />
+<meta property="og:image:type" content="image/png" />
 <meta name="twitter:card" content="summary_large_image" />
 <meta name="twitter:title" content="见信如树" />
 <meta name="twitter:description" content="写一封信，把它撕开、种下，长成一棵树，再把链接寄出去。" />
 <meta name="twitter:image" content="https://caducous.indevs.in/og.png" />
+<meta name="twitter:image:alt" content="一张白卡纸，上面是像素画的小树，写着见信如树" />
 <meta name="apple-mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-title" content="见信如树" />
 <meta name="apple-mobile-web-app-status-bar-style" content="default" />
 <link rel="manifest" href="/manifest.webmanifest" />
 <link rel="apple-touch-icon" href="/icon-180.png" />
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%23d9dbdd'/%3E%3Cpath d='M16 27V13M16 17C16 17 9 16 8 9c6-1 8 5 8 5M16 20c0 0 7-1 8-8-6-1-8 5-8 5' stroke='%232f4a2c' stroke-width='2.5' fill='none'/%3E%3C/svg%3E" />
-<link rel="stylesheet" href="style.css?v=32" />
+<link rel="preload" href="/fonts/fusion-pixel-12-hans.woff2" as="font" type="font/woff2" crossorigin />
+<link rel="stylesheet" href="style.css?v=33" />
 </head>
 <body>
 <main class="app" id="app" data-mode="compose" data-phase="edit">
@@ -97,7 +100,7 @@
   </div>
 
   <div class="share" id="sharePanel" hidden>
-    <p class="share-note" id="shareNote">这封信长成一棵树了</p>
+    <p class="share-note" id="shareNote" aria-live="polite">这封信长成一棵树了</p>
 
     <div class="share-opts" id="shareOpts">
       <div class="opt-group">
@@ -127,8 +130,8 @@
     </div>
 
     <div class="share-link" id="shareLink" hidden>
-      <input class="by-hand" id="shareUrl" readonly aria-label="链接" />
-      <p class="link-meta" id="linkMeta" hidden></p>
+      <input class="by-hand" id="shareUrl" readonly aria-label="链接" spellcheck="false" autocomplete="off" />
+      <p class="link-meta" id="linkMeta" aria-live="polite" hidden></p>
       <div class="share-actions">
         <button class="pill strong" id="copyBtn">复制链接</button>
         <button class="pill" id="revokeBtn">撤回</button>
@@ -148,7 +151,7 @@
       <button class="pass-eye" id="lockPassEye" type="button" aria-label="显示密码" aria-pressed="false">显示</button>
     </div>
     <p class="lock-hint" id="lockHint">密码不可找回；请输入对方另外发给你的密码。</p>
-    <p class="lock-err" id="lockErr" hidden>密码不对，再试一次</p>
+    <p class="lock-err" id="lockErr" role="alert" hidden>密码不对，再试一次</p>
     <button class="pill strong" id="unlockBtn">打开</button>
   </div>
 
@@ -174,15 +177,15 @@
     <button class="pill strong" id="helpClose">知道了</button>
   </dialog>
 
-  <input type="file" id="fileInput" accept="image/*" hidden />
+  <input type="file" id="fileInput" accept="image/jpeg,image/png,image/webp,image/gif,image/bmp,image/avif" hidden />
 </main>
 <div class="boot-fail" id="bootFail" hidden>
   <p class="boot-title">没加载出来</p>
   <p class="boot-note" id="bootNote">网络可能断了一下，或者浏览器留着一份坏的脚本缓存。</p>
   <button class="pill strong" id="bootRetry">重新加载</button>
 </div>
-<script src="/js/boot.js?v=32"></script>
-<script nomodule src="/js/boot-legacy.js?v=32"></script>
-<script type="module" src="js/app.js?v=32"></script>
+<script src="/js/boot.js?v=33"></script>
+<script nomodule src="/js/boot-legacy.js?v=33"></script>
+<script type="module" src="js/app.js?v=33"></script>
 </body>
 </html>

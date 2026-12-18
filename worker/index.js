@@ -18,6 +18,8 @@ const MAX_PHOTO_BYTES = 160 * 1024; // 单张照片解码后的上限
 const PHOTO_W = 120;             // 前端像素画固定尺寸
 const PHOTO_H = 160;
 const RATE_LIMIT = 15;           // 同一 IP 每小时最多创建 15 封
+const OPEN_LIMIT = 30;           // 同一 IP 每分钟最多上报 30 次打开
+const OPEN_WINDOW = 60;          // 打开上报限流窗口（秒）
 const KEEP_AFTER_EXPIRY = 30 * 86400;
 const BACKFILL_BUDGET_MS = 15000; // 旧信补索引单次运行时间预算，超过就停，等下次请求接着跑
 const MAX_BATCH = 100;           // 单次批量操作上限
@@ -72,6 +74,19 @@ const ADMIN_HEADERS = {
   'cross-origin-opener-policy': 'same-origin',
 };
 
+const methodNotAllowed = () => new Response('Method Not Allowed', {
+  status: 405,
+  headers: {
+    'content-type': 'text/plain; charset=utf-8',
+    allow: 'GET, HEAD',
+    'referrer-policy': 'no-referrer',
+    'x-content-type-options': 'nosniff',
+    'x-frame-options': 'SAMEORIGIN',
+    'strict-transport-security': HSTS,
+    'cross-origin-opener-policy': 'same-origin',
+  },
+});
+
 const adminJson = (obj, status = 200, extra = {}) => new Response(JSON.stringify(obj), {
   status,
   headers: {
@@ -122,6 +137,12 @@ function timingSafeEqual(a, b) {
   let diff = 0;
   for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
   return diff === 0;
+}
+
+/* 管理密钥只以 SHA-256 存储，比较时走固定时间比较，避免提前返回泄露前缀 */
+async function ownerMatches(key, stored) {
+  if (typeof key !== 'string' || typeof stored !== 'string') return false;
+  return timingSafeEqual(await sha256hex(key), stored.toLowerCase());
 }
 
 async function gzip(str) {
@@ -518,6 +539,9 @@ async function syncAdminRevoked(env, id, letterMeta, keepExp) {
 
 /* ---------- 创建 ---------- */
 async function createLetter(req, env, ctx) {
+  // 声明的请求体已经超过上限时不必解析 JSON，直接按过大处理
+  const declared = Number(req.headers.get('content-length'));
+  if (Number.isFinite(declared) && declared > MAX_PAYLOAD + 16384) return json({ error: 'too_large' }, 413);
   const body = await readJson(req);
   if (!body || typeof body.payload !== 'string' || !body.payload) return json({ error: 'bad_request' }, 400);
 
@@ -552,7 +576,10 @@ async function createLetter(req, env, ctx) {
   const limit = Number(env.RATE_LIMIT) || RATE_LIMIT;
   const used = Number(await env.LETTERS.get(bucket)) || 0;
   const pending = pendingCreates.get(ip) || 0;
-  if (used + pending >= limit) return json({ error: 'rate_limited' }, 429);
+  if (used + pending >= limit) {
+    const retry = Math.max(1, 3600 - (Math.floor(Date.now() / 1000) % 3600));
+    return json({ error: 'rate_limited' }, 429, { 'retry-after': String(retry) });
+  }
   pendingCreates.set(ip, pending + 1);
   try {
     await env.LETTERS.put(bucket, String(used + pending + 1), { expirationTtl: 3600 * 2 });
@@ -593,7 +620,7 @@ async function createLetter(req, env, ctx) {
   if (!id) return json({ error: 'internal' }, 500);
   const value = await gzip(cleanPayload);
   const keep = expiresAt ? { expiration: expiresAt + KEEP_AFTER_EXPIRY } : {};
-  const brief = { c: now, e: expiresAt, x: enc, t: theme, to: meta.to, f: meta.f, s: meta.s };
+  const brief = { c: now, e: expiresAt, x: enc, t: theme, to: meta.to, f: meta.f, s: meta.s, m: maxViews };
 
   // 后台元数据：IP / UA 只存哈希，加密信不存任何正文相关字段
   const ua = (req.headers.get('user-agent') || '').slice(0, MAX_UA);
@@ -664,15 +691,29 @@ async function readLetter(id, req, env, ctx) {
       'x-letter-meta': encodeURIComponent(JSON.stringify(head)),
       'referrer-policy': 'no-referrer',
       'x-content-type-options': 'nosniff',
+      'x-frame-options': 'SAMEORIGIN',
+      'permissions-policy': 'camera=(), microphone=(), geolocation=()',
+      'strict-transport-security': HSTS,
+      'cross-origin-opener-policy': 'same-origin',
     },
   });
 }
 
 /* ---------- 记一次打开 ----------
    由前端在信真正展示出来之后调用，所以密码错的尝试不会计数。
+   同一 IP 每分钟最多上报 30 次，防止脚本刷打开次数烧掉“只看一次”。
    KV 的读改写不是原子的：同一秒并发打开可能多记一次或少记一次，
    次数只当"大约"用；要严格计数得换 Durable Object。 */
-async function openLetter(id, env) {
+async function openLetter(id, req, env) {
+  const ip = req.headers.get('cf-connecting-ip') || 'local';
+  const sec = Math.floor(Date.now() / 1000);
+  const bucket = 'rl:open:' + ip + ':' + Math.floor(sec / OPEN_WINDOW);
+  const hits = Number(await env.LETTERS.get(bucket)) || 0;
+  if (hits >= OPEN_LIMIT) {
+    return json({ error: 'rate_limited' }, 429, { 'retry-after': String(OPEN_WINDOW - (sec % OPEN_WINDOW)) });
+  }
+  await env.LETTERS.put(bucket, String(hits + 1), { expirationTtl: OPEN_WINDOW * 2 });
+
   const got = await env.LETTERS.getWithMetadata('letter:' + id, 'arrayBuffer');
   const meta = got.metadata;
   if (!got.value || !meta) return json({ error: 'missing' }, 404);
@@ -709,13 +750,15 @@ async function revokeLetter(id, req, env) {
   const key = body && String(body.key || '');
   const got = await env.LETTERS.getWithMetadata('letter:' + id, 'arrayBuffer');
   if (!got.value || !got.metadata) return json({ error: 'missing' }, 404);
-  if (await sha256hex(key) !== got.metadata.o) return json({ error: 'forbidden' }, 403);
+  if (!(await ownerMatches(key, got.metadata.o))) return json({ error: 'forbidden' }, 403);
 
   const opts = { metadata: { ...got.metadata, r: 1 } };
   // 永久的信撤回后也要有个清理期限，不然会一直留在 KV 里
   const keepExp = (got.metadata.e || Math.floor(Date.now() / 1000)) + KEEP_AFTER_EXPIRY;
   opts.expiration = keepExp;
   await env.LETTERS.put('letter:' + id, got.value, opts);
+  // 撤回后不再保留聊天预览摘要，避免短链预览继续露出收件人/署名/正文
+  try { await env.LETTERS.delete('meta:' + id); } catch { }
   try { await syncAdminRevoked(env, id, got.metadata, keepExp); } catch { }
   return json({ ok: true });
 }
@@ -726,7 +769,7 @@ async function manageLetter(id, req, env) {
   const key = body && typeof body.key === 'string' ? body.key : '';
   const got = await env.LETTERS.getWithMetadata('letter:' + id, 'arrayBuffer');
   if (!got.value || !got.metadata) return json({ error: 'missing' }, 404);
-  if (await sha256hex(key) !== got.metadata.o) return json({ error: 'forbidden' }, 403);
+  if (!(await ownerMatches(key, got.metadata.o))) return json({ error: 'forbidden' }, 403);
 
   const views = Number(await env.LETTERS.get('views:' + id)) || 0;
   return json({
@@ -1462,6 +1505,7 @@ async function adminRevokeLetter(id, env) {
       expiration: keepExp,
     });
   }
+  try { await env.LETTERS.delete('meta:' + id); } catch { }
   const rec = await getAdminMeta(env, id, got.metadata);
   if (rec) {
     const next = { ...rec, id, revoked: true, updatedAt: now };
@@ -1665,6 +1709,7 @@ async function adminBatch(req, env, nonce) {
             expiration: keepExp,
           });
         }
+        try { await env.LETTERS.delete('meta:' + id); } catch { }
         const next = { ...rec, id, revoked: true, updatedAt: now };
         await saveAdminMeta(env, id, next, { expiration: keepExp });
         const logged = await audit(env, {
@@ -1744,8 +1789,9 @@ async function adminStats(env, ctx) {
   const indexing = await ensureAdminBoot(env, ctx);
   let cursorIn;
   let pages = 0;
-  let total = 0, plain = 0, encrypted = 0, revoked = 0, highRisk = 0, latestCreated = 0;
+  let total = 0, plain = 0, encrypted = 0, revoked = 0, expired = 0, highRisk = 0, latestCreated = 0;
   let reviewed = 0, unreviewed = 0, encryptedUnreviewed = 0;
+  const nowSec = Math.floor(Date.now() / 1000);
   while (pages < 50) {
     const res = await env.LETTERS.list({ prefix: 'admin:idx:', limit: 1000, cursor: cursorIn });
     pages++;
@@ -1755,6 +1801,7 @@ async function adminStats(env, ctx) {
       total++;
       if (m.x) encrypted++; else plain++;
       if (m.r) revoked++;
+      else if (m.e && nowSec > Number(m.e)) expired++;
       if (m.risk === 'high') highRisk++;
       if (Number(m.rv) > 0) reviewed++;
       else {
@@ -1773,6 +1820,7 @@ async function adminStats(env, ctx) {
     plain,
     encrypted,
     revoked,
+    expired,
     highRisk,
     reviewed,
     unreviewed,
@@ -1862,7 +1910,20 @@ async function letterPage(id, url, env, req) {
   let title = '见信如树';
   let desc = '写一封信，把它撕开、种下，长成一棵树，再把链接寄出去。';
 
+  // 已撤回、已过期或次数用完的信不再生成带署名/摘要的聊天预览
+  const now = Math.floor(Date.now() / 1000);
+  let dead = false;
   if (meta) {
+    if (meta.r || (meta.e && now > meta.e)) dead = true;
+    else if (meta.m) {
+      const v = Number(await env.LETTERS.get('views:' + id)) || 0;
+      if (v >= meta.m) dead = true;
+    }
+  }
+  if (dead) {
+    title = '这封信现在打不开了 · 见信如树';
+    desc = '链接可能已经过期、被撤回，或者打开次数已经用完。';
+  } else if (meta) {
     if (meta.x) {
       title = '一封上了锁的信';
       desc = '有人给你留了一封信，输入密码才能打开。';
@@ -1906,6 +1967,7 @@ async function letterPage(id, url, env, req) {
 function managePage(id) {
   const html = `<!doctype html><html lang="zh-CN"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light">
 <meta name="robots" content="noindex">
 <title>管理这封信 · 见信如树</title>
 <style>
@@ -1933,11 +1995,11 @@ function managePage(id) {
     <dt>打开次数</dt><dd id="v">—</dd>
     <dt>次数说明</dt><dd>近似值，用于"只看一次"</dd>
   </dl>
-  <button id="revoke">撤回这封信</button>
+  <button id="revoke" disabled>撤回这封信</button>
   <button class="ghost" id="back">回到首页</button>
-  <p class="msg" id="msg"></p>
+  <p class="msg" id="msg" role="status"></p>
 </div>
-<script src="/js/manage.js?v=32"></script>
+<script src="/js/manage.js?v=33"></script>
 </body></html>`;
   return new Response(html, {
     headers: {
@@ -1982,7 +2044,7 @@ export default {
     }
 
     if (p === '/privacy' || p === '/privacy/') {
-      if (req.method !== 'GET' && req.method !== 'HEAD') return new Response('Method Not Allowed', { status: 405 });
+      if (req.method !== 'GET' && req.method !== 'HEAD') return methodNotAllowed();
       const res = await env.ASSETS.fetch(new URL('/privacy.html', url));
       const h = new Headers(res.headers);
       h.set('content-type', 'text/html; charset=utf-8');
@@ -2004,7 +2066,7 @@ export default {
     if (m && req.method === 'GET') return readLetter(m[1], req, env, ctx);
 
     m = p.match(/^\/api\/letters\/([a-z0-9]{6,16})\/opened\/?$/);
-    if (m && req.method === 'POST') return openLetter(m[1], env);
+    if (m && req.method === 'POST') return openLetter(m[1], req, env);
 
     m = p.match(/^\/api\/letters\/([a-z0-9]{6,16})\/revoke\/?$/);
     if (m && req.method === 'POST') return revokeLetter(m[1], req, env);
@@ -2013,10 +2075,16 @@ export default {
     if (m && req.method === 'POST') return manageLetter(m[1], req, env);
 
     m = p.match(/^\/s\/([a-z0-9]{6,16})\/?$/);
-    if (m) return letterPage(m[1], url, env, req);
+    if (m) {
+      if (req.method !== 'GET' && req.method !== 'HEAD') return methodNotAllowed();
+      return letterPage(m[1], url, env, req);
+    }
 
     m = p.match(/^\/m\/([a-z0-9]{6,16})\/?$/);
-    if (m) return managePage(m[1]);
+    if (m) {
+      if (req.method !== 'GET' && req.method !== 'HEAD') return methodNotAllowed();
+      return managePage(m[1]);
+    }
 
     if (p.startsWith('/api/')) return json({ error: 'not_found' }, 404);
 

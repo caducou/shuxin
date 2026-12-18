@@ -5,6 +5,7 @@
 }
 
 :root{
+  color-scheme:light;
   --page:#d9dbdd;
   --ink:#26282c;
   --ink-soft:rgba(38,40,44,.64);
@@ -200,6 +201,7 @@ body::after{
   /* 行高跟着字号走：正文缩到 9px 时行高同步收缩，纸面的可容纳字数才不会变少 */
   line-height:1.66;overflow:hidden;pointer-events:auto;
   caret-color:#26282c;
+  -webkit-user-select:text;user-select:text;
 }
 #letter::placeholder{color:rgba(38,40,44,.58)}
 #letter::-webkit-scrollbar{display:none}

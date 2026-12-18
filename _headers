@@ -23,6 +23,9 @@
 /og.png
   Cache-Control: public, max-age=604800
 
+/og.webp
+  Cache-Control: public, max-age=604800
+
 /manifest.webmanifest
   Cache-Control: public, max-age=3600
   Content-Type: application/manifest+json

@@ -89,6 +89,9 @@ export function adminPage(nonce) {
   .stat{padding:12px 14px;border-radius:12px;background:#fff;border:1px solid rgba(35,38,43,.07)}
   .stat b{display:block;font-size:20px;font-weight:600;line-height:1.3}
   .stat span{font-size:11px;color:rgba(35,38,43,.55)}
+  .stat-btn{text-align:left;font:inherit;color:inherit;cursor:pointer;transition:border-color .15s,box-shadow .15s}
+  .stat-btn:hover{border-color:rgba(35,38,43,.28);box-shadow:0 3px 10px rgba(24,26,30,.06)}
+  .stat-btn:focus-visible{outline:2px solid rgba(43,95,138,.45);outline-offset:1px}
   .panel{padding:14px;border-radius:12px;background:#fff;border:1px solid rgba(35,38,43,.07);margin-bottom:14px}
   .panel h2{margin:0 0 10px;font-size:13px;font-weight:600;letter-spacing:.06em}
   .panel-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px}
@@ -229,7 +232,7 @@ export function adminPage(nonce) {
       <button class="btn" id="searchBtn" type="button">查询</button>
       <button class="btn ghost" id="resetBtn" type="button">清空条件</button>
       <button class="btn ghost" id="encUnreviewedBtn" type="button">只看加密未审核</button>
-      <span class="msg" id="listMsg"></span>
+      <span class="msg" id="listMsg" role="status"></span>
     </div>
   </section>
 
@@ -258,7 +261,7 @@ export function adminPage(nonce) {
       <button class="btn sm" id="batchApply" type="button">执行</button>
       <button class="btn ghost sm" id="exportJson" type="button">导出 JSON</button>
       <button class="btn ghost sm" id="exportCsv" type="button">导出 CSV</button>
-      <span class="msg" id="batchMsg" style="margin:0"></span>
+      <span class="msg" id="batchMsg" role="status" style="margin:0"></span>
     </div>
     <div class="table-wrap">
       <table>
@@ -284,7 +287,7 @@ export function adminPage(nonce) {
       <button class="btn ghost sm" id="closeDetail" type="button">收起</button>
     </div>
     <div id="detailBody"></div>
-    <p class="msg" id="detailMsg"></p>
+    <p class="msg" id="detailMsg" role="status"></p>
     <div class="detail-actions">
       <div class="box">
         <label class="muted" for="riskSel">风险等级</label>
@@ -315,7 +318,7 @@ export function adminPage(nonce) {
   <section class="panel" aria-label="审计日志">
     <h2>审计日志</h2>
     <div class="row-actions" style="margin:0 0 10px">
-      <input id="auditFilter" placeholder="按信件 ID 过滤，留空看全部" style="height:32px;padding:0 8px;border:1px solid rgba(35,38,43,.16);border-radius:8px;background:#fafbfc;min-width:220px">
+      <input id="auditFilter" aria-label="按信件 ID 过滤审计日志" placeholder="按信件 ID 过滤，留空看全部" style="height:32px;padding:0 8px;border:1px solid rgba(35,38,43,.16);border-radius:8px;background:#fafbfc;min-width:220px">
       <select id="auditAction" aria-label="按操作类型过滤" style="height:32px;padding:0 8px;border:1px solid rgba(35,38,43,.16);border-radius:8px;background:#fafbfc">
         <option value="">全部操作</option>
         <option value="admin_login_success">管理员登录成功</option>
@@ -332,7 +335,7 @@ export function adminPage(nonce) {
         <option value="data_exported">导出数据</option>
       </select>
       <button class="btn ghost sm" id="auditBtn" type="button">查询日志</button>
-      <span class="msg" id="auditMsg" style="margin:0"></span>
+      <span class="msg" id="auditMsg" role="status" style="margin:0"></span>
     </div>
     <div class="audit-list" id="auditList"></div>
   </section>
@@ -381,6 +384,13 @@ export function adminPage(nonce) {
       opts.headers = { 'content-type': 'application/json' };
       opts.body = JSON.stringify(opts.body);
     }
+    var ac = typeof AbortController === 'function' ? new AbortController() : null;
+    var timer = 0;
+    if (ac) {
+      opts.signal = ac.signal;
+      timer = setTimeout(function(){ ac.abort(); }, 20000);
+    }
+    function done(){ clearTimeout(timer); }
     return fetch(path, opts).then(function(r){
       return r.json().catch(function(){ return {}; }).then(function(d){
         if (r.status === 401) { location.reload(); throw new Error('登录已失效'); }
@@ -394,12 +404,21 @@ export function adminPage(nonce) {
         }
         return d;
       });
-    });
+    }, function(err){
+      if (err && err.name === 'AbortError') {
+        var te = new Error('请求超时，请稍后重试');
+        te.code = 'timeout';
+        throw te;
+      }
+      var ne = new Error('网络没接通，请检查连接后重试');
+      ne.code = 'network';
+      throw ne;
+    }).then(function(d){ done(); return d; }, function(e){ done(); throw e; });
   }
   function errLabel(e){
     if (!e) return '请求失败';
     if (e.code === 'rate_limited') return '操作太频繁，请 ' + (e.retryAfter ? e.retryAfter + ' 秒后' : '稍后') + '再试';
-    var map = { audit_failed: '审计写入失败，请重试', note_too_long: '备注合并后超过 1000 字', not_found: '未找到', bad_ids: '选择中包含无效信件', forbidden: '没有权限', bad_note: '备注内容无效或为空', bad_mode: '备注保存方式无效', bad_risk: '风险等级无效', bad_action: '批量动作无效', internal: '内部错误' };
+    var map = { audit_failed: '审计写入失败，请重试', note_too_long: '备注合并后超过 1000 字', not_found: '未找到', bad_ids: '选择中包含无效信件', forbidden: '没有权限', bad_note: '备注内容无效或为空', bad_mode: '备注保存方式无效', bad_risk: '风险等级无效', bad_action: '批量动作无效', internal: '内部错误', timeout: '请求超时，请稍后重试', network: '网络没接通，请检查连接后重试' };
     return map[e.code] || e.message || '请求失败';
   }
   function clearSelection(){
@@ -437,6 +456,20 @@ export function adminPage(nonce) {
     }
   }
 
+  /* ---------- 筛选快捷操作 ---------- */
+  var FILTER_IDS = ['#q', '#fTo', '#fFrom', '#fTheme', '#fEnc', '#fStatus', '#fRisk', '#fReviewed', '#fSince', '#fUntil', '#fReviewedSince', '#fReviewedUntil'];
+  function clearFilters(){
+    FILTER_IDS.forEach(function(s){ $(s).value = ''; });
+  }
+  function applyQuickFilter(f){
+    clearFilters();
+    var sel = { encrypted: '#fEnc', status: '#fStatus', risk: '#fRisk', reviewed: '#fReviewed' };
+    Object.keys(f || {}).forEach(function(k){
+      if (sel[k] && $(sel[k])) $(sel[k]).value = f[k];
+    });
+    runSearch();
+  }
+
   /* ---------- 总览 ---------- */
   function loadStats(){
     return api('/admin/api/stats').then(function(d){
@@ -444,19 +477,28 @@ export function adminPage(nonce) {
       var box = $('#stats');
       box.textContent = '';
       var cards = [
-        ['信件总数', d.total],
-        ['未加密', d.plain],
-        ['已加密', d.encrypted],
-        ['已撤回', d.revoked],
-        ['高风险', d.highRisk],
-        ['已审核', d.reviewed],
-        ['未审核', d.unreviewed],
-        ['加密待审核', d.encryptedUnreviewed],
-        ['最近创建', d.latestCreated ? fmt(d.latestCreated) : '—'],
-        ['最近访问', d.latestAccessed ? fmt(d.latestAccessed) : '—']
+        ['信件总数', d.total, {}],
+        ['未加密', d.plain, { encrypted: '0' }],
+        ['已加密', d.encrypted, { encrypted: '1' }],
+        ['已撤回', d.revoked, { status: 'revoked' }],
+        ['已过期', d.expired || 0, { status: 'expired' }],
+        ['高风险', d.highRisk, { risk: 'high' }],
+        ['已审核', d.reviewed, { reviewed: '1' }],
+        ['未审核', d.unreviewed, { reviewed: '0' }],
+        ['加密待审核', d.encryptedUnreviewed, { encrypted: '1', reviewed: '0' }],
+        ['最近创建', d.latestCreated ? fmt(d.latestCreated) : '—', null],
+        ['最近访问', d.latestAccessed ? fmt(d.latestAccessed) : '—', null]
       ];
       cards.forEach(function(c){
-        var n = el('div', 'stat');
+        var f = c[2];
+        var n = f ? document.createElement('button') : el('div', 'stat');
+        if (f) {
+          n.type = 'button';
+          n.className = 'stat stat-btn';
+          n.title = '点击按「' + c[0] + '」筛选列表';
+          n.setAttribute('aria-label', '按「' + c[0] + '」筛选信件列表');
+          n.addEventListener('click', function(){ applyQuickFilter(f); });
+        }
         n.appendChild(el('b', '', c[1]));
         n.appendChild(el('span', '', c[0]));
         box.appendChild(n);
@@ -590,25 +632,26 @@ export function adminPage(nonce) {
       if (it.adminNote) note.title = it.adminNote;
       tr.appendChild(note);
       var ops = el('td', 'ops');
-      ops.appendChild(btn('查看', function(){ openDetail(it.id); }));
-      ops.appendChild(btn('标记', function(){ openDetail(it.id).then(function(){ $('#riskSel').focus(); }); }));
-      ops.appendChild(btn('备注', function(){ openDetail(it.id).then(function(){ $('#noteInput').focus(); }); }));
-      ops.appendChild(btn('撤回', function(){ revoke(it.id, it.revoked); }));
+      ops.appendChild(btn('查看', function(){ openDetail(it.id); }, '查看信件 ' + it.id));
+      ops.appendChild(btn('标记', function(){ openDetail(it.id).then(function(){ $('#riskSel').focus(); }); }, '标记风险 ' + it.id));
+      ops.appendChild(btn('备注', function(){ openDetail(it.id).then(function(){ $('#noteInput').focus(); }); }, '编辑备注 ' + it.id));
+      ops.appendChild(btn('撤回', function(){ revoke(it.id, it.revoked); }, '撤回信件 ' + it.id));
       ops.appendChild(btn('审计', function(){
         $('#auditFilter').value = it.id;
         $('#auditAction').value = '';
         loadAudit(it.id, '');
         $('#auditList').scrollIntoView({ behavior: 'smooth', block: 'center' });
-      }));
+      }, '查看审计日志 ' + it.id));
       tr.appendChild(ops);
       body.appendChild(tr);
     });
     updateSelInfo();
   }
 
-  function btn(text, fn){
+  function btn(text, fn, label){
     var b = el('button', 'btn ghost sm', text);
     b.type = 'button';
+    if (label) b.setAttribute('aria-label', label);
     b.addEventListener('click', fn);
     return b;
   }
@@ -708,56 +751,78 @@ export function adminPage(nonce) {
   function revoke(id, already){
     if (already) { say('detailMsg', '这封信已经是撤回状态。'); return; }
     if (!confirm('确定以管理员身份撤回这封信吗？普通短链将立即无法打开。')) return;
+    var b = $('#revokeBtn');
+    if (b.disabled) return;
+    b.disabled = true;
     api('/admin/api/letters/' + encodeURIComponent(id) + '/revoke', { method: 'POST', body: {} })
       .then(function(){ return refreshAfterChange(); })
       .then(function(){ say('detailMsg', '已撤回。'); })
-      .catch(function(e){ say('detailMsg', '撤回失败：' + e.message, true); });
+      .catch(function(e){ say('detailMsg', '撤回失败：' + errLabel(e), true); if (state.detailId === id) b.disabled = false; });
+  }
+
+  function setNoteBusy(on){
+    $('#noteBtn').disabled = !!on;
+    $('#noteOverwriteBtn').disabled = !!on || !(state.detail && state.detail.adminNote);
   }
 
   $('#flagBtn').addEventListener('click', function(){
     var id = state.detailId;
     if (!id) return;
+    var b = $('#flagBtn');
+    if (b.disabled) return;
+    b.disabled = true;
     api('/admin/api/letters/' + encodeURIComponent(id) + '/flag', {
       method: 'POST', body: { risk: $('#riskSel').value }
     }).then(function(){ return refreshAfterChange(); })
       .then(function(){ say('detailMsg', '风险等级已更新。'); })
-      .catch(function(e){ say('detailMsg', '操作失败：' + e.message, true); });
+      .catch(function(e){ say('detailMsg', '操作失败：' + errLabel(e), true); })
+      .then(function(){ b.disabled = false; });
   });
 
   $('#reviewBtn').addEventListener('click', function(){
     var id = state.detailId;
     if (!id) return;
+    var b = $('#reviewBtn');
+    if (b.disabled) return;
     var next = !(state.detail && state.detail.reviewedAt);
+    b.disabled = true;
     api('/admin/api/letters/' + encodeURIComponent(id) + '/review', {
       method: 'POST', body: { reviewed: next }
     }).then(function(){ return refreshAfterChange(); })
       .then(function(){ say('detailMsg', next ? '已标记为已审核。' : '已撤销审核状态。'); })
-      .catch(function(e){ say('detailMsg', '操作失败：' + errLabel(e), true); });
+      .catch(function(e){ say('detailMsg', '操作失败：' + errLabel(e), true); })
+      .then(function(){ b.disabled = false; });
   });
 
   $('#noteBtn').addEventListener('click', function(){
     var id = state.detailId;
     if (!id) return;
+    if ($('#noteBtn').disabled) return;
     var newNote = $('#noteInput').value.trim();
     if (!newNote) { say('detailMsg', '请填写要追加的备注内容。', true); return; }
+    setNoteBusy(true);
     api('/admin/api/letters/' + encodeURIComponent(id) + '/note', {
       method: 'POST', body: { note: newNote, mode: 'append' }
     }).then(function(){ return refreshAfterChange(); })
       .then(function(){ say('detailMsg', '备注已追加，原备注已保留。'); })
-      .catch(function(e){ say('detailMsg', '保存失败：' + errLabel(e), true); });
+      .catch(function(e){ say('detailMsg', '保存失败：' + errLabel(e), true); })
+      .then(function(){ setNoteBusy(false); });
   });
   $('#noteOverwriteBtn').addEventListener('click', function(){
     var id = state.detailId;
     if (!id) return;
+    if ($('#noteOverwriteBtn').disabled) return;
     var oldNote = (state.detail && state.detail.adminNote) || '';
     var newNote = $('#noteInput').value.trim();
     if (!oldNote && !newNote) { say('detailMsg', '没有可覆盖的备注。'); return; }
     if (oldNote && !confirm('确定用新内容覆盖原有的后台备注吗？' + (newNote ? '' : '（新内容为空，将清空备注）') + '\\n\\n原备注：\\n' + oldNote + (newNote ? '\\n\\n新备注：\\n' + newNote : ''))) return;
+    setNoteBusy(true);
     api('/admin/api/letters/' + encodeURIComponent(id) + '/note', {
       method: 'POST', body: { note: newNote, mode: 'replace' }
     }).then(function(){ return refreshAfterChange(); })
       .then(function(){ say('detailMsg', newNote ? '备注已覆盖。' : '备注已清空。'); })
-      .catch(function(e){ say('detailMsg', '保存失败：' + errLabel(e), true); });
+      .catch(function(e){ say('detailMsg', '保存失败：' + errLabel(e), true); })
+      .then(function(){ setNoteBusy(false); });
   });
 
   $('#revokeBtn').addEventListener('click', function(){
@@ -935,13 +1000,12 @@ export function adminPage(nonce) {
   $('#searchBtn').addEventListener('click', runSearch);
   $('#filterForm').addEventListener('submit', function(ev){ ev.preventDefault(); runSearch(); });
   $('#resetBtn').addEventListener('click', function(){
-    ['#q', '#fTo', '#fFrom', '#fTheme', '#fEnc', '#fStatus', '#fRisk', '#fReviewed', '#fSince', '#fUntil', '#fReviewedSince', '#fReviewedUntil'].forEach(function(s){ $(s).value = ''; });
+    clearFilters();
     runSearch();
   });
   $('#encUnreviewedBtn').addEventListener('click', function(){
-    $('#fEnc').value = '1';
-    $('#fReviewed').value = '0';
-    runSearch();
+    // 先清掉其它条件，确保看到的是全部加密待审核信件，而不是叠加上一次的筛选
+    applyQuickFilter({ encrypted: '1', reviewed: '0' });
   });
   $('#prevBtn').addEventListener('click', function(){
     if (state.stack.length <= 1) return;

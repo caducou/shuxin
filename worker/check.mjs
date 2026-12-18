@@ -52,6 +52,7 @@ for (const f of [
 const precacheBlock = (sw.match(/const PRECACHE = \[([\s\S]*?)\];/) || [])[1] || '';
 const precache = [...precacheBlock.matchAll(/'([^']+)'/g)].map(m => m[1]);
 ok(precache.length > 0, 'sw.js 缺少 PRECACHE 列表');
+ok(precache.includes('./og.webp'), 'sw.js 预缓存缺少 ./og.webp');
 for (const p of [
   './index.html', './privacy.html', './js/app.js', './js/art.js', './js/tree.js',
   './js/boot.js', './js/boot-legacy.js', './icon-180.png', './icon-192.png',
@@ -79,6 +80,12 @@ ok(tests.includes('备注默认追加保留旧备注'), 'worker/test.mjs 缺少�
 ok(tests.includes('加密 + 未审核筛选加密审核队列'), 'worker/test.mjs 缺少加密未审核筛选用例');
 ok(tests.includes('并发创建不会突破每小时上限'), 'worker/test.mjs 缺少并发限流用例');
 ok(tests.includes('静态资源带 COOP'), 'worker/test.mjs 缺少 COOP 响应头用例');
+ok(tests.includes('撤回后短链预览不再泄露署名与摘要'), 'worker/test.mjs 缺少撤回后预览隐私用例');
+ok(tests.includes('每分钟 30 次内打开上报正常'), 'worker/test.mjs 缺少打开上报限流用例');
+ok(tests.includes('声明请求体过大直接 413'), 'worker/test.mjs 缺少请求体过大用例');
+ok(tests.includes('统计已过期数'), 'worker/test.mjs 缺少统计过期数用例');
+ok(tests.includes('读取接口带 COOP'), 'worker/test.mjs 缺少读取接口安全头用例');
+ok(tests.includes('/s 只允许 GET/HEAD'), 'worker/test.mjs 缺少短链页方法限制用例');
 
 // 前后端主题清单必须完全一致，后台标签/筛选文案与前端对齐
 const art = read('js/art.js');
@@ -98,6 +105,9 @@ for (const t of frontThemes) {
 const themeSelectRaw = (adminPageSrc.match(/<select id="fTheme">([\s\S]*?)<\/select>/) || [])[1] || '';
 const selectThemes = [...themeSelectRaw.matchAll(/<option value="([a-z0-9]+)">([^<]+)<\/option>/g)].map(m => ({ id: m[1], name: m[2] }));
 ok(selectThemes.map(t => t.id).sort().join(',') === frontIds, '后台主题筛选选项与前端主题集合不一致');
+ok(adminPageSrc.includes('stat-btn') && adminPageSrc.includes('applyQuickFilter'), '后台统计卡片缺少快捷筛选');
+ok(adminPageSrc.includes('加密待审核') && adminPageSrc.includes('已过期'), '后台统计卡片缺少审核/过期项');
+ok(/setNoteBusy/.test(adminPageSrc), '后台备注按钮缺少防重复提交');
 for (const t of selectThemes) {
   const ft = frontThemes.find(x => x.id === t.id);
   ok(ft && ft.name === t.name, `后台主题筛选文案不一致：${t.id} 前端「${ft && ft.name}」/ 后台「${t.name}」`);
@@ -110,6 +120,13 @@ ok(/href="\/privacy"/.test(html), '首页缺少隐私说明入口');
 ok(!/script-src[^;]*unsafe-inline/.test(headers), '_headers 的 script-src 仍含 unsafe-inline');
 ok(/Strict-Transport-Security:/i.test(headers), '_headers 缺少 HSTS');
 ok(/Cross-Origin-Opener-Policy:\s*same-origin/i.test(headers), '_headers 缺少 COOP');
+ok(/\/og\.webp[\s\S]*?Cache-Control:\s*public/.test(headers), '_headers 缺少 og.webp 缓存规则');
+ok(/rel="preload"[^>]*fonts\/fusion-pixel-12-hans\.woff2[^>]*as="font"/.test(html), '首页缺少字体预加载');
+ok(/property="og:image:type"/.test(html), '首页缺少 og:image:type');
+ok(/id="lockErr" role="alert"/.test(html), '解锁错误提示缺少 role=alert');
+ok(/id="linkMeta" aria-live="polite"/.test(html), '长链接提示缺少 aria-live');
+ok(/id="fileInput" accept="image\/jpeg/.test(html), '文件选择应限制为支持的图片类型');
+ok(app.includes('function headerDims') && app.includes('tooBigDims'), '前端缺少上传前文件头尺寸检查');
 const manifest = JSON.parse(read('manifest.webmanifest'));
 ok(manifest.name === '见信如树' && manifest.start_url === '/' && manifest.id === '/', 'manifest 基础字段不完整');
 ok((manifest.icons || []).some(i => i.purpose === 'maskable'), 'manifest 缺少 maskable 图标');

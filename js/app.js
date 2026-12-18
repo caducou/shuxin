@@ -1,5 +1,5 @@
-import { THEMES, CARD, byId, paintCover, paintSwatch, paintPaper, pixelatePhoto } from './art.js?v=32';
-import { Fx, clamp, lerp } from './tree.js?v=32';
+import { THEMES, CARD, byId, paintCover, paintSwatch, paintPaper, pixelatePhoto } from './art.js?v=33';
+import { Fx, clamp, lerp } from './tree.js?v=33';
 
 const $ = s => document.querySelector(s);
 const app = $('#app');
@@ -57,10 +57,10 @@ const state = {
 function toast(msg, bad = false, ms = 2400) {
   clearTimeout(toast._t);
   clearTimeout(toast._out);
-  toastEl.textContent = msg;
   toastEl.classList.toggle('bad', bad);
   toastEl.classList.remove('out');
   toastEl.hidden = false;
+  toastEl.textContent = msg;
   toast._t = setTimeout(() => {
     toastEl.classList.add('out');
     toast._out = setTimeout(() => {
@@ -139,7 +139,15 @@ function paintAll() {
   document.querySelectorAll('.swatch[data-theme]').forEach(btn => {
     btn.setAttribute('aria-pressed', String(!state.photo && btn.dataset.theme === state.theme));
   });
-  $('#ownBtn').setAttribute('aria-pressed', String(!!state.photo));
+  const own = $('#ownBtn');
+  own.setAttribute('aria-pressed', String(!!state.photo));
+  own.setAttribute('aria-label', state.photo ? '换一张照片（当前已选照片）' : '选一张照片');
+}
+function clearOwnPhoto() {
+  const own = $('#ownBtn');
+  own.classList.remove('has-photo');
+  const im = own.querySelector('img');
+  if (im) im.remove();
 }
 function paintThumbs() {
   document.querySelectorAll('.swatch[data-theme]').forEach(btn => {
@@ -432,10 +440,7 @@ document.querySelectorAll('.swatch[data-theme]').forEach(btn => {
     if (state.busy) return;
     state.photo = null;
     state.theme = btn.dataset.theme;
-    const own = $('#ownBtn');
-    own.classList.remove('has-photo');
-    const im = own.querySelector('img');
-    if (im) im.remove();
+    clearOwnPhoto();
     paintAll();
     if (!still()) {
       const el = frontArt;
@@ -450,6 +455,63 @@ const UPLOAD_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gi
 const MAX_UPLOAD_BYTES = 12 * 1024 * 1024;
 const MAX_UPLOAD_EDGE = 12000;
 const MAX_UPLOAD_PIXELS = 40 * 1024 * 1024;
+const EXT_MIME = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', gif: 'image/gif', bmp: 'image/bmp', avif: 'image/avif' };
+
+/* 只读文件头判断宽高：在真正解码之前就能挡住超大像素图（解压炸弹），
+   避免几十兆像素的图片把手机内存打满；识别不了的格式（如 AVIF）交给解码后校验。 */
+function headerDims(buf, type) {
+  const u8 = new Uint8Array(buf);
+  const dv = new DataView(buf);
+  if (type === 'image/png') {
+    if (u8.length < 24 || u8[0] !== 0x89 || u8[1] !== 0x50 || u8[2] !== 0x4e || u8[3] !== 0x47) return null;
+    if (u8[12] !== 0x49 || u8[13] !== 0x48 || u8[14] !== 0x44 || u8[15] !== 0x52) return null;
+    return { w: dv.getUint32(16), h: dv.getUint32(20) };
+  }
+  if (type === 'image/gif') {
+    if (u8.length < 10 || u8[0] !== 0x47 || u8[1] !== 0x49 || u8[2] !== 0x46) return null;
+    return { w: dv.getUint16(6, true), h: dv.getUint16(8, true) };
+  }
+  if (type === 'image/bmp') {
+    if (u8.length < 26 || u8[0] !== 0x42 || u8[1] !== 0x4d) return null;
+    const header = dv.getUint32(14, true);
+    if (header === 12) return { w: dv.getUint16(18, true), h: dv.getUint16(20, true) };
+    return { w: Math.abs(dv.getInt32(18, true)), h: Math.abs(dv.getInt32(22, true)) };
+  }
+  if (type === 'image/webp') {
+    if (u8.length < 30 || u8[0] !== 0x52 || u8[1] !== 0x49 || u8[8] !== 0x57 || u8[9] !== 0x45) return null;
+    const chunk = String.fromCharCode(u8[12], u8[13], u8[14], u8[15]);
+    if (chunk === 'VP8X') return { w: 1 + (u8[24] | (u8[25] << 8) | (u8[26] << 16)), h: 1 + (u8[27] | (u8[28] << 8) | (u8[29] << 16)) };
+    if (chunk === 'VP8 ') return { w: dv.getUint16(26, true) & 0x3fff, h: dv.getUint16(28, true) & 0x3fff };
+    if (chunk === 'VP8L') {
+      const bits = dv.getUint32(21, true);
+      return { w: (bits & 0x3fff) + 1, h: ((bits >>> 14) & 0x3fff) + 1 };
+    }
+    return null;
+  }
+  if (type === 'image/jpeg') {
+    if (u8.length < 4 || u8[0] !== 0xff || u8[1] !== 0xd8) return null;
+    let i = 2;
+    while (i + 3 < u8.length) {
+      if (u8[i] !== 0xff) { i++; continue; }
+      let mk = u8[i + 1]; i += 2;
+      while (mk === 0xff && i < u8.length) { mk = u8[i]; i++; }
+      if (mk === 0xd8 || mk === 0xd9 || mk === 0x01 || (mk >= 0xd0 && mk <= 0xd7)) continue;
+      if (i + 1 >= u8.length) return null;
+      const len = (u8[i] << 8) | u8[i + 1];
+      if (len < 2) return null;
+      if ((mk >= 0xc0 && mk <= 0xc3) || (mk >= 0xc5 && mk <= 0xc7) || (mk >= 0xc9 && mk <= 0xcb) || (mk >= 0xcd && mk <= 0xcf)) {
+        if (i + 6 >= u8.length) return null;
+        return { h: (u8[i + 3] << 8) | u8[i + 4], w: (u8[i + 5] << 8) | u8[i + 6] };
+      }
+      i += len;
+    }
+    return null;
+  }
+  return null;
+}
+function tooBigDims(w, h) {
+  return Math.max(w, h) > MAX_UPLOAD_EDGE || w * h > MAX_UPLOAD_PIXELS;
+}
 
 $('#fileInput').addEventListener('change', async e => {
   const fl = e.target.files;
@@ -466,6 +528,16 @@ $('#fileInput').addEventListener('change', async e => {
     toast('照片太大了（超过 12MB），先压缩一下或换一张小一点的', true, 3200);
     return;
   }
+  // 解码前先从文件头读宽高，超大像素图直接拒绝，不进入解码
+  const mimeGuess = type || EXT_MIME[(String(f.name || '').toLowerCase().match(/\.([a-z0-9]+)$/) || [])[1]] || '';
+  try {
+    const head = await f.slice(0, 1024 * 1024).arrayBuffer();
+    const guess = headerDims(head, mimeGuess);
+    if (guess && guess.w > 0 && guess.h > 0 && tooBigDims(guess.w, guess.h)) {
+      toast('照片尺寸太大了（' + guess.w + '×' + guess.h + '），先缩小或裁切一下再试', true, 3400);
+      return;
+    }
+  } catch { }
   const url = URL.createObjectURL(f);
   let src = null;
   try {
@@ -476,7 +548,7 @@ $('#fileInput').addEventListener('change', async e => {
       toast('这张照片读不到尺寸，可能已损坏，换一张试试', true, 3000);
       return;
     }
-    if (Math.max(w, h) > MAX_UPLOAD_EDGE || w * h > MAX_UPLOAD_PIXELS) {
+    if (tooBigDims(w, h)) {
       toast('照片尺寸太大了（' + w + '×' + h + '），先缩小或裁切一下再试', true, 3400);
       return;
     }
@@ -622,8 +694,13 @@ async function commit() {
   card.style.transition = 'none';
   card.style.opacity = '0';
   // 卡片落进碎纸机、碎成像素、堆成小丘、从丘里长成树
-  await fx.shred({ rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height }, source: shot, theme: byId(state.theme), seed: Date.now() % 9999 });
-  await fx.grow({ theme: byId(state.theme), seed: Date.now() % 9973, photo: state.photo ? state.photo.canvas : null, fromHeap: true });
+  try {
+    await fx.shred({ rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height }, source: shot, theme: byId(state.theme), seed: Date.now() % 9999 });
+    await fx.grow({ theme: byId(state.theme), seed: Date.now() % 9973, photo: state.photo ? state.photo.canvas : null, fromHeap: true });
+  } catch (err) {
+    recoverFromCommit();
+    return;
+  }
 
   // 树长成了：风会吹散一部分叶子（Fx 里自动开始）；分享面板先出来，卡片稍后落回枝头
   state.busy = false;
@@ -645,6 +722,28 @@ async function commit() {
   }, 620);
 }
 
+/* 动效中途出错时回到可继续编辑的状态，别把整页锁在“正在长树”里 */
+function recoverFromCommit() {
+  state.busy = false;
+  state.phase = 'edit';
+  app.dataset.phase = 'edit';
+  card.style.transition = '';
+  card.style.opacity = '1';
+  card.classList.remove('gone');
+  sharePanel.hidden = true;
+  hint.hidden = true;
+  doneBtn.hidden = true;
+  dock.classList.remove('gone');
+  under.style.opacity = '';
+  under.style.pointerEvents = '';
+  fx.clear();
+  resetDrag();
+  setFlipped(false);
+  layout();
+  fx.ambient(byId(state.theme));
+  toast('刚才动效卡了一下，再试一次', true, 2800);
+}
+
 function showShare() {
   sharePanel.hidden = false;
   shareOpts.hidden = false;
@@ -662,6 +761,7 @@ function showShare() {
   hint.hidden = true;
   setStagger('.share-opts > *', shareOpts);
   replay(shareOpts);
+  setTimeout(() => { try { $('#makeLinkBtn').focus({ preventScroll: true }); } catch { } }, 60);
 }
 
 /* 照片写进链接前重新编码：像素画用 PNG 通常更小，
@@ -794,6 +894,7 @@ function showLink(url, manage, locked, fallback) {
     : longLink
       ? '链接共 ' + url.length.toLocaleString() + ' 个字符，较长，若被截断请重新复制'
       : '';
+  setTimeout(() => { try { $('#copyBtn').focus({ preventScroll: true }); } catch { } }, 40);
 }
 
 $('#makeLinkBtn').addEventListener('click', async () => {
@@ -888,27 +989,56 @@ $('#copyBtn').addEventListener('click', async () => {
   }
 });
 
+function legacyCopy(text) {
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0';
+    document.body.appendChild(ta);
+    ta.select();
+    ta.setSelectionRange(0, text.length);
+    const ok = document.execCommand('copy');
+    ta.remove();
+    return ok;
+  } catch { return false; }
+}
+
 $('#revokeBtn').addEventListener('click', async () => {
   const r = state.remote;
   if (!r || !r.key) return;
   if (!confirm('撤回后这个链接就打不开了，确定吗？')) return;
-  $('#revokeBtn').disabled = true;
-  const res = await postJSON('/api/letters/' + r.id + '/revoke', { key: r.key });
-  if (res.ok) {
-    shareNote.textContent = '已撤回，这个链接现在打不开了';
-    $('#copyBtn').disabled = true;
-    toast('已撤回');
-  } else {
-    $('#revokeBtn').disabled = false;
-    toast('撤回没成功，稍后再试', true);
+  const btn = $('#revokeBtn');
+  btn.disabled = true;
+  try {
+    const res = await postJSON('/api/letters/' + r.id + '/revoke', { key: r.key });
+    if (res.ok) {
+      shareNote.textContent = '已撤回，这个链接现在打不开了';
+      $('#copyBtn').disabled = true;
+      toast('已撤回');
+    } else {
+      btn.disabled = false;
+      toast('撤回没成功，稍后再试', true);
+    }
+  } catch {
+    btn.disabled = false;
+    toast('网络没接通，稍后再试', true);
   }
 });
 
 $('#manageBtn').addEventListener('click', async () => {
   const url = $('#manageBtn').dataset.url;
   if (!url) return;
-  try { await navigator.clipboard.writeText(url); toast('管理链接已复制，存好可以用它撤回'); }
-  catch { toast('复制失败，长按选中管理链接吧', true); }
+  let ok = false;
+  try { await navigator.clipboard.writeText(url); ok = true; }
+  catch { ok = legacyCopy(url); }
+  if (ok) toast('管理链接已复制，存好可以用它撤回');
+  else toast('复制失败，长按选中管理链接吧', true);
+});
+
+$('#shareUrl').addEventListener('focus', () => { try { $('#shareUrl').select(); } catch { } });
+$('#sharePass').addEventListener('keydown', e => {
+  if (e.key === 'Enter') { e.preventDefault(); $('#makeLinkBtn').click(); }
 });
 
 /* 从分享面板回到编辑：保留照片、主题、姓名和正文，不重新播撕纸/长树动画 */
@@ -951,6 +1081,7 @@ function backToEdit() {
   under.style.pointerEvents = '';
   doneBtn.hidden = true;
   letter.classList.remove('is-scroll');
+  letter.readOnly = false;
   updateCounts();
   layout();
   toWriting(true);
@@ -963,8 +1094,10 @@ function resetCompose() {
   clearTimeout(commit._hangTimer);
   fx.clear();
   letter.value = '';
+  letter.readOnly = false;
   toName.textContent = ''; fromName.textContent = '';
   state.photo = null;
+  clearOwnPhoto();
   state.theme = 'leaves';
   state.remote = null;
   state.sealed = null;
@@ -996,11 +1129,18 @@ function resetCompose() {
   state.maxViews = 0;
   resetDrag();
   cancelTilt();
-  cardBox.classList.remove('hanging');
+  cardBox.classList.remove('hanging', 'dropping', 'lifting');
   cardBox.style.top = '';
+  cardBox.style.removeProperty('--hang-shot');
+  card.style.transition = '';
+  card.style.opacity = '1';
+  card.classList.remove('gone');
   app.dataset.phase = 'edit';
   state.phase = 'edit';
   state.busy = false;
+  state.opened = false;
+  readDock.hidden = true;
+  hint.hidden = true;
   clearCardA11y();
   setFlipped(false);
   dock.classList.remove('gone');
@@ -1009,6 +1149,7 @@ function resetCompose() {
   layout();
   window.scrollTo(0, 0);
   fx.ambient(byId(state.theme));
+  setTimeout(() => { try { $('#flipBtn').focus({ preventScroll: true }); } catch { } }, 30);
 }
 $('#againBtn').addEventListener('click', resetCompose);
 $('#againBtn2').addEventListener('click', resetCompose);
@@ -1058,6 +1199,8 @@ function showGone(kind) {
   cardBox.style.display = 'none';
   dock.hidden = true;
   under.hidden = true;
+  readDock.hidden = true;
+  hint.hidden = true;
   sharePanel.hidden = true;
   lockPanel.hidden = true;
   $('#aboutBtn').hidden = true;
@@ -1066,6 +1209,10 @@ function showGone(kind) {
   box.querySelector('.broken-title').textContent = title;
   box.querySelector('.broken-note').textContent = note;
   box.hidden = false;
+  setTimeout(() => {
+    const act = box.querySelector('a.pill, button');
+    if (act) { try { act.focus({ preventScroll: true }); } catch { } }
+  }, 40);
 }
 
 function showBroken() {
@@ -1173,10 +1320,13 @@ $('#unlockBtn').addEventListener('click', unlock);
 lockPass.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); unlock(); } });
 
 async function bootReader(data) {
+  if (!data || typeof data !== 'object' || typeof data.m !== 'string' || !data.m.trim()) {
+    return showGone('bad_payload');
+  }
   state.mode = 'read';
   app.dataset.mode = 'read';
   app.dataset.phase = 'read';
-  state.theme = themeOf(data && data.t).id;
+  state.theme = themeOf(typeof data.t === 'string' ? data.t : '').id;
   state.payload = data;
   $('#aboutBtn').hidden = true;
   dock.hidden = true;
@@ -1185,7 +1335,7 @@ async function bootReader(data) {
   card.classList.add('gone');
   card.style.opacity = '0';
 
-  if (data.p) {
+  if (typeof data.p === 'string' && data.p) {
     const img = new Image();
     img.alt = '信里附上的照片';
     img.decoding = 'async';
@@ -1195,14 +1345,16 @@ async function bootReader(data) {
   }
   paintAll();
 
-  // 收信人 / 署名留空时不要露出"名字""你的名字"这种占位符
-  const to = (data.to || '').trim();
-  const from = (data.from || '').trim();
+  // 收信人 / 署名留空时不要露出"名字""你的名字"这种占位符；旧/坏数据里可能是非字符串
+  const to = typeof data.to === 'string' ? data.to.trim() : '';
+  const from = typeof data.from === 'string' ? data.from.trim() : '';
   toName.textContent = to || '朋友';
   fromName.textContent = from;
   const sign = document.querySelector('.writing .sign');
   if (sign) sign.hidden = !from;
   letter.value = data.m;
+  // 阅读端只读：避免点纸面滚动时弹出键盘或误改内容；只读不影响滚动和选中复制
+  letter.readOnly = true;
   fitText({ read: true });
   updateCounts();
   setFlipped(false);
@@ -1270,8 +1422,14 @@ function openLetter() {
     cardBox.classList.add('lifting');
     setTimeout(() => cardBox.classList.remove('lifting'), 900);
   }
-  if (still()) { setFlipped(true); readDock.hidden = false; return; }
+  const focusScrollable = () => {
+    if (letter.classList.contains('is-scroll')) {
+      try { letter.focus({ preventScroll: true }); } catch { }
+    }
+  };
+  if (still()) { setFlipped(true); readDock.hidden = false; setTimeout(focusScrollable, 60); return; }
   setTimeout(() => setFlipped(true), 260);
+  setTimeout(focusScrollable, 360);
   setTimeout(() => { readDock.hidden = false; }, 900);
 }
 
@@ -1576,19 +1734,27 @@ function markBooted() {
   syncCardA11y();
   markBooted();
 
-  const sid = shortId();
-  if (sid) { await bootShort(sid); return; }
+  try {
+    const sid = shortId();
+    if (sid) { await bootShort(sid); return; }
 
-  const res = readPayload();
-  if (res.kind === 'ok') { await bootReader(res.data); return; }
-  if (res.kind === 'bad') { showBroken(); return; }
+    const res = readPayload();
+    if (res.kind === 'ok') { await bootReader(res.data); return; }
+    if (res.kind === 'bad') { showBroken(); return; }
 
-  letter.value = '';
-  lastLetterGood = '';
-  fitText();
-  updateCounts();
-  setFlipped(false);
-  app.dataset.phase = 'edit';
-  // 封面静下来的时候，背景里有几片叶子在慢慢往下飘
-  fx.ambient(byId(state.theme));
+    letter.value = '';
+    letter.readOnly = false;
+    lastLetterGood = '';
+    fitText();
+    updateCounts();
+    setFlipped(false);
+    app.dataset.phase = 'edit';
+    // 封面静下来的时候，背景里有几片叶子在慢慢往下飘
+    fx.ambient(byId(state.theme));
+  } catch (err) {
+    // 任何意料之外的解析/渲染错误都不留白屏：已经显示过信件内容就退回“打不开”，否则显示启动兜底
+    if (state.mode === 'read') showGone('bad_payload');
+    else if (window.__showBootFail) window.__showBootFail('页面出了点问题，刷新再试一次。');
+    else toast('页面出了点问题，刷新再试一次', true, 3200);
+  }
 })();
