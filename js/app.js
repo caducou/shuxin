@@ -1,5 +1,5 @@
-import { THEMES, CARD, byId, paintCover, paintSwatch, paintPaper, pixelatePhoto } from './art.js?v=30';
-import { Fx } from './tree.js?v=30';
+import { THEMES, CARD, byId, paintCover, paintSwatch, paintPaper, pixelatePhoto } from './art.js?v=31';
+import { Fx, clamp, lerp } from './tree.js?v=31';
 
 const $ = s => document.querySelector(s);
 const app = $('#app');
@@ -70,6 +70,16 @@ function pop(el) {
   void el.offsetWidth;
   el.classList.add('did');
   setTimeout(() => el.classList.remove('did'), 520);
+}
+/* 分组交错：序号写到 --i，CSS 用 --stagger-step 算延迟；面板每次打开重播一次 */
+function setStagger(sel, root = document) {
+  root.querySelectorAll(sel).forEach((el, i) => el.style.setProperty('--i', String(i)));
+}
+function replay(el) {
+  if (!el) return;
+  el.classList.remove('enter');
+  void el.offsetWidth;
+  el.classList.add('enter');
 }
 function b64encode(str) {
   const bytes = new TextEncoder().encode(str);
@@ -169,6 +179,12 @@ async function decodeUploadImage(file, url) {
 /* ---------- 状态 ---------- */
 function setFlipped(v) {
   state.flipped = v;
+  // 翻面才打开 transform 过渡；倾斜/拖拽是逐帧写的，不需要过渡
+  if (!still()) {
+    card.classList.add('flipping');
+    clearTimeout(setFlipped._t);
+    setFlipped._t = setTimeout(() => card.classList.remove('flipping'), 480);
+  }
   card.style.setProperty('--flip', v ? '180deg' : '0deg');
   $('#flipBtn').setAttribute('aria-label', v ? '翻回正面' : '翻过来写信');
   const editable = v && state.mode !== 'read';
@@ -176,7 +192,7 @@ function setFlipped(v) {
   fromName.setAttribute('contenteditable', editable ? 'true' : 'false');
   letter.style.pointerEvents = editable || letter.classList.contains('is-scroll') ? 'auto' : 'none';
   letter.tabIndex = editable ? 0 : -1;
-  if (state.mode === 'read') syncCardA11y();
+  if (state.mode === 'read' || state.mode === 'compose') syncCardA11y();
 }
 function toWriting(focus = true) {
   if (state.phase !== 'edit' || state.busy) return;
@@ -187,6 +203,8 @@ function toWriting(focus = true) {
   under.style.opacity = '0';
   under.style.pointerEvents = 'none';
   doneBtn.hidden = false;
+  resetDrag();
+  syncCardA11y();
   setFlipped(true);
   layout();
   if (focus) {
@@ -207,6 +225,7 @@ function toFront() {
   under.style.opacity = '';
   under.style.pointerEvents = '';
   doneBtn.hidden = true;
+  syncCardA11y();
   layout();
   fx.ambient(byId(state.theme));
 }
@@ -339,6 +358,8 @@ $('#breakBtn').addEventListener('click', () => {
 
 /* 直接点卡片：正面→翻开写信；阅读端→打开 / 来回翻 */
 card.addEventListener('click', e => {
+  // 拖拽松手后浏览器还会补一个 click，别让它误触"翻开写信"
+  if (drag.justDragged) { drag.justDragged = false; return; }
   if (state.busy || e.target.isContentEditable) return;
   if (state.mode === 'read') {
     if (!state.opened) { openLetter(); return; }
@@ -355,10 +376,20 @@ card.addEventListener('keydown', e => {
   card.click();
 });
 function syncCardA11y() {
-  if (state.mode !== 'read') return;
-  card.setAttribute('tabindex', '0');
-  card.setAttribute('role', 'button');
-  card.setAttribute('aria-label', !state.opened ? '打开这封信' : (state.flipped ? '翻回封面' : '查看信的内容'));
+  if (state.mode === 'read') {
+    card.setAttribute('tabindex', '0');
+    card.setAttribute('role', 'button');
+    card.setAttribute('aria-label', !state.opened ? '打开这封信' : (state.flipped ? '翻回封面' : '查看信的内容'));
+    return;
+  }
+  // 写信前也把卡片做成可聚焦按钮：Tab 能到，Enter / 空格翻开写信
+  if (state.mode === 'compose' && state.phase === 'edit' && !state.flipped) {
+    card.setAttribute('tabindex', '0');
+    card.setAttribute('role', 'button');
+    card.setAttribute('aria-label', '翻过来写这封信');
+    return;
+  }
+  clearCardA11y();
 }
 function clearCardA11y() {
   card.removeAttribute('tabindex');
@@ -412,6 +443,8 @@ function hangCard(factor) {
 }
 
 async function commit() {
+  resetDrag();
+  cancelTilt();
   state.busy = true;
   state.phase = 'tree';
   app.dataset.phase = 'tree';
@@ -420,6 +453,7 @@ async function commit() {
   under.style.pointerEvents = 'none';
   sharePanel.hidden = true;
   hint.hidden = true;
+  doneBtn.hidden = true;
   fx.stopAmbient();
 
   const rect = $('#cardBox').getBoundingClientRect();
@@ -463,6 +497,8 @@ function showShare() {
   $('#makeLinkBtn').textContent = '生成链接';
   shareNote.textContent = '这封信长成一棵树了，选个有效期再生成链接';
   hint.hidden = true;
+  setStagger('.share-opts > *', shareOpts);
+  replay(shareOpts);
 }
 
 /* 照片写进链接前重新编码：像素画用 PNG 通常更小，
@@ -566,6 +602,8 @@ document.querySelectorAll('#sharePanel .chip[data-views]').forEach(chip => {
 function showLink(url, manage, locked, fallback) {
   shareOpts.hidden = true;
   shareLink.hidden = false;
+  setStagger(':scope > *', shareLink);
+  replay(shareLink);
   shareUrl.value = url;
   const mbtn = $('#manageBtn');
   mbtn.hidden = !manage;
@@ -708,6 +746,7 @@ function backToEdit() {
   shareUrl.value = '';
   readDock.hidden = true;
   fx.clear();
+  resetDrag();
   cardBox.classList.remove('hanging', 'dropping', 'lifting');
   cardBox.style.top = '';
   cardBox.style.removeProperty('--hang-shot');
@@ -760,6 +799,8 @@ function resetCompose() {
   });
   state.expires = '30d';
   state.maxViews = 0;
+  resetDrag();
+  cancelTilt();
   cardBox.classList.remove('hanging');
   cardBox.style.top = '';
   app.dataset.phase = 'edit';
@@ -885,6 +926,8 @@ function showLock() {
   lockPanel.hidden = false;
   lockErr.hidden = true;
   lockPass.value = '';
+  setStagger(':scope > *', lockPanel);
+  replay(lockPanel);
   setTimeout(() => { try { lockPass.focus({ preventScroll: true }); } catch { } }, 220);
 }
 
@@ -969,6 +1012,8 @@ async function growReader() {
   const landscape = window.innerWidth > window.innerHeight && window.innerHeight < 560;
   const bx = landscape ? window.innerWidth * .32 : window.innerWidth / 2;
   await fx.grow({ theme: th, seed: 4242 + th.id.length * 17, baseX: bx, baseY: window.innerHeight * .93, photo: state.photo ? state.photo.canvas : null });
+  resetDrag();
+  cancelTilt();
   card.classList.remove('gone');
   cardBox.classList.add('hanging');
   hangCard(.46);
@@ -1003,6 +1048,7 @@ function openLetter() {
     setTimeout(() => toast('这封信有点长，可以在纸面上下滑动', false, 3200), 1200);
   }
   fx.clear();
+  resetDrag();
   cardBox.classList.remove('hanging');
   cardBox.style.top = '';
   layout();
@@ -1019,7 +1065,6 @@ function openLetter() {
 $('#regrowBtn').addEventListener('click', () => {
   if (state.busy) return;
   readDock.hidden = true;
-  openLetter._skip = true;
   state.opened = false;
   card.classList.add('gone');
   card.style.opacity = '0';
@@ -1032,30 +1077,194 @@ $('#aboutBtn').addEventListener('click', () => $('#help').showModal());
 $('#helpClose').addEventListener('click', () => $('#help').close());
 $('#help').addEventListener('click', e => { if (e.target.id === 'help') $('#help').close(); });
 
-/* 指针倾斜 */
-let tiltRAF = 0;
+/* 指针倾斜 + 整卡拖拽：两个运动模型共用一条 UI RAF
+   - 倾斜：目标值 pointermove 时更新，当前值每帧用 1-exp(-k·dt) 收敛；离开后目标回 0 自然衰减
+   - 拖拽：指针捕获；位移/旋转有边界；松手后用弹簧（位置 + 角度）带初速回弹 */
+const tilt = { tx: 0, ty: 0, gx: 0, gy: 0, tTx: 0, tTy: 0, tGx: 0, tGy: 0 };
+const drag = {
+  down: false, active: false, rebound: false, moved: false, justDragged: false,
+  id: 0, type: 'mouse', sx: 0, sy: 0, px: 0, py: 0, pt: 0,
+  x: 0, y: 0, vx: 0, vy: 0, rot: 0, vrot: 0, trot: 0,
+  maxX: 72, maxUp: 48, maxDown: 32,
+};
+let uiRaf = 0, uiLast = 0;
+
+function canDrag() {
+  return state.mode === 'compose' && state.phase === 'edit' && !state.busy && !still() &&
+    !document.hidden && !cardBox.classList.contains('hanging');
+}
+function clearDragVars() {
+  cardBox.style.removeProperty('--dx');
+  cardBox.style.removeProperty('--dy');
+  cardBox.style.removeProperty('--dr');
+}
+function resetDrag() {
+  drag.down = false; drag.active = false; drag.rebound = false; drag.moved = false;
+  drag.x = drag.y = drag.vx = drag.vy = drag.rot = drag.vrot = drag.trot = 0;
+  cardBox.classList.remove('dragging');
+  clearDragVars();
+}
+function cancelTilt() {
+  tilt.tTx = 0; tilt.tTy = 0; tilt.tGx = 0; tilt.tGy = 0;
+  uiKick();
+}
+function uiKick() {
+  if (uiRaf || document.hidden || still()) return;
+  uiLast = 0;
+  uiRaf = requestAnimationFrame(uiTick);
+}
+function uiStop() {
+  if (uiRaf) cancelAnimationFrame(uiRaf);
+  uiRaf = 0;
+}
+function uiTick(now) {
+  uiRaf = 0;
+  if (document.hidden) return;
+  const dt = uiLast ? Math.min(.05, (now - uiLast) / 1000) : .016;
+  uiLast = now;
+  let more = false;
+
+  // 倾斜：当前值向目标值平滑收敛，背景柔光用同一组值，不再各走各的过渡
+  const kt = 1 - Math.exp(-dt * 14);
+  tilt.tx += (tilt.tTx - tilt.tx) * kt;
+  tilt.ty += (tilt.tTy - tilt.ty) * kt;
+  tilt.gx += (tilt.tGx - tilt.gx) * kt;
+  tilt.gy += (tilt.tGy - tilt.gy) * kt;
+  if (Math.abs(tilt.tTx - tilt.tx) > .01 || Math.abs(tilt.tTy - tilt.ty) > .01) more = true;
+  else { tilt.tx = tilt.tTx; tilt.ty = tilt.tTy; }
+  if (Math.abs(tilt.tGx - tilt.gx) > .002 || Math.abs(tilt.tGy - tilt.gy) > .002) more = true;
+  else { tilt.gx = tilt.tGx; tilt.gy = tilt.tGy; }
+  if (!still()) {
+    card.style.setProperty('--tx', tilt.tx.toFixed(2) + 'deg');
+    card.style.setProperty('--ty', tilt.ty.toFixed(2) + 'deg');
+    const root = document.documentElement.style;
+    root.setProperty('--px', tilt.gx.toFixed(3));
+    root.setProperty('--py', tilt.gy.toFixed(3));
+  }
+
+  // 拖拽 / 回弹
+  if (drag.active) {
+    more = true;
+    // 角度稍微滞后地跟手，像纸片被捏住时带的一点惯性
+    const kr = 1 - Math.exp(-dt * 18);
+    const prevRot = drag.rot;
+    drag.rot += (drag.trot - drag.rot) * kr;
+    drag.vrot = (drag.rot - prevRot) / dt;
+  } else if (drag.rebound) {
+    more = true;
+    const K = 170, C = 18;      // 位置：略欠阻尼，回中带一点过冲
+    const KR = 120, CR = 16;    // 角度
+    drag.vx += (-K * drag.x - C * drag.vx) * dt;
+    drag.vy += (-K * drag.y - C * drag.vy) * dt;
+    drag.x += drag.vx * dt;
+    drag.y += drag.vy * dt;
+    drag.vrot += (-KR * drag.rot - CR * drag.vrot) * dt;
+    drag.rot += drag.vrot * dt;
+    const settled = Math.abs(drag.x) < .08 && Math.abs(drag.y) < .08 && Math.abs(drag.rot) < .02 &&
+      Math.abs(drag.vx) < .6 && Math.abs(drag.vy) < .6 && Math.abs(drag.vrot) < .3;
+    if (settled) {
+      drag.rebound = false;
+      drag.x = drag.y = drag.rot = drag.vx = drag.vy = drag.vrot = 0;
+      cardBox.classList.remove('dragging');
+      clearDragVars();
+      more = false;
+    }
+  }
+  if (drag.active || drag.rebound) {
+    cardBox.style.setProperty('--dx', drag.x.toFixed(2) + 'px');
+    cardBox.style.setProperty('--dy', drag.y.toFixed(2) + 'px');
+    cardBox.style.setProperty('--dr', drag.rot.toFixed(3) + 'deg');
+  }
+  if (more) uiRaf = requestAnimationFrame(uiTick);
+}
+
+card.addEventListener('pointerdown', e => {
+  if (!canDrag()) return;
+  if (e.pointerType === 'mouse' && e.button !== 0) return;
+  if (e.target && e.target.closest && e.target.closest('textarea,[contenteditable="true"]')) return;
+  const s = parseFloat(getComputedStyle(app).getPropertyValue('--s')) || 1;
+  drag.down = true; drag.active = false; drag.rebound = false; drag.moved = false;
+  drag.id = e.pointerId;
+  drag.type = e.pointerType || 'mouse';
+  drag.sx = drag.px = e.clientX;
+  drag.sy = drag.py = e.clientY;
+  drag.pt = performance.now();
+  drag.vx = drag.vy = 0;
+  drag.x = drag.y = drag.rot = drag.vrot = drag.trot = 0;
+  // 边界：卡片不离开舞台，又不至于被拖到屏幕外
+  drag.maxX = Math.min(300 * s * .18, 72);
+  drag.maxUp = Math.min(400 * s * .10, 48);
+  drag.maxDown = Math.min(400 * s * .06, 32);
+  drag.justDragged = false;
+});
 window.addEventListener('pointermove', e => {
-  if (e.pointerType !== 'mouse' || still()) return;
+  if (drag.down && e.pointerId === drag.id) {
+    const dx = e.clientX - drag.sx, dy = e.clientY - drag.sy;
+    if (!drag.active && Math.hypot(dx, dy) > 6) {
+      drag.active = true;
+      drag.moved = true;
+      cardBox.classList.add('dragging');
+      try { card.setPointerCapture(e.pointerId); } catch { }
+      cancelTilt();
+    }
+    if (drag.active) {
+      if (e.cancelable) e.preventDefault();
+      const nx = clamp(dx, -drag.maxX, drag.maxX);
+      const ny = clamp(dy, -drag.maxUp, drag.maxDown);
+      const now = performance.now();
+      const dtm = Math.max(1, now - drag.pt) / 1000;
+      drag.vx = lerp(drag.vx, (nx - drag.x) / dtm, .35);
+      drag.vy = lerp(drag.vy, (ny - drag.y) / dtm, .35);
+      drag.x = nx; drag.y = ny;
+      drag.trot = clamp(nx / 220, -1, 1) * 3.2;
+      drag.pt = now;
+      uiKick();
+      return;
+    }
+  }
+  // 倾斜：只有鼠标才跟随；触屏不触发
+  if (e.pointerType !== 'mouse' || drag.active || still()) return;
   const nx = (e.clientX / window.innerWidth - .5) * 2;
   const ny = (e.clientY / window.innerHeight - .5) * 2;
-  cancelAnimationFrame(tiltRAF);
-  tiltRAF = requestAnimationFrame(() => {
-    card.style.setProperty('--tx', (-ny * 2.4).toFixed(2) + 'deg');
-    card.style.setProperty('--ty', (nx * 3).toFixed(2) + 'deg');
-    // 背景的柔光跟着手走一点点，纸片和光之间就有了距离
-    const root = document.documentElement.style;
-    root.setProperty('--px', nx.toFixed(3));
-    root.setProperty('--py', ny.toFixed(3));
-  });
+  tilt.tTx = -ny * 2.4;
+  tilt.tTy = nx * 3;
+  tilt.tGx = nx;
+  tilt.tGy = ny;
+  uiKick();
 });
-window.addEventListener('pointerleave', () => {
-  card.style.setProperty('--tx', '0deg');
-  card.style.setProperty('--ty', '0deg');
-  document.documentElement.style.setProperty('--px', '0');
-  document.documentElement.style.setProperty('--py', '0');
+function endDrag(e) {
+  if (!drag.down || e.pointerId !== drag.id) return;
+  drag.down = false;
+  if (!drag.active) return;
+  drag.active = false;
+  drag.rebound = true;
+  drag.justDragged = true;
+  setTimeout(() => { drag.justDragged = false; }, 80);
+  try { card.releasePointerCapture(e.pointerId); } catch { }
+  if (e.type === 'pointercancel') { drag.vx = 0; drag.vy = 0; drag.vrot = 0; }
+  drag.vx = clamp(drag.vx, -1400, 1400);
+  drag.vy = clamp(drag.vy, -1400, 1400);
+  uiKick();
+}
+window.addEventListener('pointerup', endDrag);
+window.addEventListener('pointercancel', endDrag);
+
+function releaseTilt() {
+  tilt.tTx = 0; tilt.tTy = 0; tilt.tGx = 0; tilt.tGy = 0;
+  uiKick();
+}
+window.addEventListener('pointerleave', releaseTilt);
+window.addEventListener('blur', releaseTilt);
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    // 切到后台：停掉 UI RAF，进行中的拖拽直接放弃，回来不留下半截位移
+    if (drag.down || drag.active || drag.rebound) resetDrag();
+    uiStop();
+  }
 });
 
 window.addEventListener('resize', () => {
+  if (drag.down || drag.active || drag.rebound) resetDrag();
   layout(); fx.resize();
   if (cardBox.classList.contains('hanging')) hangCard(state.mode === 'read' ? .46 : .42);
 });
@@ -1077,7 +1286,14 @@ function markBooted() {
   try { await document.fonts.load('12px "Fusion Pixel"'); } catch { }
   paintThumbs();
   paintAll();
+  // 分组交错：封面一组、底部按钮一组、阅读按钮一组
+  setStagger('.fronts .swatch');
+  setStagger('.under .pill');
+  setStagger('.read-dock > *');
+  app.classList.add('intro');
+  setTimeout(() => app.classList.remove('intro'), 1000);
   layout();
+  syncCardA11y();
   markBooted();
 
   const sid = shortId();

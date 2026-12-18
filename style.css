@@ -13,6 +13,14 @@
   --frost-strong:rgba(255,255,255,.78);
   --frost-edge:rgba(255,255,255,.7);
   --ease:cubic-bezier(.2,.7,.2,1);
+  /* 统一运动参数：改节奏只动这里，reduced-motion 里统一归零 */
+  --ease-soft:cubic-bezier(.25,.46,.45,.94);
+  --ease-out:cubic-bezier(.16,1,.3,1);
+  --ease-spring:cubic-bezier(.34,1.56,.64,1);
+  --dur-fast:.18s;
+  --dur-normal:.42s;
+  --dur-slow:.9s;
+  --stagger-step:.055s;
   --s:1;
   --tx:0deg;
   --ty:0deg;
@@ -41,7 +49,6 @@ body::before{
     radial-gradient(ellipse 70% 60% at 50% 34%, #f4f5f6 0%, #e4e6e8 52%, #d2d5d8 100%);
   /* 跟着指针轻轻挪一点，前景的卡片就有了厚度 */
   transform:translate3d(calc(var(--px,0) * 14px),calc(var(--py,0) * 10px),0) scale(1.07);
-  transition:transform .9s var(--ease);
 }
 body::after{
   content:"";position:fixed;inset:-20%;pointer-events:none;z-index:0;opacity:.22;
@@ -59,7 +66,7 @@ body::after{
   font-size:13px;line-height:1.4;
   letter-spacing:.22em;text-indent:.22em;
   color:rgba(38,40,44,.42);
-  transition:opacity .4s var(--ease);
+  transition:opacity var(--dur-normal) var(--ease-soft);
 }
 .privacy-link{
   position:absolute;z-index:5;
@@ -67,13 +74,13 @@ body::after{
   bottom:max(10px,calc(env(safe-area-inset-bottom) + 8px));
   font-size:11px;letter-spacing:.06em;color:rgba(38,40,44,.42);
   border-bottom:1px solid transparent;
-  transition:color .2s,border-color .2s;
+  transition:color var(--dur-fast),border-color var(--dur-fast);
 }
 .privacy-link:hover{color:rgba(38,40,44,.72);border-bottom-color:rgba(38,40,44,.28)}
 
 .quiet{
   display:grid;place-items:center;width:40px;height:40px;border-radius:50%;
-  color:var(--ink-soft);transition:color .2s,background .2s;
+  color:var(--ink-soft);transition:color var(--dur-fast),background var(--dur-fast);
 }
 .quiet:hover{color:var(--ink);background:rgba(255,255,255,.4)}
 .corner-about{
@@ -85,7 +92,7 @@ body::after{
 .hint{
   position:absolute;z-index:5;left:0;right:0;bottom:max(56px,calc(env(safe-area-inset-bottom) + 46px));
   text-align:center;font-size:12px;letter-spacing:.08em;color:var(--ink-soft);
-  animation:rise .6s var(--ease) both,hintPulse 3.8s ease-in-out .9s infinite;
+  animation:rise var(--dur-slow) var(--ease-out) both,hintPulse 3.8s ease-in-out .9s infinite;
 }
 @keyframes hintPulse{0%,100%{opacity:.6}50%{opacity:1}}
 
@@ -118,17 +125,22 @@ body::after{
   pointer-events:none;
   width:calc(300px * var(--s));height:calc(400px * var(--s));
   transform:translate(-50%,-50%);
+  /* 拖拽位移与角度用独立属性叠加，不改 top/left，也不触发布局；
+     挂枝/落下时由 JS 归零，不会污染 sway/dropIn 的 transform */
+  translate:var(--dx,0px) var(--dy,0px);
+  rotate:var(--dr,0deg);
   transform-style:preserve-3d;
-  transition:top .5s var(--ease),left .5s var(--ease),width .3s var(--ease),height .3s var(--ease);
 }
 .card{
   position:absolute;left:50%;top:50%;width:300px;height:400px;
   pointer-events:auto;
   transform-style:preserve-3d;
   transform:translate(-50%,-50%) scale(var(--s)) rotateX(var(--tx)) rotateY(calc(var(--ty) + var(--flip)));
-  transition:transform .9s var(--ease);
+  /* 倾斜由 JS 逐帧写变量，不需要 CSS 过渡；只有翻面时临时打开 .flipping */
+  transition:none;
   will-change:transform;
 }
+.card.flipping{transition:transform var(--dur-normal) var(--ease)}
 .card.instant{transition:none}
 .face{
   position:absolute;inset:0;border-radius:3px;
@@ -210,7 +222,7 @@ body::after{
   background:var(--frost);
   -webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px);
   box-shadow:inset 0 0 0 1px var(--frost-edge),0 6px 18px rgba(30,34,40,.06);
-  transition:background .2s,transform .2s var(--ease),opacity .3s;
+  transition:background var(--dur-fast),transform var(--dur-fast) var(--ease-spring),opacity var(--dur-normal);
   white-space:nowrap;
 }
 .pill:hover{background:var(--frost-strong);transform:translateY(-1px)}
@@ -226,7 +238,7 @@ body::after{
   bottom:max(34px,calc(env(safe-area-inset-bottom) + 24px));
   display:flex;flex-direction:column;align-items:center;gap:16px;
   pointer-events:none;
-  transition:opacity .45s var(--ease),transform .45s var(--ease);
+  transition:opacity var(--dur-normal) var(--ease-out),transform var(--dur-normal) var(--ease-out);
 }
 .dock>*{pointer-events:auto}
 .dock.gone{opacity:0;transform:translateY(18px);pointer-events:none}
@@ -256,7 +268,7 @@ body::after{
   position:relative;aspect-ratio:90/104;border-radius:6px;overflow:hidden;
   background:rgba(255,255,255,.34);
   box-shadow:0 1px 3px rgba(40,44,50,.2);
-  transition:transform .25s var(--ease),box-shadow .25s var(--ease),background .25s;
+  transition:transform var(--dur-fast) var(--ease-spring),box-shadow var(--dur-fast) var(--ease),background var(--dur-fast);
 }
 .swatch canvas{width:100%;height:100%;display:block}
 .swatch:active{transform:scale(.95)}
@@ -276,7 +288,7 @@ body::after{
   width:min(92vw,420px);
   display:flex;flex-direction:column;align-items:center;gap:12px;
   text-align:center;
-  animation:rise .5s var(--ease) both;
+  animation:popIn var(--dur-normal) var(--ease-out) both;
 }
 .share-note{
   font-size:12px;letter-spacing:.05em;color:rgba(38,40,44,.82);
@@ -303,7 +315,7 @@ body::after{
   background:rgba(255,255,255,.7);
   -webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px);
   box-shadow:0 20px 50px rgba(24,26,30,.12),inset 0 0 0 1px rgba(255,255,255,.7);
-  animation:rise .5s var(--ease) both;
+  animation:popIn var(--dur-normal) var(--ease-out) both;
 }
 .broken-title{font-size:15px;letter-spacing:.14em;text-indent:.14em}
 .broken-note{font-size:12px;line-height:1.9;color:var(--ink-soft);margin-bottom:6px}
@@ -312,7 +324,7 @@ body::after{
 .read-dock{
   position:absolute;z-index:6;left:0;right:0;bottom:max(34px,calc(env(safe-area-inset-bottom) + 24px));
   display:flex;justify-content:center;gap:10px;
-  animation:rise .6s var(--ease) both;
+  animation:rise var(--dur-slow) var(--ease-out) both;
 }
 
 /* ---------- toast & modal ---------- */
@@ -325,7 +337,7 @@ body::after{
   background:rgba(255,255,255,.82);
   -webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px);
   box-shadow:0 10px 30px rgba(24,26,30,.14);
-  animation:rise .3s var(--ease) both;
+  animation:rise var(--dur-normal) var(--ease-out) both;
 }
 .toast.bad{color:#a63b28}
 
@@ -366,13 +378,18 @@ body::after{
 
 @media (prefers-reduced-motion:reduce){
   /* 让入场动画一帧放完就直接停；否则无限循环的动画在 .01ms 下会空转 */
-  *{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}
+  *{animation-duration:.01ms!important;animation-delay:0s!important;animation-iteration-count:1!important;transition-duration:.01ms!important;transition-delay:0s!important}
   /* 这几处是纯装饰的循环动画，直接停掉，连一帧都不重绘 */
   .card-box,.stage::before,.hint,.finish::after,.fronts .swatch{animation:none!important}
 }
 
 /* ---------- motion states ---------- */
-.card{transition:transform .9s var(--ease),opacity .45s var(--ease)}
+/* 卡片倾斜/翻面/拖拽/回弹的过渡都拆开了：.
+   - 倾斜：JS 逐帧写 --tx/--ty（无过渡）
+   - 翻面：临时加 .flipping（只过渡 transform）
+   - 拖拽/回弹：JS 逐帧写 --dx/--dy/--dr（无过渡） */
+.card{transition:none}
+.card.flipping{transition:transform var(--dur-normal) var(--ease)}
 .card.gone{opacity:0;pointer-events:none}
 /* 挂到树上：卡片压在所有叶子之上，用整张快照当"照片"，避免画布层和树层混在一起 */
 .card-box.hanging{
@@ -381,7 +398,7 @@ body::after{
 }
 .card-box.hanging .card{
   transform:translate(-50%,-50%) scale(var(--s));
-  will-change:auto;transition:opacity .6s var(--ease);
+  will-change:auto;transition:opacity var(--dur-normal) var(--ease);
 }
 .card-box.hanging .face-front{
   background-image:var(--hang-shot,none);
@@ -401,15 +418,23 @@ body::after{
   0%,100%{transform:translate(-50%,-50%) rotate(-2.4deg)}
   50%{transform:translate(-50%,-50%) rotate(-.5deg)}
 }
-.under{transition:opacity .3s var(--ease)}
+.under{transition:opacity var(--dur-fast) var(--ease)}
 @media (prefers-reduced-motion:reduce){.card-box.hanging{animation:none}}
+
+/* 可交互卡片：写信前可拖拽；翻面写字/阅读/锁面板/忙碌时禁用拖拽（JS 与 CSS 同时收紧） */
+.app[data-mode="compose"][data-phase="edit"] .card{touch-action:none;cursor:grab}
+.card-box.dragging .card{cursor:grabbing}
+/* 拖拽与回弹期间不要呼吸动画抢 translate，也不要任何过渡 */
+.card-box.dragging{animation:none!important;transition:none!important}
+.card-box.dragging .card{transition:none!important}
 
 .finish{
   position:absolute;z-index:9;
   right:0;top:-56px;
   height:42px;min-width:92px;width:auto;padding:0 20px;border-radius:21px;
   pointer-events:auto;
-  animation:rise .4s var(--ease) both;
+  animation:rise var(--dur-normal) var(--ease-out) backwards;
+  animation-delay:calc(var(--i,0) * var(--stagger-step) * 1.4 + 240ms);
 }
 @media (min-width:640px) and (min-height:700px){
   .finish{top:-64px;height:48px;min-width:92px;border-radius:24px}
@@ -467,7 +492,7 @@ body::after{
 /* 长树/分享时的底部柔光，保证文字可读 */
 .app::before{
   content:"";position:absolute;left:0;right:0;bottom:0;height:44vh;z-index:4;pointer-events:none;
-  opacity:0;transition:opacity .45s var(--ease);
+  opacity:0;transition:opacity var(--dur-normal) var(--ease-soft);
   background:linear-gradient(to top,rgba(217,219,221,.92) 0%,rgba(217,219,221,.55) 35%,rgba(217,219,221,0) 100%);
 }
 .app[data-phase="done"]::before,
@@ -483,7 +508,7 @@ body::after{
 @keyframes breathe{50%{translate:0 -5px}}
 
 /* 落枝：从上方落下，带一点回弹 */
-.card-box.dropping .card{animation:dropIn .95s var(--ease)}
+.card-box.dropping .card{animation:dropIn var(--dur-slow) var(--ease-out)}
 @keyframes dropIn{
   0%{translate:0 -30px;scale:1.12;opacity:0}
   55%{translate:0 5px;scale:.985;opacity:1}
@@ -492,33 +517,48 @@ body::after{
 }
 
 /* 从枝头摘下来：抬起、摆正 */
-.card-box.lifting{animation:liftOff .9s var(--ease)}
+.card-box.lifting{animation:liftOff var(--dur-slow) var(--ease)}
 @keyframes liftOff{
   0%{translate:0 8px;rotate:-2.2deg}
   45%{translate:0 -16px;rotate:.8deg}
   100%{translate:0 0;rotate:0deg}
 }
 
-/* 封面缩略图依次浮上来 */
-.fronts .swatch{animation:swIn .5s var(--ease) backwards}
-.fronts .swatch:nth-child(1){animation-delay:.02s}
-.fronts .swatch:nth-child(2){animation-delay:.06s}
-.fronts .swatch:nth-child(3){animation-delay:.1s}
-.fronts .swatch:nth-child(4){animation-delay:.14s}
-.fronts .swatch:nth-child(5){animation-delay:.18s}
-.fronts .swatch:nth-child(6){animation-delay:.22s}
-.fronts .swatch:nth-child(7){animation-delay:.26s}
+/* 封面缩略图依次浮上来：序号 --i 由 JS 写入，不再写死 nth-child */
+.fronts .swatch{
+  animation:swIn var(--dur-normal) var(--ease-out) backwards;
+  animation-delay:calc(120ms + var(--i,0) * var(--stagger-step));
+}
 @keyframes swIn{from{opacity:0;translate:0 12px}}
 .swatch:hover{transform:translateY(-2px)}
 .swatch:active{transform:scale(.95)}
 
-/* 写作 / 阅读面板依次出现 */
-.read-dock>*{animation:swIn .5s var(--ease) backwards}
-.read-dock>*:nth-child(2){animation-delay:.06s}
+/* 底部工具组：接在封面后面，和卡片入场分成三组，不让整页一起亮 */
+.under .pill{
+  animation:rise var(--dur-normal) var(--ease-out) backwards;
+  animation-delay:calc(380ms + var(--i,0) * var(--stagger-step) * 2.2);
+}
+
+/* 写作 / 阅读面板依次出现：按钮按 --i 错开 */
+.read-dock>*{
+  animation:swIn var(--dur-normal) var(--ease-out) backwards;
+  animation-delay:calc(var(--i,0) * var(--stagger-step) * 1.2);
+}
 .read-dock{animation:none}
-/* 分享面板只在出现时整体升起一次，内部切换（选项 → 链接）不要再淡入 */
-.share{animation:rise .5s var(--ease) both}
-@keyframes shareIn{from{opacity:0;translate:0 10px}}
+/* 分享面板 / 锁面板：内部按组交错，容器只整体升起一次 */
+.share-opts.enter>*,
+.share-link.enter>*,
+.lock.enter>*{
+  animation:rise var(--dur-normal) var(--ease-out) backwards;
+  animation-delay:calc(var(--i,0) * var(--stagger-step) * 1.4);
+}
+.share{animation:popIn var(--dur-normal) var(--ease-out) both}
+
+/* 首屏入场：卡片先出现，呼吸在入场之后才接管 */
+.app.intro[data-mode="compose"][data-phase="edit"] .card-box:not(.hanging):not(.lifting):not(.dropping){
+  animation:cardIn var(--dur-normal) var(--ease-out) backwards,breathe 8s ease-in-out var(--dur-slow) infinite;
+}
+@keyframes cardIn{from{opacity:0;scale:.96}}
 
 /* "写好了"外面一圈很轻的呼吸环，提示可以点 */
 .finish::after{
@@ -532,11 +572,11 @@ body::after{
 }
 
 /* 提示条：进出都带一点弹性 */
-.toast.out{animation:toastOut .22s var(--ease) both}
+.toast.out{animation:toastOut var(--dur-fast) var(--ease) both}
 @keyframes toastOut{to{opacity:0;translate:0 -6px}}
 
 /* 复制成功：按钮轻轻一跳 */
-.pill.did{animation:didPop .46s var(--ease)}
+.pill.did{animation:didPop var(--dur-normal) var(--ease-spring)}
 @keyframes didPop{35%{scale:1.07}70%{scale:.985}100%{scale:1}}
 
 /* 键盘 Tab 时给一个看得见的焦点；鼠标点击不显示 */
@@ -567,7 +607,7 @@ body::after{
   font-size:12px;letter-spacing:.06em;color:var(--ink-soft);
   background:rgba(255,255,255,.6);
   box-shadow:inset 0 0 0 1px rgba(38,40,44,.1);
-  transition:background .2s,color .2s,transform .2s var(--ease);
+  transition:background var(--dur-fast),color var(--dur-fast),transform var(--dur-fast) var(--ease-spring);
 }
 .chip:hover{transform:translateY(-1px)}
 .chip.is-on{color:#fff;background:rgba(38,40,44,.84);box-shadow:0 4px 12px rgba(24,26,30,.18)}
@@ -604,13 +644,13 @@ body::after{
   background:rgba(252,252,250,.9);
   -webkit-backdrop-filter:blur(18px);backdrop-filter:blur(18px);
   box-shadow:0 26px 70px rgba(20,24,28,.24),inset 0 0 0 1px rgba(255,255,255,.7);
-  animation:rise .5s var(--ease) both;
+  animation:popIn var(--dur-normal) var(--ease-out) both;
 }
 .lock .lock-field{height:44px;margin:2px 0 2px}
 .lock .pill{width:100%;height:44px}
 .lock-note{font-size:12px;line-height:1.9;color:var(--ink-soft)}
 .lock-err{font-size:12px;color:#a63b28}
-.lock.shake{animation:lockShake .4s var(--ease)}
+.lock.shake{animation:lockShake var(--dur-normal) var(--ease)}
 @keyframes lockShake{
   0%,100%{transform:translate(-50%,-50%)}
   20%{transform:translate(calc(-50% - 7px),-50%)}
@@ -636,7 +676,7 @@ body::after{
 /* 居中面板的入场用 translate 而不是 transform，
    否则动画会把 translate(-50%,-50%) 一起覆盖，面板会从旁边滑进来 */
 @keyframes popIn{from{opacity:0;translate:0 10px}}
-.share,.lock,.broken{animation:popIn .5s var(--ease) both}
+.share,.lock,.broken{animation:popIn var(--dur-normal) var(--ease-out) both}
 
 /* 脚本没下来时的兜底：宁可说一句人话，也别让用户对着一张白纸 */
 .boot-fail{

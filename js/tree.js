@@ -1,9 +1,9 @@
 /* 见信如树 — 撕碎 / 生长 的像素动画层 */
 
-const clamp = (v, a = 0, b = 1) => v < a ? a : v > b ? b : v;
-const lerp = (a, b, t) => a + (b - a) * t;
-const easeInOut = t => t < .5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
-const easeOut = t => 1 - Math.pow(1 - t, 3);
+export const clamp = (v, a = 0, b = 1) => v < a ? a : v > b ? b : v;
+export const lerp = (a, b, t) => a + (b - a) * t;
+export const easeInOut = t => t < .5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+export const easeOut = t => 1 - Math.pow(1 - t, 3);
 
 /* 颜色解析/插值：碎片从封面颜色过渡到树冠颜色时用，带缓存避免每帧解析字符串 */
 const _rgbCache = new Map();
@@ -22,11 +22,20 @@ function rgbOf(c) {
   _rgbCache.set(c, v);
   return v;
 }
-function mixColor(a, b, k) {
-  const x = rgbOf(a), y = rgbOf(b);
-  return 'rgb(' + Math.round(x[0] + (y[0] - x[0]) * k) + ',' +
-    Math.round(x[1] + (y[1] - x[1]) * k) + ',' +
-    Math.round(x[2] + (y[2] - x[2]) * k) + ')';
+/* 碎片飞升时的过渡色：k 量化到 20 档再缓存 rgb 字符串，避免每帧拼字符串 */
+const _mixCache = new Map();
+function mixRgbString(c0, c1, m) {
+  const q = Math.round(clamp(m) * 20);
+  const key = c0[0] + ',' + c0[1] + ',' + c0[2] + '|' + c1[0] + ',' + c1[1] + ',' + c1[2] + '|' + q;
+  let s = _mixCache.get(key);
+  if (s) return s;
+  const k = q / 20;
+  s = 'rgb(' + Math.round(c0[0] + (c1[0] - c0[0]) * k) + ',' +
+    Math.round(c0[1] + (c1[1] - c0[1]) * k) + ',' +
+    Math.round(c0[2] + (c1[2] - c0[2]) * k) + ')';
+  if (_mixCache.size > 3000) _mixCache.clear();
+  _mixCache.set(key, s);
+  return s;
 }
 function roundRectPath(ctx, x, y, w, h, r) {
   r = Math.min(r, w / 2, h / 2);
@@ -180,7 +189,6 @@ export class Fx {
     this.flies = [];
     this.motes = [];
     this.motesTheme = null;
-    this.dust = [];
     this.onDone = null;
     this.machine = null;
     this.heapInfo = null;
@@ -189,6 +197,9 @@ export class Fx {
     this.onShredDone = null;
     this.onGrowDone = null;
     this._slast = 0;
+    this._lastDraw = 0;
+    /* 全局风：base 是轻摆基线，gust() 让 current 快速升到峰值、保持、再慢慢落回基线 */
+    this.wind = { base: .18, current: .18, peak: 1, mode: 'calm', t: 0, from: .18, phase: 0 };
     this.visible = !document.hidden;
 
     this.mq = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -278,7 +289,6 @@ export class Fx {
     this.parts = [];
     this.scene = null;
     this.flies = [];
-    this.dust = [];
     this.leaves = [];
     this.motes = [];
     this.motesTheme = null;
@@ -290,6 +300,9 @@ export class Fx {
     this.onShredDone = null;
     this.onGrowDone = null;
     this.onDone = null;
+    this._slast = 0;
+    this._lastDraw = 0;
+    this.wind = { base: .18, current: .18, peak: 1, mode: 'calm', t: 0, from: .18, phase: 0 };
     this.ctx.clearRect(0, 0, this.w, this.h);
     if (this.fctx) this.fctx.clearRect(0, 0, this.w, this.h);
     this.stop();
@@ -350,7 +363,7 @@ export class Fx {
         this.motes[i].c = m.c;
         continue;
       }
-      const x = m.x + Math.sin(T * .5 + m.ph) * m.amp;
+      const x = m.x + Math.sin(T * .5 + m.ph) * m.amp * (this.reduce ? 1 : this.windStrength());
       const w = m.spin ? (Math.sin(T * 1.6 + m.ph) > 0 ? m.size : 1) : m.size;
       ctx.globalAlpha = m.a;
       ctx.fillStyle = m.c;
@@ -431,13 +444,15 @@ export class Fx {
         const centerBias = (1 - Math.abs(c - (cols - 1) / 2) / cols) * .04;
         const emitAt = emitT0 + insertDur * (rowDist / insertDist) + R() * .05 + centerBias;
         const relX = ((c + .5) / cols - .5) * slitW * .96;
+        // 生命周期：queued（等槽口）→ falling（下落）→ heap（落定在丘里）
+        //          → flying / ground / vanish → canopy / gone（进入长树阶段）
         shards.push({
-          r, c, color, sz,
-          emitAt,
+          r, c, color, sz, seed: R(),
+          life: 'queued',
           sx: cx + relX + (R() - .5) * cellW * .22,
-          state: 0,          // 0 还没吐出来 / 1 正在下落 / 2 已经落定
+          emitAt,
           x: 0, y: 0, vx: 0, vy: 0,
-          seed: R(),
+          fly: null, ground: null, vanish: null,
         });
       }
     }
@@ -642,16 +657,16 @@ export class Fx {
     let falling = 0;
     for (let i = 0; i < this.shards.length; i++) {
       const s = this.shards[i];
-      if (s.state === 0) {
+      if (s.life === 'queued') {
         if (t < s.emitAt) continue;
-        s.state = 1;
+        s.life = 'falling';
         s.x = s.sx;
         s.y = m.cy + m.mh * .42;
         const rel = (s.x - m.cx) / (m.cardW * .48);
         s.vx = rel * (26 + s.seed * 36) + (s.seed - .5) * 46;
         s.vy = 18 + s.seed * 55;
       }
-      if (s.state === 1) {
+      if (s.life === 'falling') {
         falling++;
         const vt = 360 + s.seed * 190;
         s.vy = Math.min(vt, s.vy + 1500 * dt);
@@ -682,7 +697,7 @@ export class Fx {
               if (target >= 0) break;
             }
           }
-          s.state = 2;
+          s.life = 'heap';
           if (target >= 0) {
             // 落点打散一点，别让每一列叠成一根整齐的柱子
             s.x = hx0 + (target + .5) * binW + (s.seed - .5) * binW * .92;
@@ -696,21 +711,21 @@ export class Fx {
           }
         }
       }
-      if (s.state === 2) resting++;
+      if (s.life === 'heap') resting++;
     }
     h.resting = resting;
 
     // 落定的碎片与正在下落的碎片
     for (let i = 0; i < this.shards.length; i++) {
       const s = this.shards[i];
-      if (s.state !== 2) continue;
+      if (s.life !== 'heap') continue;
       const sz = Math.round(s.sz);
       ctx.fillStyle = s.color;
       ctx.fillRect(Math.round(s.x - sz / 2), Math.round(s.y - sz / 2), sz, sz);
     }
     for (let i = 0; i < this.shards.length; i++) {
       const s = this.shards[i];
-      if (s.state !== 1) continue;
+      if (s.life !== 'falling') continue;
       const sz = s.sz;
       // 用宽度变化模拟碎片翻滚
       const wv = sz * (.58 + .42 * Math.abs(Math.cos(s.y * .02 + s.seed * 6.28)));
@@ -764,13 +779,16 @@ export class Fx {
       const s = size || (R() < .35 ? 1 : 2);
       const hgt = clamp((y - (by - H * .92)) / (H * .92));
       const shade = clamp(Math.round(hgt * 3.4 + R() * 1.1 - .5), 0, 4);
+      const front = R() < .18;
+      // 前层叶子比后层晚一点冒出，弹一下带轻微过冲；频率/相位各自独立，摆动才有视差
       leaves.push({
         x: x + (R() - .5) * spread, y: y + (R() - .5) * spread * .8,
-        t: t0, s,
+        t: front ? Math.min(.97, t0 + .05) : t0, s,
+        dur: .15 + R() * .08,
         // 照片模式的颜色等树冠范围定下来再按位置取（见撒完叶子之后那段）
         c: pal[shade],
-        ph: R() * 6.28, amp: .4 + R() * 1.1,
-        front: R() < .18,
+        ph: R() * 6.28, amp: .4 + R() * 1.1, freq: .85 + R() * .5,
+        front,
       });
     };
 
@@ -861,7 +879,7 @@ export class Fx {
 
     // 从土丘长树：把堆里的碎片一片片“吸”上树冠，成为叶子
     if (heap) {
-      const pool = this.shards.filter(s => s.state === 2);
+      const pool = this.shards.filter(s => s.life === 'heap');
       for (let i = pool.length - 1; i > 0; i--) {
         const j = (R() * (i + 1)) | 0;
         const tmp = pool[i]; pool[i] = pool[j]; pool[j] = tmp;
@@ -879,6 +897,8 @@ export class Fx {
         const dur = .58 + R() * .30;
         l.t = Math.min(.96, (delay + dur) / GROW_DUR);
         l.fly = true;
+        // 叶子是飞上来的，等碎片到了再接管；出生时间取“到达之后”偏晚一点，避免重合
+        s.life = 'flying';
         s.fly = {
           tx: l.x, ty: l.y,
           delay, dur,
@@ -896,6 +916,7 @@ export class Fx {
         const dark = rgb[0] * .299 + rgb[1] * .587 + rgb[2] * .114;
         // 留一部分深色碎片落在树根周围当落叶残渣；白纸边之类的直接散掉
         if (dark < 190 && R() < .5) {
+          s.life = 'ground';
           s.ground = {
             tx: bx + (R() - .5) * heap.cardW * 1.02,
             ty: by - s.sz * .45 + (R() - .5) * 9,
@@ -904,6 +925,7 @@ export class Fx {
             cp: 6 + R() * 14,
           };
         } else {
+          s.life = 'vanish';
           s.vanish = { delay: R() * .5, dur: .45 + R() * .3 };
         }
       }
@@ -924,6 +946,8 @@ export class Fx {
       growDur: GROW_DUR,
       blownAt: 0,
       blowFlyers: [],
+      gustK: heap ? 1 : .8,
+      gustDone: false,
     };
     this.leaves = [];
     // 树冠里慢慢游动的几点萤火
@@ -947,11 +971,14 @@ export class Fx {
     });
   }
 
-  /* 一阵风吹过：约三分之一的叶子离开枝头，向斜上方翻飞散开 */
+  /* 一阵风吹过：约百分之八的叶子离开枝头，向斜上方翻飞散开 */
   startBreeze(sc) {
     sc.blownAt = performance.now();
+    // 风包络：0.38s 涨到峰值 → 0.62s 保持 → 1.5s 回落，之后回到轻摆
+    this.gust(sc.gustK || 1);
     const R = rng(sc.seed * 31 + 7);
     const dir = R() < .5 ? -1 : 1;
+    const k = sc.gustK || 1;
     sc.blowFlyers = [];
     for (const l of sc.leaves) {
       if (l.blown) continue;
@@ -959,8 +986,8 @@ export class Fx {
         l.blown = true;
         sc.blowFlyers.push({
           x0: l.x, y0: l.y, c: l.c, s: l.s,
-          vx: dir * (46 + R() * 92) + (R() - .5) * 30,
-          vy: -(48 + R() * 100),
+          vx: (dir * (46 + R() * 92) + (R() - .5) * 30) * k,
+          vy: -(48 + R() * 100) * k,
           ay: -(8 + R() * 16),
           ph: R() * 6.28,
           amp: 6 + R() * 10,
@@ -969,6 +996,45 @@ export class Fx {
         });
       }
     }
+  }
+
+  /* 起风：当前强度从轻摆基线升上来，保持一下，再慢慢落回 */
+  gust(strength = 1) {
+    const w = this.wind;
+    w.peak = Math.max(w.current, Math.min(1, strength));
+    w.mode = 'rise';
+    w.t = 0;
+  }
+
+  /* 回弹/衰减都走指数平滑：per-sec 是速率常数，与帧率无关 */
+  updateWind(dt) {
+    const w = this.wind;
+    const RISE = .38, HOLD = .62, FALL = 1.5;
+    if (w.mode === 'rise') {
+      w.t += dt;
+      if (w.t < RISE) {
+        const k = w.t / RISE;
+        w.current = lerp(w.from, w.peak, 1 - Math.pow(1 - k, 3));
+      } else if (w.t < RISE + HOLD) {
+        w.current = w.peak;
+        w.from = w.peak;
+      } else {
+        w.mode = 'fall'; w.t = 0; w.from = w.current;
+      }
+    } else if (w.mode === 'fall') {
+      w.t += dt;
+      const k = clamp(w.t / FALL);
+      w.current = lerp(w.from, w.base, easeOut(k));
+      if (k >= 1) { w.current = w.base; w.mode = 'calm'; }
+    } else {
+      w.current += (w.base - w.current) * (1 - Math.exp(-dt * 2));
+    }
+    w.phase += dt * (.9 + w.current * .5);
+  }
+
+  /* 当前风力换算成摆动倍率：轻摆约 0.86，阵风峰值约 2.0 */
+  windStrength() {
+    return .62 + this.wind.current * 1.38;
   }
 
   setSceneBase(baseX, baseY) {
@@ -988,13 +1054,18 @@ export class Fx {
     this.last = now;
     this.time += dt;
     this.frame++;
+    this.updateWind(dt);
 
     // 树长完 / 只有背景飘叶时，画面变化很慢，30fps 完全够用，省一半绘制；
+    // 按时间而不是按帧数节流，120Hz / 30Hz 屏幕上节奏才一致。
     // 起风、吹叶的那两秒保持 60fps，不然飞叶会一顿一顿的
     const sc = this.scene;
-    const blowing = sc && sc.blownAt && now - sc.blownAt < 2800;
+    const blowing = (sc && sc.blownAt && now - sc.blownAt < 2800) || this.wind.mode !== 'calm';
     const slow = this.mode === 'ambient' || (this.mode === 'tree' && sc && sc.grownAt && !blowing);
-    if (slow && (this.frame & 1)) return;
+    if (slow) {
+      if (now - this._lastDraw < 31) return;
+    }
+    this._lastDraw = now;
 
     const ctx = this.ctx;
     ctx.clearRect(0, 0, this.w, this.h);
@@ -1013,8 +1084,12 @@ export class Fx {
     if (!sc.grownAt && p >= 1) {
       sc.grownAt = now;
       if (this.onGrowDone) { const d = this.onGrowDone; this.onGrowDone = null; d(); }
-      // 长成之后来一阵风：吹走一部分叶子，露出枝干（像参考站那样）
-      if (sc.fromHeap && !this.reduce && !sc.blownAt) this.startBreeze(sc);
+      // 长成之后来一阵风：堆里长出的树吹走一部分叶子，别的树也随风起伏一下
+      if (!this.reduce && !sc.gustDone) {
+        sc.gustDone = true;
+        if (sc.fromHeap) this.startBreeze(sc);
+        else this.gust(sc.gustK || .8);
+      }
     }
     const pulse = sc.grownAt ? 1 : 0;
 
@@ -1023,8 +1098,6 @@ export class Fx {
     ctx.beginPath();
     ctx.ellipse(sc.baseX, sc.baseY + 4, sc.fromHeap ? 44 : 30, sc.fromHeap ? 8 : 6, 0, 0, 7);
     ctx.fill();
-
-    this.drawDust(now, ctx);
 
     // 树干 / 枝：生长时一笔笔描，长完就贴一张烘焙好的位图，省掉几千次 fillRect
     if (p >= 1) {
@@ -1050,9 +1123,11 @@ export class Fx {
 
     // 叶（一部分画在卡片前面，让信像被叶子包住）
     const T = this.reduce ? 0 : this.time;
-    // 风不是匀速的：给摆动加一层很慢的强弱变化，整棵树就有了呼吸
-    const gust = .72 + .28 * Math.sin(T * .37) + .18 * Math.sin(T * .13 + 1.1);
-    const sway = Math.sin(T * .9) * .9 * gust;
+    // 风走“基线轻摆 / 阵风包络”：windStrength() 在轻摆时约 0.86，阵风峰值约 2.0
+    const wind = this.wind;
+    const strength = this.reduce ? 0 : this.windStrength();
+    const sway = this.reduce ? 0 : Math.sin(wind.phase) * .9 * strength + Math.sin(wind.phase * 2.3 + 1.1) * .14 * wind.current;
+    const bob = this.reduce ? 0 : .42 + wind.current * .8;
 
     // 生长时沿枝条尖端冒出的微光
     if (p < 1 && !this.reduce) {
@@ -1077,13 +1152,22 @@ export class Fx {
       c2.fillStyle = b.c;
       const ampK = b.front ? 1.7 : 1;
       for (const l of b.list) {
-        if (p <= l.t || l.blown) { l._s = 0; continue; }
-        const pop = l.fly ? 1 : clamp((p - l.t) / .08);
-        const s = Math.round(l.s * (0.5 + pop * .5));
-        // 前面的叶子摆幅更大，前后层就有了视差
+        const age = p - l.t;
+        if (age <= 0 || l.blown) { l._s = 0; continue; }
+        let pop;
+        if (l.fly) pop = 1;
+        else {
+          const k = clamp(age / (l.dur || .08));
+          pop = easeOut(k);
+          // 前层稍微弹一下，后层安静地长出来
+          if (l.front && k < 1) pop *= 1 + Math.sin(k * Math.PI) * .35;
+        }
+        const s = Math.round(l.s * (.5 + pop * .5));
+        // 前面的叶子摆幅更大、频率各异，前后层就有了视差
         const amp = l.amp * ampK;
-        const x = Math.round(l.x + Math.sin(T * 1.1 + l.ph) * amp * sway);
-        const y = Math.round(l.y + Math.cos(T * .8 + l.ph) * amp * .6 * gust);
+        const fr = l.freq || 1;
+        const x = Math.round(l.x + Math.sin(T * 1.1 * fr + l.ph) * amp * sway);
+        const y = Math.round(l.y + Math.cos(T * .8 * fr + l.ph) * amp * .6 * bob);
         l._x = x; l._y = y; l._s = s;
         c2.fillRect(x, y, s * 2, s * 2);
       }
@@ -1147,7 +1231,8 @@ export class Fx {
       const l = this.leaves[i];
       l.vy += .012;
       l.y += l.vy;
-      l.x += Math.sin(T * 1.4 + l.ph) * .8;
+      const wk = this.reduce ? 1 : this.windStrength();
+      l.x += Math.sin(T * 1.4 + l.ph) * .8 * wk;
       ctx.fillStyle = l.c;
       // 翻面时看起来是一窄一宽
       ctx.fillRect(l.x, l.y, Math.sin(T * 2.2 + l.ph) > 0 ? 3 : 2, 3);
@@ -1164,40 +1249,39 @@ export class Fx {
     }
   }
 
-  /* 土丘碎片：还在堆里 / 正在飞向树冠 / 落到地面 / 随风散掉 */
+  /* 土丘碎片按生命周期推进：
+     heap（还在堆里等）→ flying（飞向树冠，到点变 canopy 交给叶子）
+                          → ground（落到树根旁）/ vanish（淡出成 gone） */
   drawHeapShards(now, ctx, t) {
     const shards = this.shards;
     if (!shards) return;
     for (let i = 0; i < shards.length; i++) {
       const s = shards[i];
-      if (s.state !== 2) continue;
+      if (s.life === 'canopy' || s.life === 'gone' || s.life === 'queued' || s.life === 'falling') continue;
       let x = s.x, y = s.y, sz = s.sz, alpha = 1;
       let col = s.color;
-      const f = s.fly;
-      if (f) {
+
+      if (s.life === 'flying') {
+        const f = s.fly;
         const age = t - f.delay;
         if (age <= 0) {
           // 还在堆里等着被吸走
-        } else if (age < f.dur) {
+        } else if (age >= f.dur) {
+          s.life = 'canopy';
+          continue;
+        } else {
           const k = easeInOut(clamp(age / f.dur));
           const u = 1 - k;
           x = u * u * s.x + 2 * u * k * f.cx + k * k * f.tx;
           y = u * u * s.y + 2 * u * k * f.cy + k * k * f.ty;
           sz = lerp(s.sz, f.s1, k);
-          if (k > .55) {
-            const m = (k - .55) / .45;
-            col = 'rgb(' + Math.round(f.c0[0] + (f.c1[0] - f.c0[0]) * m) + ',' +
-              Math.round(f.c0[1] + (f.c1[1] - f.c0[1]) * m) + ',' +
-              Math.round(f.c0[2] + (f.c1[2] - f.c0[2]) * m) + ')';
-          }
+          if (k > .55) col = mixRgbString(f.c0, f.c1, (k - .55) / .45);
           const wv = sz * (.42 + .58 * Math.abs(Math.cos(age * 10.5 + f.ph)));
           ctx.fillStyle = col;
           ctx.fillRect(Math.round(x - wv / 2), Math.round(y - sz / 2), Math.max(1, Math.ceil(wv)), Math.max(1, Math.round(sz)));
           continue;
-        } else {
-          continue; // 已经落在树冠上，由叶子接管
         }
-      } else if (s.ground) {
+      } else if (s.life === 'ground') {
         const g = s.ground;
         const k = easeInOut(clamp((t - g.delay) / g.dur));
         if (k > 0) {
@@ -1205,11 +1289,11 @@ export class Fx {
           y = lerp(s.y, g.ty, k) - Math.sin(k * Math.PI) * g.cp;
           sz = s.sz * lerp(1, .92, k);
         }
-      } else if (s.vanish) {
+      } else if (s.life === 'vanish') {
         const v = s.vanish;
         const age = t - v.delay;
         if (age >= 0) {
-          if (age >= v.dur) continue;
+          if (age >= v.dur) { s.life = 'gone'; continue; }
           const k = easeOut(clamp(age / v.dur));
           y -= k * 48;
           sz *= (1 - k * .82);
@@ -1267,28 +1351,6 @@ export class Fx {
     }
     sc.trunk = off;
     sc.trunkBox = { x: minX, y: minY, w: bw, h: bh };
-  }
-
-  /* 纸屑落定后扬起的细尘：按出生时间直接算位置，不需要逐帧累积 */
-  drawDust(now, ctx) {
-    if (!this.dust.length) return;
-    let left = 0;
-    for (const d of this.dust) {
-      const age = (now - d.t0) / 1000;
-      if (age < 0) { left++; continue; }
-      if (age > 1.3) continue;
-      left++;
-      const k = age / 1.3;
-      ctx.globalAlpha = (1 - k) * .55;
-      ctx.fillStyle = d.c;
-      ctx.fillRect(
-        Math.round(d.x + d.vx * age + Math.sin(age * 2.2 + d.x) * 4),
-        Math.round(d.y + d.vy * age + 16 * age * age),
-        d.s, d.s
-      );
-    }
-    ctx.globalAlpha = 1;
-    if (!left) this.dust = [];
   }
 
   pixelLine(ctx, x1, y1, x2, y2, w) {

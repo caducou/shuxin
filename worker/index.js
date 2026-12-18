@@ -1879,7 +1879,7 @@ function managePage(id) {
   <button class="ghost" id="back">回到首页</button>
   <p class="msg" id="msg"></p>
 </div>
-<script src="/js/manage.js?v=30"></script>
+<script src="/js/manage.js?v=31"></script>
 </body></html>`;
   return new Response(html, {
     headers: {
