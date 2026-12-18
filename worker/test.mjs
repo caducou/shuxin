@@ -26,11 +26,27 @@ class MemKV {
     const e = this.map.get(key);
     return e ? { value: e.value, metadata: e.metadata } : { value: null, metadata: null };
   }
-  async list({ prefix = '' } = {}) {
-    const keys = [...this.map.keys()]
+  async delete(key) {
+    this.map.delete(key);
+    this.expiry.delete(key);
+  }
+  async list({ prefix = '', limit = 1000, cursor } = {}) {
+    const all = [...this.map.keys()]
       .filter(k => k.startsWith(prefix))
-      .map(name => ({ name, metadata: this.map.get(name).metadata }));
-    return { keys, list_complete: true };
+      .sort();
+    let start = 0;
+    if (cursor) {
+      try { start = Number(Buffer.from(cursor, 'base64url').toString('utf8')) || 0; } catch { start = 0; }
+    }
+    const slice = all.slice(start, start + limit);
+    const next = start + slice.length;
+    const complete = next >= all.length;
+    const res = {
+      keys: slice.map(name => ({ name, metadata: this.map.get(name).metadata })),
+      list_complete: complete,
+    };
+    if (!complete) res.cursor = Buffer.from(String(next), 'utf8').toString('base64url');
+    return res;
   }
 }
 
@@ -277,6 +293,356 @@ async function testRateLimit() {
   await eq(c.data.error, 'rate_limited', '限流错误码');
 }
 
+
+/* ---------- 管理员后台 ---------- */
+const ADMIN_PASS = 'test-admin-pass-只用于本地单测';
+
+async function adminEnv(over = {}) {
+  const env = makeEnv({ RATE_LIMIT: '500', ...over });
+  env.ADMIN_PASSWORD_HASH = await (async () => {
+    const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(ADMIN_PASS));
+    return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('');
+  })();
+  return env;
+}
+
+async function loginAdmin(env, password = ADMIN_PASS, headers = {}) {
+  const res = await call(env, '/admin/api/login', { method: 'POST', body: { password }, headers });
+  const setCookie = res.headers.get('set-cookie') || '';
+  return { res, data: await res.clone().json().catch(() => null), cookie: setCookie.split(';')[0] };
+}
+
+function adminHeaders(cookie) {
+  return cookie ? { cookie } : {};
+}
+
+async function testAdminAuth() {
+  const env = await adminEnv();
+  const { data } = await create(env);
+  const id = data.id;
+
+  // 未登录：页面与接口都拒绝
+  for (const [path, method] of [
+    ['/admin', 'GET'],
+    ['/admin/api/letters', 'GET'],
+    ['/admin/api/stats', 'GET'],
+    ['/admin/api/audit', 'GET'],
+    ['/admin/api/letters/' + id, 'GET'],
+    ['/admin/api/letters/' + id + '/revoke', 'POST'],
+    ['/admin/api/letters/' + id + '/flag', 'POST'],
+    ['/admin/api/letters/' + id + '/note', 'POST'],
+  ]) {
+    const res = await call(env, path, { method, body: method === 'POST' ? { risk: 'high' } : undefined });
+    await eq(res.status, 401, `未登录 ${method} ${path} 应 401`);
+  }
+  const loginPageRes = await call(env, '/admin');
+  const html = await loginPageRes.text();
+  ok(html.includes('监管后台') && !html.includes(id), '未登录只能拿到登录页，不含信件数据');
+  await eq(loginPageRes.headers.get('x-robots-tag'), 'noindex, nofollow', '后台页 X-Robots-Tag');
+  await eq(loginPageRes.headers.get('x-frame-options'), 'DENY', '后台页 x-frame-options');
+
+  // 没有配置管理员凭证时登录返回 503，而不是放行
+  const bare = makeEnv();
+  const disabled = await loginAdmin(bare);
+  await eq(disabled.res.status, 503, '未配置 ADMIN_PASSWORD_HASH 应 503');
+  const barePage = await call(bare, '/admin');
+  await eq(barePage.status, 401, '未配置时后台页面仍不可进');
+
+  // 普通管理密钥不能进后台
+  const ownerTry = await call(env, '/admin/api/letters/' + id + '/revoke', {
+    method: 'POST', body: { key: data.key }, headers: { cookie: 'shuxin_admin=' + data.key },
+  });
+  await eq(ownerTry.status, 401, 'ownerKey 不能冒充管理员会话');
+
+  // 登录成功
+  const good = await loginAdmin(env);
+  await eq(good.res.status, 200, '正确密码登录应 200');
+  ok(good.cookie.startsWith('shuxin_admin='), '登录应下发 HttpOnly 会话 cookie');
+  const sc = good.res.headers.get('set-cookie') || '';
+  ok(/HttpOnly/i.test(sc) && /SameSite=Strict/i.test(sc) && /Path=\/admin/i.test(sc), 'cookie 带 HttpOnly / SameSite / Path 限制');
+  const me = await call(env, '/admin/api/stats', { headers: adminHeaders(good.cookie) });
+  await eq(me.status, 200, '带会话访问后台接口应 200');
+
+  // 退出后会话失效
+  const out = await call(env, '/admin/api/logout', { method: 'POST', body: {}, headers: adminHeaders(good.cookie) });
+  await eq(out.status, 200, '退出登录应 200');
+  ok(/Max-Age=0/.test(out.headers.get('set-cookie') || ''), '退出应清除 cookie');
+
+  // 非法/篡改 token 拒绝
+  const forged = await call(env, '/admin/api/stats', { headers: { cookie: good.cookie + 'x' } });
+  await eq(forged.status, 401, '篡改会话 token 应 401');
+}
+
+async function testAdminLoginRateLimit() {
+  const env = await adminEnv();
+  const ip = { 'cf-connecting-ip': '203.0.113.9' };
+  for (let i = 0; i < 5; i++) {
+    const r = await loginAdmin(env, 'wrong-' + i, ip);
+    await eq(r.res.status, 401, `第 ${i + 1} 次错密码应 401`);
+  }
+  const blocked = await loginAdmin(env, 'wrong-again', ip);
+  await eq(blocked.res.status, 429, '连续错 5 次后应 429');
+  await eq(blocked.data.error, 'rate_limited', '限流错误码');
+  // 换一个 IP 还能正常登录（限流按 IP 隔离）
+  const other = await loginAdmin(env, ADMIN_PASS, { 'cf-connecting-ip': '203.0.113.10' });
+  await eq(other.res.status, 200, '其他 IP 不受影响');
+  // 失败审计
+  const audits = await call(env, '/admin/api/audit?action=admin_login_failed', { headers: adminHeaders(other.cookie) });
+  const items = (await audits.json()).items;
+  ok(items.length >= 6, '登录失败应写审计日志');
+}
+
+async function testAdminLettersAndDetail() {
+  const env = await adminEnv();
+  const plain = await create(env, { to: '小满', from: '阿树', m: '海边的夕阳落在你肩上。' });
+  const sealed = JSON.stringify({ v: 1, enc: 1, s: 'salt', i: 'iv', d: 'SECRET_CIPHERTEXT' });
+  const encRes = await call(env, '/api/letters', {
+    method: 'POST', body: { payload: sealed, enc: 1, expires: '1d', theme: 'snow' },
+  });
+  const encId = (await encRes.json()).id;
+  const { cookie } = await loginAdmin(env);
+  const H = adminHeaders(cookie);
+
+  // 列表
+  const listRes = await call(env, '/admin/api/letters', { headers: H });
+  await eq(listRes.status, 200, '后台列表应 200');
+  const list = await listRes.json();
+  await eq(list.items.length, 2, '列表应包含两封信');
+  const plainRow = list.items.find(x => x.id === plain.data.id);
+  const encRow = list.items.find(x => x.id === encId);
+  ok(plainRow && plainRow.to === '小满' && plainRow.from === '阿树' && plainRow.snippet.includes('海边的夕阳'), '未加密信件列表带收件人/署名/摘要');
+  ok(encRow && encRow.encrypted && encRow.to === '' && encRow.from === '' && encRow.snippet === '', '加密信件列表不泄露收件人/署名/摘要');
+  ok(!JSON.stringify(list).includes('SECRET_CIPHERTEXT'), '列表不含密文正文');
+
+  // 未加密详情含正文
+  const d1 = await (await call(env, '/admin/api/letters/' + plain.data.id, { headers: H })).json();
+  ok(d1.body.includes('海边的夕阳落在你肩上'), '未加密详情应展示正文');
+  await eq(d1.encrypted, false, '未加密标记');
+  ok(d1.hasPhoto === false, '无照片标记');
+
+  // 加密详情不解密、不返回正文/密文
+  const encDetailRes = await call(env, '/admin/api/letters/' + encId, { headers: H });
+  const d2 = await encDetailRes.json();
+  await eq(d2.encrypted, true, '加密详情 encrypted=true');
+  await eq(d2.body, null, '加密详情不展示正文');
+  await eq(d2.hasCiphertext, true, '加密详情说明密文存在');
+  ok(!JSON.stringify(d2).includes('SECRET_CIPHERTEXT'), '加密详情不返回密文内容');
+  ok(d2.message.includes('已加密'), '加密详情给出提示');
+
+  // 公开页面/管理接口不泄露后台字段（风险/备注）
+  await call(env, '/admin/api/letters/' + plain.data.id + '/flag', { method: 'POST', body: { risk: 'high' }, headers: H });
+  await call(env, '/admin/api/letters/' + plain.data.id + '/note', { method: 'POST', body: { note: '内部备注-不能外泄' }, headers: H });
+  const page = await (await call(env, '/s/' + plain.data.id)).text();
+  const pub = await (await call(env, '/api/letters/' + plain.data.id)).text();
+  const meta = (await call(env, '/api/letters/' + plain.data.id)).headers.get('x-letter-meta') || '';
+  const ownerM = await (await call(env, '/api/letters/' + plain.data.id + '/manage', { method: 'POST', body: { key: plain.data.key } })).text();
+  ok(!page.includes('内部备注') && !page.includes('high') && !page.includes('flagged'), '公开页面不泄露风险/备注');
+  ok(!ownerM.includes('内部备注') && !ownerM.includes('risk'), '写信人管理接口不泄露风险/备注');
+  ok(!decodeURIComponent(meta).includes('risk') && !pub.includes('内部备注'), '公开读取不泄露后台字段');
+}
+
+async function testAdminRevokeFlagNoteAudit() {
+  const env = await adminEnv();
+  const { data } = await create(env);
+  const id = data.id;
+  const { cookie } = await loginAdmin(env);
+  const H = adminHeaders(cookie);
+
+  // 标记风险 + 备注
+  const flagged = await call(env, '/admin/api/letters/' + id + '/flag', {
+    method: 'POST', body: { risk: 'high' }, headers: H,
+  });
+  await eq(flagged.status, 200, '标记风险应 200');
+  const badRisk = await call(env, '/admin/api/letters/' + id + '/flag', {
+    method: 'POST', body: { risk: 'extreme' }, headers: H,
+  });
+  await eq(badRisk.status, 400, '非法风险等级应 400');
+
+  const noted = await call(env, '/admin/api/letters/' + id + '/note', {
+    method: 'POST', body: { note: '含违规内容，已核实' }, headers: H,
+  });
+  await eq(noted.status, 200, '保存备注应 200');
+  const longNote = await call(env, '/admin/api/letters/' + id + '/note', {
+    method: 'POST', body: { note: 'x'.repeat(1001) }, headers: H,
+  });
+  await eq(longNote.status, 400, '超长备注应 400');
+
+  const detail = await (await call(env, '/admin/api/letters/' + id, { headers: H })).json();
+  await eq(detail.risk, 'high', '详情反映风险等级');
+  await eq(detail.adminNote, '含违规内容，已核实', '详情反映后台备注');
+  ok(detail.flaggedAt > 0, '记录风险标记时间');
+
+  // 管理员撤回 → 公开短链 revoked
+  const rev = await call(env, '/admin/api/letters/' + id + '/revoke', { method: 'POST', body: {}, headers: H });
+  await eq(rev.status, 200, '管理员撤回应 200');
+  const pub = await call(env, '/api/letters/' + id);
+  await eq(pub.status, 410, '管理员撤回后公开短链 410');
+  await eq((await pub.json()).error, 'revoked', '公开短链错误码 revoked');
+  const ownerRead = await call(env, '/api/letters/' + id + '/opened', { method: 'POST' });
+  await eq(ownerRead.status, 410, '撤回后打开上报也 410');
+
+  // 撤回永久信也有 TTL
+  const never = await create(env, {}, { expires: 'never' });
+  await call(env, '/admin/api/letters/' + never.data.id + '/revoke', { method: 'POST', body: {}, headers: H });
+  ok(env.LETTERS.expiry.get('letter:' + never.data.id) > Math.floor(Date.now() / 1000), '管理员撤回永久信也设 30 天 TTL');
+
+  // 审计日志：撤回、标记风险、添加备注都在
+  const auditRes = await call(env, '/admin/api/audit?limit=100', { headers: H });
+  await eq(auditRes.status, 200, '审计日志接口应 200');
+  const items = (await auditRes.json()).items;
+  const acts = items.map(x => x.action);
+  ok(acts.includes('admin_login_success'), '审计含登录成功');
+  ok(acts.includes('letter_flagged'), '审计含标记风险');
+  ok(acts.includes('note_added'), '审计含添加备注');
+  ok(acts.includes('letter_revoked_by_admin'), '审计含管理员撤回');
+  const revAudit = items.find(x => x.action === 'letter_revoked_by_admin' && x.letterId === id);
+  ok(revAudit && revAudit.result === 'ok' && revAudit.admin === 'admin' && revAudit.time > 0, '审计记录含操作人/结果/时间');
+  const filtered = await (await call(env, '/admin/api/audit?letterId=' + id, { headers: H })).json();
+  ok(filtered.items.every(x => x.letterId === id), '审计可按信件 ID 过滤');
+  const byAction = await (await call(env, '/admin/api/audit?action=note_added', { headers: H })).json();
+  ok(byAction.items.length >= 1 && byAction.items.every(x => x.action === 'note_added'), '审计可按操作类型过滤');
+}
+
+async function testAdminFiltersAndStats() {
+  const env = await adminEnv();
+  const a = await create(env, { to: '小满', from: '阿树', m: '夕阳' }, { theme: 'maple' });
+  const b = await create(env, { to: '阿橙', from: '阿树', m: '初雪' }, { theme: 'snow' });
+  const sealed = JSON.stringify({ v: 1, enc: 1, s: 'a', i: 'b', d: 'c' });
+  const encId = (await (await call(env, '/api/letters', {
+    method: 'POST', body: { payload: sealed, enc: 1, expires: '7d', theme: 'wave' },
+  })).json()).id;
+  const { cookie } = await loginAdmin(env);
+  const H = adminHeaders(cookie);
+
+  const byTo = await (await call(env, '/admin/api/letters?to=小满', { headers: H })).json();
+  ok(byTo.items.length === 1 && byTo.items[0].id === a.data.id, '按收件人筛选');
+  const byFrom = await (await call(env, '/admin/api/letters?from=' + encodeURIComponent('阿树'), { headers: H })).json();
+  await eq(byFrom.items.length, 2, '按署名筛选');
+  const byTheme = await (await call(env, '/admin/api/letters?theme=wave', { headers: H })).json();
+  ok(byTheme.items.length === 1 && byTheme.items[0].id === encId, '按主题筛选');
+  const byEnc = await (await call(env, '/admin/api/letters?encrypted=1', { headers: H })).json();
+  ok(byEnc.items.length === 1 && byEnc.items[0].id === encId, '按是否加密筛选');
+  const byQ = await (await call(env, '/admin/api/letters?q=初雪', { headers: H })).json();
+  ok(byQ.items.length === 1 && byQ.items[0].id === b.data.id, '按关键词搜索摘要');
+  const byIdQ = await (await call(env, '/admin/api/letters?q=' + a.data.id, { headers: H })).json();
+  ok(byIdQ.items.length === 1 && byIdQ.items[0].id === a.data.id, '按 ID 搜索');
+
+  await call(env, '/admin/api/letters/' + b.data.id + '/flag', { method: 'POST', body: { risk: 'high' }, headers: H });
+  await call(env, '/admin/api/letters/' + b.data.id + '/revoke', { method: 'POST', body: {}, headers: H });
+  const byRisk = await (await call(env, '/admin/api/letters?risk=high', { headers: H })).json();
+  ok(byRisk.items.length === 1 && byRisk.items[0].id === b.data.id, '按风险等级筛选');
+  const byRev = await (await call(env, '/admin/api/letters?status=revoked', { headers: H })).json();
+  ok(byRev.items.length === 1 && byRev.items[0].status === 'revoked', '按撤回状态筛选');
+  const byNormal = await (await call(env, '/admin/api/letters?status=normal', { headers: H })).json();
+  await eq(byNormal.items.length, 2, '按正常状态筛选');
+
+  // 时间筛选（现在之前都有）
+  const now = Math.floor(Date.now() / 1000);
+  const bySince = await (await call(env, '/admin/api/letters?since=' + (now - 3600), { headers: H })).json();
+  await eq(bySince.items.length, 3, '按创建时间筛选');
+  const byFuture = await (await call(env, '/admin/api/letters?since=' + (now + 3600), { headers: H })).json();
+  await eq(byFuture.items.length, 0, '未来时间筛选为空');
+
+  // 统计
+  const stats = await (await call(env, '/admin/api/stats', { headers: H })).json();
+  await eq(stats.total, 3, '统计总数');
+  await eq(stats.plain, 2, '统计未加密数');
+  await eq(stats.encrypted, 1, '统计加密数');
+  await eq(stats.revoked, 1, '统计撤回数');
+  await eq(stats.highRisk, 1, '统计高风险数');
+  ok(stats.latestCreated > 0, '统计最近创建时间');
+  // 打开一次后最近访问时间更新
+  await call(env, '/api/letters/' + a.data.id + '/opened', { method: 'POST' });
+  const stats2 = await (await call(env, '/admin/api/stats', { headers: H })).json();
+  ok(stats2.latestAccessed > 0, '统计最近访问时间');
+}
+
+async function testAdminLegacyAndPagination() {
+  const env = await adminEnv();
+
+  // 旧信：没有 admin:meta / admin:idx，后台详情与列表都不报错
+  const legacy = await create(env, { to: '旧人', from: '旧树', m: '旧信正文' });
+  const lid = legacy.data.id;
+  env.LETTERS.map.delete('admin:meta:' + lid);
+  for (const k of [...env.LETTERS.map.keys()]) if (k.startsWith('admin:idx:') && k.endsWith(':' + lid)) env.LETTERS.map.delete(k);
+  await env.LETTERS.delete('admin:booted');
+
+  const { cookie } = await loginAdmin(env);
+  const H = adminHeaders(cookie);
+
+  const detail = await call(env, '/admin/api/letters/' + lid, { headers: H });
+  await eq(detail.status, 200, '旧信详情不报错');
+  const dj = await detail.json();
+  ok(dj.body === '旧信正文' && dj.to === '旧人' && dj.from === '旧树', '旧信详情回退到原 metadata');
+  await eq(dj.risk, 'none', '旧信默认风险 none');
+  await eq(dj.adminNote, '', '旧信默认备注为空');
+
+  const list = await (await call(env, '/admin/api/letters', { headers: H })).json();
+  ok(list.items.some(x => x.id === lid), '旧信列表触发补索引后可列出');
+  ok(await env.LETTERS.get('admin:meta:' + lid), '补索引后写入 admin:meta');
+  ok(await env.LETTERS.get('admin:booted'), '写 admin:booted 标记');
+
+  // 分页：新建 25 封，10 条一页，按创建时间倒序且不重不漏
+  for (let i = 0; i < 25; i++) {
+    await create(env, { to: '分页' + i, from: '测试', m: '第 ' + i + ' 封' });
+  }
+  // 为了保证时间戳可区分，给 index key 时间戳按顺序补一下（KV 只有秒级）
+  const seen = [];
+  let cursor = null;
+  let pages = 0;
+  do {
+    const q = '/admin/api/letters?limit=10&from=' + encodeURIComponent('测试') + (cursor ? '&cursor=' + encodeURIComponent(cursor) : '');
+    const page = await (await call(env, q, { headers: H })).json();
+    ok(page.items.length <= 10 || pages === 0, '每页不超过 limit');
+    for (const it of page.items) seen.push(it.id);
+    cursor = page.nextCursor;
+    pages++;
+  } while (cursor && pages < 10);
+  await eq(seen.length, 25, '分页遍历拿全 25 封');
+  await eq(new Set(seen).size, 25, '分页无重复');
+  await eq(pages, 3, '25 条 10 条一页应为 3 页');
+  // 时间倒序（同一秒内不强行断言顺序，只检查相邻时间不增）
+  for (let i = 1; i < seen.length; i++) {
+    const prev = (await call(env, '/admin/api/letters/' + seen[i - 1], { headers: H }));
+    const cur = (await call(env, '/admin/api/letters/' + seen[i], { headers: H }));
+    const pj = await prev.json(), cj = await cur.json();
+    ok(pj.createdAt >= cj.createdAt, '列表按创建时间倒序');
+  }
+}
+
+async function testAdminXssAndLeak() {
+  const env = await adminEnv();
+  const evil = '<img src=x onerror=alert(1)>';
+  const payload = JSON.stringify({ v: 1, t: 'leaves', to: evil, from: '" onmouseover="x', m: evil + ' 正文' });
+  const created = await (await call(env, '/api/letters', {
+    method: 'POST', body: { payload, enc: 0, expires: '30d', theme: 'leaves' },
+  })).json();
+  const id = created.id;
+  const { cookie } = await loginAdmin(env);
+  const H = adminHeaders(cookie);
+
+  // 后台页面本身是静态壳：不内嵌任何信件数据，数据全靠 textContent 渲染
+  const pageRes = await call(env, '/admin', { headers: H });
+  await eq(pageRes.status, 200, '登录后 /admin 应 200');
+  const pageHtml = await pageRes.text();
+  ok(!pageHtml.includes(evil), '后台页面不内嵌未转义的用户内容');
+  ok(!pageHtml.includes('innerHTML'), '后台页面不使用 innerHTML 注入数据');
+  ok(pageHtml.includes('textContent'), '后台页面用 textContent 渲染');
+  await eq(pageRes.headers.get('x-robots-tag'), 'noindex, nofollow', '后台页带 noindex, nofollow');
+  const csp = pageRes.headers.get('content-security-policy') || '';
+  ok(csp.includes('default-src') && csp.includes('nonce-'), '后台页带 CSP 与脚本 nonce');
+  // 普通信件页面没有管理员入口
+  const plainPage = await (await call(env, '/s/' + id)).text();
+  ok(!plainPage.includes('/admin'), '公开信件页不出现后台路径');
+  const home = await (await call(env, '/')).text();
+  ok(!home.includes('/admin') && !home.includes('ADMIN_PASSWORD'), '公开静态页不含后台信息');
+
+  // 接口返回原始字符串（前端 textContent 渲染），且不把 HTML 当页面返回
+  const detail = await (await call(env, '/admin/api/letters/' + id, { headers: H })).json();
+  ok(typeof detail.body === 'string' && detail.body.includes(evil), '详情原样返回字符串，由前端安全渲染');
+  await eq((await call(env, '/admin/api/letters/' + id)).headers.get('content-type'), 'application/json; charset=utf-8', '后台接口只返回 JSON');
+}
+
 /* ---------- 跑 ---------- */
 const suites = [
   ['有效期白名单', testExpires],
@@ -287,6 +653,13 @@ const suites = [
   ['撤回 TTL', testRevokeTTL],
   ['OG 与安全头', testOgAndAssets],
   ['限流', testRateLimit],
+  ['后台认证', testAdminAuth],
+  ['后台登录限流', testAdminLoginRateLimit],
+  ['后台列表与详情', testAdminLettersAndDetail],
+  ['后台撤回/风险/备注/审计', testAdminRevokeFlagNoteAudit],
+  ['后台筛选与统计', testAdminFiltersAndStats],
+  ['旧信兼容与分页', testAdminLegacyAndPagination],
+  ['后台 XSS 与泄露检查', testAdminXssAndLeak],
 ];
 
 for (const [name, fn] of suites) {

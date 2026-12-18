@@ -1,7 +1,10 @@
 /* 见信如树 — Cloudflare Worker
    信件存在 KV（gzip 压缩后的 JSON），短链 /s/:id 打开；
    可选密码走浏览器端 AES-GCM，服务端只保存密文；
-   有效期、撤回、访问次数都在这里判断。 */
+   有效期、撤回、访问次数都在这里判断。
+   管理员后台挂在 /admin，凭证来自 Worker Secret，不进入仓库与公开页面。 */
+
+import { loginPage, adminPage } from './admin-page.js';
 
 const ID_ALPHABET = '23456789abcdefghijkmnpqrstuvwxyz';
 const EXPIRES = { '1d': 86400, '7d': 604800, '30d': 2592000, never: null };
@@ -11,12 +14,39 @@ const MAX_VIEWS = 99;            // "最多打开 N 次"的上限
 const RATE_LIMIT = 15;           // 同一 IP 每小时最多创建 15 封
 const KEEP_AFTER_EXPIRY = 30 * 86400;
 
+/* 管理员后台 */
+const RISK_LEVELS = new Set(['none', 'low', 'medium', 'high']);
+const ADMIN_COOKIE = 'shuxin_admin';
+const ADMIN_SESSION_TTL = 3600;          // 后台会话 1 小时
+const ADMIN_FAIL_LIMIT = 5;              // 同一 IP 连续输错 5 次
+const ADMIN_FAIL_WINDOW = 900;           // 锁 15 分钟
+const ADMIN_AUDIT_TTL = 180 * 86400;     // 审计日志保留 180 天
+const MAX_NOTE = 1000;
+const MAX_UA = 256;
+
 const json = (obj, status = 200, extra = {}) => new Response(JSON.stringify(obj), {
   status,
   headers: {
     'content-type': 'application/json; charset=utf-8',
     'cache-control': 'no-store',
     'x-content-type-options': 'nosniff',
+    ...extra,
+  },
+});
+
+const ADMIN_HEADERS = {
+  'cache-control': 'no-store',
+  'x-robots-tag': 'noindex, nofollow',
+  'referrer-policy': 'no-referrer',
+  'x-content-type-options': 'nosniff',
+  'x-frame-options': 'DENY',
+};
+
+const adminJson = (obj, status = 200, extra = {}) => new Response(JSON.stringify(obj), {
+  status,
+  headers: {
+    'content-type': 'application/json; charset=utf-8',
+    ...ADMIN_HEADERS,
     ...extra,
   },
 });
@@ -38,9 +68,40 @@ async function sha256hex(str) {
   return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('');
 }
 
+async function hashShort(str) {
+  return (await sha256hex(String(str == null ? '' : str))).slice(0, 32);
+}
+
+function bufToB64u(bytes) {
+  let bin = '';
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function b64uToBytes(str) {
+  const pad = str.length % 4 ? '='.repeat(4 - (str.length % 4)) : '';
+  const bin = atob(str.replace(/-/g, '+').replace(/_/g, '/') + pad);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+/* 长度固定时逐字符异或，避免比较耗时泄露前缀 */
+function timingSafeEqual(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+
 async function gzip(str) {
   const stream = new Blob([new TextEncoder().encode(str)]).stream().pipeThrough(new CompressionStream('gzip'));
   return new Response(stream).arrayBuffer();
+}
+
+async function gunzipText(buf) {
+  const stream = new Response(buf).body.pipeThrough(new DecompressionStream('gzip'));
+  return await new Response(stream).text();
 }
 
 async function readJson(req) {
@@ -86,6 +147,154 @@ async function metaOf(env, id) {
   // 早期创建的信没有 meta:<id>，退回 KV 元数据（会顺带读正文，只发生在旧链接上）
   const got = await env.LETTERS.getWithMetadata('letter:' + id, 'arrayBuffer');
   return got.metadata || null;
+}
+
+/* ---------- 后台元数据与索引 ----------
+   admin:meta:<id>   完整后台记录（风险、备注、哈希等）
+   admin:idx:<倒序时间>:<id>   列表索引；key 字典序升序 = 创建时间倒序，
+                      KV 原生 cursor 直接可用，不用一次拉全量 */
+function indexKey(createdAt, id) {
+  const inv = String(9999999999 - (Number(createdAt) || 0)).padStart(10, '0');
+  return 'admin:idx:' + inv + ':' + id;
+}
+
+function indexMeta(rec) {
+  return {
+    i: rec.id,
+    c: rec.createdAt || 0,
+    e: rec.expiresAt == null ? null : rec.expiresAt,
+    x: rec.locked ? 1 : 0,
+    t: rec.theme || 'leaves',
+    to: rec.locked ? '' : (rec.to || ''),
+    f: rec.locked ? '' : (rec.from || ''),
+    r: rec.revoked ? 1 : 0,
+    risk: rec.risk || 'none',
+    s: rec.locked ? '' : (rec.snippet || ''),
+  };
+}
+
+function defaultAdminMeta(id, letterMeta, brief) {
+  const lm = letterMeta || {};
+  const locked = !!lm.x;
+  return {
+    id,
+    createdAt: lm.c || 0,
+    expiresAt: lm.e == null ? null : lm.e,
+    revoked: !!lm.r,
+    locked,
+    theme: lm.t || (brief && brief.t) || 'leaves',
+    to: locked ? '' : (lm.to || (brief && brief.to) || ''),
+    from: locked ? '' : (lm.f || (brief && brief.f) || ''),
+    snippet: locked ? '' : (lm.s || (brief && brief.s) || ''),
+    viewCount: 0,
+    maxViews: lm.m == null ? null : lm.m,
+    risk: 'none',
+    adminNote: '',
+    flaggedAt: null,
+    updatedAt: null,
+    ipHash: null,
+    userAgentHash: null,
+    createdAtIso: lm.c ? new Date(lm.c * 1000).toISOString() : null,
+    reviewedAt: null,
+  };
+}
+
+async function saveAdminMeta(env, id, rec, keepOpts) {
+  const meta = indexMeta(rec);
+  const keep = keepOpts || {};
+  await Promise.all([
+    env.LETTERS.put('admin:meta:' + id, JSON.stringify(rec), keep),
+    env.LETTERS.put(indexKey(rec.createdAt, id), '', { metadata: meta, ...keep }),
+  ]);
+}
+
+/* 读后台记录；旧信没有 admin:meta 时用 letter metadata + meta:<id> 兜底，不报错 */
+async function getAdminMeta(env, id, letterMeta) {
+  const raw = await env.LETTERS.get('admin:meta:' + id);
+  if (raw) {
+    try {
+      const rec = JSON.parse(raw);
+      if (rec && typeof rec === 'object') return normalizeAdminMeta(rec, id);
+    } catch { }
+  }
+  let lm = letterMeta;
+  if (lm === undefined) {
+    const got = await env.LETTERS.getWithMetadata('letter:' + id, 'arrayBuffer');
+    if (!got.value) return null;
+    lm = got.metadata || {};
+  }
+  if (!lm) return null;
+  let brief = null;
+  const briefRaw = await env.LETTERS.get('meta:' + id);
+  if (briefRaw) { try { brief = JSON.parse(briefRaw); } catch { } }
+  return defaultAdminMeta(id, lm, brief);
+}
+
+function normalizeAdminMeta(rec, id) {
+  const out = {
+    id: rec.id || id,
+    createdAt: Number(rec.createdAt) || 0,
+    expiresAt: rec.expiresAt == null ? null : Number(rec.expiresAt),
+    revoked: !!rec.revoked,
+    locked: !!rec.locked,
+    theme: typeof rec.theme === 'string' && rec.theme ? rec.theme : 'leaves',
+    to: rec.locked ? '' : (typeof rec.to === 'string' ? rec.to : ''),
+    from: rec.locked ? '' : (typeof rec.from === 'string' ? rec.from : ''),
+    snippet: rec.locked ? '' : (typeof rec.snippet === 'string' ? rec.snippet : ''),
+    viewCount: Number(rec.viewCount) || 0,
+    maxViews: rec.maxViews == null ? null : Number(rec.maxViews),
+    risk: RISK_LEVELS.has(rec.risk) ? rec.risk : 'none',
+    adminNote: typeof rec.adminNote === 'string' ? rec.adminNote : '',
+    flaggedAt: rec.flaggedAt == null ? null : Number(rec.flaggedAt),
+    updatedAt: rec.updatedAt == null ? null : Number(rec.updatedAt),
+    ipHash: typeof rec.ipHash === 'string' ? rec.ipHash : null,
+    userAgentHash: typeof rec.userAgentHash === 'string' ? rec.userAgentHash : null,
+    createdAtIso: rec.createdAtIso || (rec.createdAt ? new Date(Number(rec.createdAt) * 1000).toISOString() : null),
+    reviewedAt: rec.reviewedAt == null ? null : Number(rec.reviewedAt),
+  };
+  return out;
+}
+
+function keepFor(rec) {
+  if (rec.revoked) return { expiration: Math.floor(Date.now() / 1000) + KEEP_AFTER_EXPIRY };
+  return rec.expiresAt ? { expiration: rec.expiresAt + KEEP_AFTER_EXPIRY } : {};
+}
+
+/* 旧信补建后台索引；只在第一次访问后台时跑一遍，之后靠 admin:booted 标记跳过 */
+async function backfillAdminIndex(env) {
+  let cursor;
+  let scanned = 0;
+  do {
+    const res = await env.LETTERS.list({ prefix: 'letter:', limit: 100, cursor });
+    const keys = (res && res.keys) || [];
+    for (const k of keys) {
+      const id = k.name.slice('letter:'.length);
+      if (!/^[a-z0-9]{6,16}$/.test(id)) continue;
+      const exists = await env.LETTERS.get('admin:meta:' + id);
+      if (exists) continue;
+      const rec = await getAdminMeta(env, id, k.metadata || null);
+      if (!rec) continue;
+      rec.viewCount = Number(await env.LETTERS.get('views:' + id)) || 0;
+      await saveAdminMeta(env, id, rec, keepFor(rec));
+      scanned++;
+    }
+    cursor = res && !res.list_complete ? res.cursor : null;
+  } while (cursor);
+  await env.LETTERS.put('admin:booted', '1');
+  return scanned;
+}
+
+async function ensureAdminBoot(env) {
+  const done = await env.LETTERS.get('admin:booted');
+  if (!done) await backfillAdminIndex(env);
+}
+
+/* 旧信在普通撤回 / 管理员撤回时同步状态，列表才不会过期 */
+async function syncAdminRevoked(env, id, letterMeta, keepExp) {
+  const rec = await getAdminMeta(env, id, letterMeta);
+  if (!rec) return;
+  const next = { ...rec, revoked: true, updatedAt: Math.floor(Date.now() / 1000) };
+  await saveAdminMeta(env, id, next, { expiration: keepExp });
 }
 
 /* ---------- 创建 ---------- */
@@ -140,12 +349,16 @@ async function createLetter(req, env, ctx) {
   };
 
   // 没加密时顺手留一点摘要，给社交预览和 /m 页用；加密时不碰正文
+  let to = '', from = '', snippet = '';
   if (!enc) {
     try {
       const d = JSON.parse(body.payload);
-      meta.to = String(d.to || '').slice(0, 16);
-      meta.f = String(d.from || '').slice(0, 16);
-      meta.s = String(d.m || '').replace(/\s+/g, ' ').slice(0, 48);
+      to = String(d.to || '').slice(0, 16);
+      from = String(d.from || '').slice(0, 16);
+      snippet = String(d.m || '').replace(/\s+/g, ' ').slice(0, 48);
+      meta.to = to;
+      meta.f = from;
+      meta.s = snippet;
     } catch { }
   }
 
@@ -154,9 +367,34 @@ async function createLetter(req, env, ctx) {
   const keep = expiresAt ? { expiration: expiresAt + KEEP_AFTER_EXPIRY } : {};
   const brief = { c: now, e: expiresAt, x: enc, t: theme, to: meta.to, f: meta.f, s: meta.s };
 
+  // 后台元数据：IP / UA 只存哈希，加密信不存任何正文相关字段
+  const ua = (req.headers.get('user-agent') || '').slice(0, MAX_UA);
+  const adminRec = {
+    id,
+    createdAt: now,
+    expiresAt,
+    revoked: false,
+    locked: !!enc,
+    theme,
+    to: enc ? '' : to,
+    from: enc ? '' : from,
+    snippet: enc ? '' : snippet,
+    viewCount: 0,
+    maxViews,
+    risk: 'none',
+    adminNote: '',
+    flaggedAt: null,
+    updatedAt: now,
+    ipHash: await hashShort('ip:' + ip),
+    userAgentHash: await hashShort('ua:' + ua),
+    createdAtIso: new Date(now * 1000).toISOString(),
+    reviewedAt: null,
+  };
+
   await Promise.all([
     env.LETTERS.put('letter:' + id, value, { metadata: meta, ...keep }),
     env.LETTERS.put('meta:' + id, JSON.stringify(brief), keep),
+    saveAdminMeta(env, id, adminRec, keep),
   ]);
 
   const origin = new URL(req.url).origin;
@@ -216,6 +454,8 @@ async function openLetter(id, env) {
   const next = views + 1;
   const vOpts = meta.e ? { expiration: meta.e + KEEP_AFTER_EXPIRY } : {};
   await env.LETTERS.put('views:' + id, String(next), vOpts);
+  // 给后台总览的"最近访问时间"用；不阻断主流程，失败就忽略
+  try { await env.LETTERS.put('admin:lastAccess', String(now)); } catch { }
   return json({ views: next, maxViews: meta.m });
 }
 
@@ -229,8 +469,10 @@ async function revokeLetter(id, req, env) {
 
   const opts = { metadata: { ...got.metadata, r: 1 } };
   // 永久的信撤回后也要有个清理期限，不然会一直留在 KV 里
-  opts.expiration = (got.metadata.e || Math.floor(Date.now() / 1000)) + KEEP_AFTER_EXPIRY;
+  const keepExp = (got.metadata.e || Math.floor(Date.now() / 1000)) + KEEP_AFTER_EXPIRY;
+  opts.expiration = keepExp;
   await env.LETTERS.put('letter:' + id, got.value, opts);
+  try { await syncAdminRevoked(env, id, got.metadata, keepExp); } catch { }
   return json({ ok: true });
 }
 
@@ -252,6 +494,542 @@ async function manageLetter(id, req, env) {
     revoked: !!got.metadata.r,
     locked: !!got.metadata.x,
   });
+}
+
+/* ---------- 管理员认证 ---------- */
+
+async function verifyAdminPassword(env, password) {
+  const stored = env.ADMIN_PASSWORD_HASH;
+  if (!stored || typeof stored !== 'string') return { configured: false, ok: false };
+  let expected = stored.trim().toLowerCase();
+  if (expected.startsWith('sha256:')) expected = expected.slice(7);
+  if (!/^[a-f0-9]{64}$/.test(expected)) return { configured: false, ok: false };
+  const calc = await sha256hex(String(password || ''));
+  return { configured: true, ok: timingSafeEqual(calc, expected) };
+}
+
+async function sessionKey(env) {
+  const secret = (env.ADMIN_SESSION_SECRET && String(env.ADMIN_SESSION_SECRET)) ||
+    (env.ADMIN_PASSWORD_HASH && String(env.ADMIN_PASSWORD_HASH)) || 'unconfigured';
+  return crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode('shuxin-admin-session:' + secret),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+}
+
+async function signSession(env, expTs) {
+  const payload = bufToB64u(new TextEncoder().encode(JSON.stringify({ e: expTs, n: randomHex(8) })));
+  const mac = await crypto.subtle.sign('HMAC', await sessionKey(env), new TextEncoder().encode(payload));
+  return payload + '.' + bufToB64u(new Uint8Array(mac));
+}
+
+async function verifySession(env, token) {
+  if (!token || typeof token !== 'string') return false;
+  const dot = token.indexOf('.');
+  if (dot < 1) return false;
+  const payload = token.slice(0, dot);
+  const sig = token.slice(dot + 1);
+  const mac = new Uint8Array(await crypto.subtle.sign('HMAC', await sessionKey(env), new TextEncoder().encode(payload)));
+  if (!timingSafeEqual(sig, bufToB64u(mac))) return false;
+  try {
+    const obj = JSON.parse(new TextDecoder().decode(b64uToBytes(payload)));
+    return !!(obj && typeof obj.e === 'number' && obj.e > Math.floor(Date.now() / 1000));
+  } catch {
+    return false;
+  }
+}
+
+function getCookie(req, name) {
+  const raw = req.headers.get('cookie') || '';
+  for (const part of raw.split(';')) {
+    const i = part.indexOf('=');
+    if (i < 0) continue;
+    if (part.slice(0, i).trim() === name) return part.slice(i + 1).trim();
+  }
+  return '';
+}
+
+async function isAdmin(req, env) {
+  return verifySession(env, getCookie(req, ADMIN_COOKIE));
+}
+
+function adminCookie(value, maxAge, req) {
+  const secure = new URL(req.url).protocol === 'https:' ? '; Secure' : '';
+  return ADMIN_COOKIE + '=' + value + '; Path=/admin; HttpOnly; SameSite=Strict; Max-Age=' + maxAge + secure;
+}
+
+/* ---------- 审计日志 ---------- */
+async function audit(env, entry) {
+  const now = Date.now();
+  const id = randomHex(6);
+  const rec = {
+    id,
+    letterId: entry.letterId || '',
+    action: entry.action,
+    result: entry.result || 'ok',
+    admin: 'admin',
+    time: Math.floor(now / 1000),
+    timeIso: new Date(now).toISOString(),
+    detail: entry.detail || '',
+  };
+  const key = 'audit:' + String(9999999999999 - now).padStart(13, '0') + ':' + id;
+  try {
+    await env.LETTERS.put(key, JSON.stringify(rec), {
+      metadata: { l: rec.letterId, a: rec.action, t: rec.time },
+      expirationTtl: ADMIN_AUDIT_TTL,
+    });
+  } catch { }
+}
+
+async function adminLogin(req, env) {
+  const body = await readJson(req);
+  const password = body && typeof body.password === 'string' ? body.password : '';
+  const ip = req.headers.get('cf-connecting-ip') || 'local';
+  const ipHash = await hashShort('ip:' + ip);
+  const failKey = 'admin:fail:' + ipHash;
+  const now = Math.floor(Date.now() / 1000);
+
+  let rec = null;
+  try {
+    const raw = await env.LETTERS.get(failKey);
+    if (raw) rec = JSON.parse(raw);
+  } catch { }
+
+  if (rec && Number(rec.n) >= ADMIN_FAIL_LIMIT && now < Number(rec.until || 0)) {
+    await audit(env, { action: 'admin_login_failed', result: 'rate_limited', detail: ipHash.slice(0, 8) });
+    return adminJson(
+      { error: 'rate_limited' },
+      429,
+      { 'retry-after': String(Math.max(1, Number(rec.until) - now)) }
+    );
+  }
+  if (now >= Number(rec && rec.until || 0)) rec = null;
+
+  const v = await verifyAdminPassword(env, password);
+  if (!v.configured) return adminJson({ error: 'admin_disabled' }, 503);
+
+  if (!v.ok) {
+    const n = (rec ? Number(rec.n) || 0 : 0) + 1;
+    const until = now + ADMIN_FAIL_WINDOW;
+    await env.LETTERS.put(failKey, JSON.stringify({ n, until }), { expirationTtl: ADMIN_FAIL_WINDOW });
+    await audit(env, { action: 'admin_login_failed', result: 'denied', detail: ipHash.slice(0, 8) });
+    return adminJson({ error: 'bad_credentials' }, 401);
+  }
+
+  if (rec) { try { await env.LETTERS.delete(failKey); } catch { } }
+  const exp = now + ADMIN_SESSION_TTL;
+  const token = await signSession(env, exp);
+  await audit(env, { action: 'admin_login_success', result: 'ok' });
+  return adminJson({ ok: true, expiresAt: exp }, 200, {
+    'set-cookie': adminCookie(token, ADMIN_SESSION_TTL, req),
+  });
+}
+
+/* ---------- 后台页面 ---------- */
+function adminHtml(html, status, nonce) {
+  return new Response(html, {
+    status,
+    headers: {
+      'content-type': 'text/html; charset=utf-8',
+      ...ADMIN_HEADERS,
+      'content-security-policy':
+        "default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-" + nonce + "'; " +
+        "connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+    },
+  });
+}
+
+async function deliverAdminPage(req, env) {
+  const nonce = bufToB64u(crypto.getRandomValues(new Uint8Array(16)));
+  if (!(await isAdmin(req, env))) return adminHtml(loginPage(nonce), 401, nonce);
+  return adminHtml(adminPage(nonce), 200, nonce);
+}
+
+/* ---------- 后台 API 的数据整形 ---------- */
+function letterStatus(rec, views, letterMeta) {
+  const now = Math.floor(Date.now() / 1000);
+  if ((letterMeta && letterMeta.r) || rec.revoked) return 'revoked';
+  if (rec.expiresAt && now > rec.expiresAt) return 'expired';
+  if (rec.maxViews && views >= rec.maxViews) return 'limit';
+  return 'normal';
+}
+
+function publicRow(rec, views) {
+  return {
+    id: rec.id,
+    createdAt: rec.createdAt,
+    createdAtIso: rec.createdAtIso,
+    expiresAt: rec.expiresAt,
+    encrypted: !!rec.locked,
+    theme: rec.theme,
+    to: rec.locked ? '' : rec.to,
+    from: rec.locked ? '' : rec.from,
+    snippet: rec.locked ? '' : rec.snippet,
+    viewCount: views,
+    maxViews: rec.maxViews,
+    revoked: !!rec.revoked,
+    status: letterStatus(rec, views),
+    risk: rec.risk || 'none',
+    adminNote: rec.adminNote || '',
+    flaggedAt: rec.flaggedAt || null,
+    reviewedAt: rec.reviewedAt || null,
+    updatedAt: rec.updatedAt || null,
+  };
+}
+
+async function adminListLetters(env, url) {
+  await ensureAdminBoot(env);
+  const sp = url.searchParams;
+  const limitRaw = Number(sp.get('limit'));
+  const limit = Math.min(100, Math.max(1, Number.isFinite(limitRaw) && limitRaw > 0 ? Math.floor(limitRaw) : 20));
+  const q = (sp.get('q') || '').trim().toLowerCase().slice(0, 64);
+  const fTo = (sp.get('to') || '').trim().toLowerCase().slice(0, 32);
+  const fFrom = (sp.get('from') || '').trim().toLowerCase().slice(0, 32);
+  const fTheme = (sp.get('theme') || '').trim();
+  const fEnc = sp.get('encrypted') != null ? sp.get('encrypted') : (sp.get('enc') || '');
+  const fStatus = (sp.get('status') || '').trim();
+  const fRisk = (sp.get('risk') || '').trim();
+  const since = Number(sp.get('since')) || 0;
+  const until = Number(sp.get('until')) || 0;
+  const now = Math.floor(Date.now() / 1000);
+
+  let cursorIn = sp.get('cursor') || undefined;
+  let nextCursor = null;
+  const collected = [];
+  let pages = 0;
+
+  while (collected.length < limit && pages < 10) {
+    // 每次只取还差的条数，cursor 才能精确停在已消费的位置，不丢不重
+    const pageSize = Math.max(1, limit - collected.length);
+    const res = await env.LETTERS.list({ prefix: 'admin:idx:', limit: pageSize, cursor: cursorIn });
+    pages++;
+    const keys = (res && res.keys) || [];
+    if (!keys.length) break;
+    for (const k of keys) {
+      if (collected.length >= limit) break;
+      const m = k.metadata || {};
+      const id = m.i || k.name.split(':').pop();
+      if (!id) continue;
+      if (fTheme && m.t !== fTheme) continue;
+      if (fEnc !== '' && String(m.x || 0) !== String(fEnc)) continue;
+      if (fRisk && (m.risk || 'none') !== fRisk) continue;
+      if (fTo && !String(m.to || '').toLowerCase().includes(fTo)) continue;
+      if (fFrom && !String(m.f || '').toLowerCase().includes(fFrom)) continue;
+      if (q) {
+        const hay = [id, m.to, m.f, m.s].join(' ').toLowerCase();
+        if (!hay.includes(q)) continue;
+      }
+      if (since && !(Number(m.c) >= since)) continue;
+      if (until && !(Number(m.c) <= until)) continue;
+      if (fStatus) {
+        if (fStatus === 'limit') {
+          const v = Number(await env.LETTERS.get('views:' + id)) || 0;
+          if (!(m.m && v >= m.m)) continue;
+        } else {
+          const st = m.r ? 'revoked' : (m.e && now > m.e ? 'expired' : 'normal');
+          if (st !== fStatus) continue;
+        }
+      }
+      collected.push({ id, m });
+    }
+    if (res.list_complete) { nextCursor = null; break; }
+    nextCursor = res.cursor || null;
+    if (collected.length >= limit) break;
+    cursorIn = res.cursor;
+    if (!cursorIn) break;
+  }
+
+  const items = await Promise.all(collected.map(async ({ id, m }) => {
+    let rec = null;
+    const raw = await env.LETTERS.get('admin:meta:' + id);
+    if (raw) { try { rec = normalizeAdminMeta(JSON.parse(raw), id); } catch { } }
+    if (!rec) {
+      rec = defaultAdminMeta(id, {
+        c: m.c, e: m.e, x: m.x, t: m.t, r: m.r, to: m.to, f: m.f, s: m.s, m: m.m,
+      }, null);
+    }
+    if (m.r) rec.revoked = true;
+    const views = Number(await env.LETTERS.get('views:' + id)) || 0;
+    return publicRow(rec, views);
+  }));
+
+  return adminJson({ items, nextCursor });
+}
+
+async function adminGetLetter(id, env) {
+  const got = await env.LETTERS.getWithMetadata('letter:' + id, 'arrayBuffer');
+  if (!got.value || !got.metadata) return adminJson({ error: 'not_found' }, 404);
+  const rec = (await getAdminMeta(env, id, got.metadata)) || defaultAdminMeta(id, got.metadata, null);
+  if (got.metadata.r) rec.revoked = true;
+  const views = Number(await env.LETTERS.get('views:' + id)) || 0;
+  const row = publicRow(rec, views);
+
+  await audit(env, { letterId: id, action: 'letter_viewed', result: 'ok' });
+
+  const detail = {
+    ...row,
+    ipHash: rec.ipHash || null,
+    userAgentHash: rec.userAgentHash || null,
+  };
+
+  if (rec.locked || got.metadata.x) {
+    // 加密信：服务端只有密文，没有密码也没有密钥，不做任何解密尝试
+    return adminJson({
+      ...detail,
+      encrypted: true,
+      to: '',
+      from: '',
+      snippet: '',
+      body: null,
+      hasCiphertext: true,
+      message: '信件已加密，服务端无法查看正文',
+    });
+  }
+
+  let body = '';
+  let payload = null;
+  try {
+    const text = await gunzipText(got.value);
+    payload = JSON.parse(text);
+    if (payload && typeof payload.m === 'string') body = payload.m;
+  } catch { payload = null; }
+
+  return adminJson({
+    ...detail,
+    encrypted: false,
+    body,
+    to: payload && typeof payload.to === 'string' ? payload.to : row.to,
+    from: payload && typeof payload.from === 'string' ? payload.from : row.from,
+    hasPhoto: !!(payload && typeof payload.p === 'string' && payload.p),
+    photo: payload && typeof payload.p === 'string' && payload.p ? payload.p : null,
+  });
+}
+
+async function adminFlagLetter(id, req, env) {
+  const body = await readJson(req);
+  const risk = body && body.risk;
+  if (typeof risk !== 'string' || !RISK_LEVELS.has(risk)) return adminJson({ error: 'bad_risk' }, 400);
+  const got = await env.LETTERS.getWithMetadata('letter:' + id, 'arrayBuffer');
+  if (!got.value || !got.metadata) return adminJson({ error: 'not_found' }, 404);
+  const rec = await getAdminMeta(env, id, got.metadata);
+  if (!rec) return adminJson({ error: 'not_found' }, 404);
+  const prev = rec.risk || 'none';
+  const now = Math.floor(Date.now() / 1000);
+  const next = {
+    ...rec,
+    id,
+    revoked: rec.revoked || !!got.metadata.r,
+    risk,
+    flaggedAt: risk === 'none' ? null : (rec.flaggedAt || now),
+    updatedAt: now,
+  };
+  await saveAdminMeta(env, id, next, keepFor(next));
+  await audit(env, {
+    letterId: id,
+    action: risk === 'none' ? 'risk_changed' : 'letter_flagged',
+    result: 'ok',
+    detail: prev + ' -> ' + risk,
+  });
+  return adminJson({ ok: true, id, risk, flaggedAt: next.flaggedAt });
+}
+
+async function adminNoteLetter(id, req, env) {
+  const body = await readJson(req);
+  const note = body && body.note;
+  if (typeof note !== 'string' || note.length > MAX_NOTE) return adminJson({ error: 'bad_note' }, 400);
+  const got = await env.LETTERS.getWithMetadata('letter:' + id, 'arrayBuffer');
+  if (!got.value || !got.metadata) return adminJson({ error: 'not_found' }, 404);
+  const rec = await getAdminMeta(env, id, got.metadata);
+  if (!rec) return adminJson({ error: 'not_found' }, 404);
+  const text = note.trim();
+  const now = Math.floor(Date.now() / 1000);
+  const next = {
+    ...rec,
+    id,
+    revoked: rec.revoked || !!got.metadata.r,
+    adminNote: text,
+    updatedAt: now,
+  };
+  await saveAdminMeta(env, id, next, keepFor(next));
+  await audit(env, {
+    letterId: id,
+    action: 'note_added',
+    result: 'ok',
+    detail: text.slice(0, 120),
+  });
+  return adminJson({ ok: true, id, adminNote: text });
+}
+
+async function adminReviewLetter(id, req, env) {
+  const body = await readJson(req);
+  const reviewed = !body || body.reviewed !== false;
+  const got = await env.LETTERS.getWithMetadata('letter:' + id, 'arrayBuffer');
+  if (!got.value || !got.metadata) return adminJson({ error: 'not_found' }, 404);
+  const rec = await getAdminMeta(env, id, got.metadata);
+  if (!rec) return adminJson({ error: 'not_found' }, 404);
+  const now = Math.floor(Date.now() / 1000);
+  const next = {
+    ...rec,
+    id,
+    revoked: rec.revoked || !!got.metadata.r,
+    reviewedAt: reviewed ? now : null,
+    updatedAt: now,
+  };
+  await saveAdminMeta(env, id, next, keepFor(next));
+  await audit(env, { letterId: id, action: 'letter_reviewed', result: 'ok', detail: reviewed ? 'reviewed' : 'unreviewed' });
+  return adminJson({ ok: true, id, reviewedAt: next.reviewedAt });
+}
+
+async function adminRevokeLetter(id, env) {
+  const got = await env.LETTERS.getWithMetadata('letter:' + id, 'arrayBuffer');
+  if (!got.value || !got.metadata) {
+    await audit(env, { letterId: id, action: 'letter_revoked_by_admin', result: 'not_found' });
+    return adminJson({ error: 'not_found' }, 404);
+  }
+  const now = Math.floor(Date.now() / 1000);
+  const keepExp = (got.metadata.e || now) + KEEP_AFTER_EXPIRY;
+  if (!got.metadata.r) {
+    await env.LETTERS.put('letter:' + id, got.value, {
+      metadata: { ...got.metadata, r: 1 },
+      expiration: keepExp,
+    });
+  }
+  const rec = await getAdminMeta(env, id, got.metadata);
+  if (rec) {
+    const next = { ...rec, id, revoked: true, updatedAt: now };
+    await saveAdminMeta(env, id, next, { expiration: keepExp });
+  }
+  await audit(env, {
+    letterId: id,
+    action: 'letter_revoked_by_admin',
+    result: 'ok',
+    detail: got.metadata.x ? 'encrypted' : 'plain',
+  });
+  return adminJson({ ok: true, id });
+}
+
+async function adminAuditList(env, url) {
+  const sp = url.searchParams;
+  const limitRaw = Number(sp.get('limit'));
+  const limit = Math.min(100, Math.max(1, Number.isFinite(limitRaw) && limitRaw > 0 ? Math.floor(limitRaw) : 50));
+  const letterId = (sp.get('letterId') || '').trim().slice(0, 32);
+  const action = (sp.get('action') || '').trim().slice(0, 40);
+  let cursorIn = sp.get('cursor') || undefined;
+  let nextCursor = null;
+  const rows = [];
+  let pages = 0;
+
+  while (rows.length < limit && pages < 10) {
+    const pageSize = Math.max(1, limit - rows.length);
+    const res = await env.LETTERS.list({ prefix: 'audit:', limit: pageSize, cursor: cursorIn });
+    pages++;
+    const keys = (res && res.keys) || [];
+    if (!keys.length) break;
+    for (const k of keys) {
+      if (rows.length >= limit) break;
+      const m = k.metadata || {};
+      if (letterId && m.l !== letterId) continue;
+      if (action && m.a !== action) continue;
+      const raw = await env.LETTERS.get(k.name);
+      if (!raw) continue;
+      try { rows.push(JSON.parse(raw)); } catch { }
+    }
+    if (res.list_complete) { nextCursor = null; break; }
+    nextCursor = res.cursor || null;
+    if (rows.length >= limit) break;
+    cursorIn = res.cursor;
+    if (!cursorIn) break;
+  }
+  return adminJson({ items: rows, nextCursor });
+}
+
+async function adminStats(env) {
+  await ensureAdminBoot(env);
+  let cursorIn;
+  let pages = 0;
+  let total = 0, plain = 0, encrypted = 0, revoked = 0, highRisk = 0, latestCreated = 0;
+  while (pages < 50) {
+    const res = await env.LETTERS.list({ prefix: 'admin:idx:', limit: 1000, cursor: cursorIn });
+    pages++;
+    const keys = (res && res.keys) || [];
+    for (const k of keys) {
+      const m = k.metadata || {};
+      total++;
+      if (m.x) encrypted++; else plain++;
+      if (m.r) revoked++;
+      if (m.risk === 'high') highRisk++;
+      if (Number(m.c) > latestCreated) latestCreated = Number(m.c);
+    }
+    if (!res || res.list_complete) break;
+    cursorIn = res.cursor;
+    if (!cursorIn) break;
+  }
+  const last = Number(await env.LETTERS.get('admin:lastAccess')) || null;
+  return adminJson({
+    total,
+    plain,
+    encrypted,
+    revoked,
+    highRisk,
+    latestCreated: latestCreated || null,
+    latestAccessed: last,
+  });
+}
+
+async function handleAdminApi(req, env, url) {
+  const p = url.pathname;
+  let m;
+
+  if (p === '/admin/api/login' && req.method === 'POST') return adminLogin(req, env);
+
+  const authed = await isAdmin(req, env);
+  if (!authed) return adminJson({ error: 'unauthorized' }, 401);
+
+  if (p === '/admin/api/session' && req.method === 'GET') {
+    return adminJson({ ok: true, sessionTtl: ADMIN_SESSION_TTL });
+  }
+  if (p === '/admin/api/logout' && req.method === 'POST') {
+    await audit(env, { action: 'admin_logout', result: 'ok' });
+    return adminJson({ ok: true }, 200, { 'set-cookie': adminCookie('', 0, req) });
+  }
+  if (p === '/admin/api/stats' && req.method === 'GET') return adminStats(env);
+  if (p === '/admin/api/letters' && req.method === 'GET') return adminListLetters(env, url);
+  if (p === '/admin/api/audit' && req.method === 'GET') return adminAuditList(env, url);
+  if (p === '/admin/api/backfill' && req.method === 'POST') {
+    const scanned = await backfillAdminIndex(env);
+    return adminJson({ ok: true, scanned });
+  }
+
+  m = p.match(/^\/admin\/api\/letters\/([a-z0-9]{6,16})\/?$/);
+  if (m) {
+    if (req.method !== 'GET') return adminJson({ error: 'method_not_allowed' }, 405);
+    return adminGetLetter(m[1], env);
+  }
+  m = p.match(/^\/admin\/api\/letters\/([a-z0-9]{6,16})\/flag\/?$/);
+  if (m) {
+    if (req.method !== 'POST') return adminJson({ error: 'method_not_allowed' }, 405);
+    return adminFlagLetter(m[1], req, env);
+  }
+  m = p.match(/^\/admin\/api\/letters\/([a-z0-9]{6,16})\/note\/?$/);
+  if (m) {
+    if (req.method !== 'POST') return adminJson({ error: 'method_not_allowed' }, 405);
+    return adminNoteLetter(m[1], req, env);
+  }
+  m = p.match(/^\/admin\/api\/letters\/([a-z0-9]{6,16})\/review\/?$/);
+  if (m) {
+    if (req.method !== 'POST') return adminJson({ error: 'method_not_allowed' }, 405);
+    return adminReviewLetter(m[1], req, env);
+  }
+  m = p.match(/^\/admin\/api\/letters\/([a-z0-9]{6,16})\/revoke\/?$/);
+  if (m) {
+    if (req.method !== 'POST') return adminJson({ error: 'method_not_allowed' }, 405);
+    return adminRevokeLetter(m[1], env);
+  }
+
+  return adminJson({ error: 'not_found' }, 404);
 }
 
 /* ---------- /s/:id 页面 ---------- */
@@ -383,6 +1161,28 @@ export default {
     const url = new URL(req.url);
     const p = url.pathname;
 
+    /* ----- 管理员后台 ----- */
+    if (p === '/admin' || p === '/admin/') {
+      if (req.method !== 'GET' && req.method !== 'HEAD') return adminJson({ error: 'method_not_allowed' }, 405);
+      try {
+        return await deliverAdminPage(req, env);
+      } catch {
+        return new Response('服务暂时不可用', { status: 500, headers: { ...ADMIN_HEADERS, 'content-type': 'text/plain; charset=utf-8' } });
+      }
+    }
+    if (p === '/admin/api' || p.startsWith('/admin/api/')) {
+      try {
+        return await handleAdminApi(req, env, url);
+      } catch {
+        // 不泄露栈信息、KV key 结构或内部细节
+        return adminJson({ error: 'internal' }, 500);
+      }
+    }
+    if (p.startsWith('/admin/')) {
+      return new Response('Not Found', { status: 404, headers: { ...ADMIN_HEADERS, 'content-type': 'text/plain; charset=utf-8' } });
+    }
+
+    /* ----- 公开接口 ----- */
     if (p === '/api/letters' && req.method === 'POST') return createLetter(req, env, ctx);
 
     let m = p.match(/^\/api\/letters\/([a-z0-9]{6,16})\/?$/);

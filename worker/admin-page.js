@@ -1,0 +1,646 @@
+/* 监管后台的页面模板。
+   只有 Worker 在管理员会话校验通过后才会返回这份页面；
+   页面本身不内嵌任何信件数据，所有内容都由前端用 textContent 渲染，避免 XSS。
+   内联脚本里刻意不使用模板字符串，外层用模板字符串拼装时不会互相干扰。 */
+
+const SHARED_CSS = `
+  *{box-sizing:border-box}
+  html,body{margin:0}
+  body{background:#eceef1;color:#23262b;font:13px/1.65 ui-sans-serif,system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif}
+  button,input,select,textarea{font:inherit;color:inherit}
+  button{cursor:pointer}
+  a{color:#2b5f8a}
+  .mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+`;
+
+export function loginPage(nonce) {
+  return `<!doctype html><html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>监管后台登录 · 见信如树</title>
+<style>${SHARED_CSS}
+  .wrap{min-height:100vh;display:grid;place-items:center;padding:24px}
+  .card{width:min(92vw,360px);padding:28px 24px;border-radius:18px;background:#fff;box-shadow:0 18px 50px rgba(24,26,30,.12)}
+  h1{margin:0 0 6px;font-size:15px;font-weight:600;letter-spacing:.12em}
+  p.sub{margin:0 0 18px;color:rgba(35,38,43,.6);font-size:12px}
+  label{display:block;font-size:12px;color:rgba(35,38,43,.7);margin-bottom:6px}
+  input{width:100%;height:42px;padding:0 12px;border:1px solid rgba(35,38,43,.2);border-radius:10px;background:#fafbfc}
+  input:focus{outline:2px solid rgba(43,95,138,.45);outline-offset:1px;border-color:transparent}
+  button{width:100%;height:42px;margin-top:14px;border:0;border-radius:10px;background:#23262b;color:#fff;font-weight:500}
+  button[disabled]{opacity:.45;cursor:default}
+  .err{margin:12px 0 0;min-height:1.2em;font-size:12px;color:#b4362c}
+</style></head><body>
+<div class="wrap"><form class="card" id="f">
+  <h1>监管后台</h1>
+  <p class="sub">仅管理员可访问，登录状态一小时后失效。</p>
+  <label for="pw">管理员密码</label>
+  <input id="pw" type="password" autocomplete="current-password" required autofocus>
+  <button id="go" type="submit">登录</button>
+  <p class="err" id="err"></p>
+</form></div>
+<script nonce="${nonce}">
+(function(){
+  'use strict';
+  var f = document.getElementById('f');
+  var pw = document.getElementById('pw');
+  var err = document.getElementById('err');
+  var go = document.getElementById('go');
+  var busy = false;
+  f.addEventListener('submit', function(ev){
+    ev.preventDefault();
+    if (busy) return;
+    busy = true; go.disabled = true; err.textContent = '';
+    fetch('/admin/api/login', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ password: pw.value })
+    }).then(function(r){
+      return r.json().catch(function(){ return {}; }).then(function(d){
+        if (r.ok && d.ok) { location.reload(); return; }
+        if (r.status === 429) err.textContent = '尝试次数有点多，请过一会儿再试。';
+        else if (r.status === 503) err.textContent = '后台尚未配置管理员凭证。';
+        else err.textContent = '密码不对。';
+        busy = false; go.disabled = false; pw.select();
+      });
+    }).catch(function(){
+      err.textContent = '网络不通，请稍后再试。';
+      busy = false; go.disabled = false;
+    });
+  });
+})();
+</script></body></html>`;
+}
+
+export function adminPage(nonce) {
+  return `<!doctype html><html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>监管后台 · 见信如树</title>
+<style>${SHARED_CSS}
+  body{padding:0 0 64px}
+  .top{position:sticky;top:0;z-index:5;display:flex;align-items:center;justify-content:space-between;gap:12px;
+       padding:12px 20px;background:rgba(255,255,255,.92);backdrop-filter:blur(8px);border-bottom:1px solid rgba(35,38,43,.08)}
+  .brand{display:flex;align-items:baseline;gap:10px;font-weight:600;letter-spacing:.08em}
+  .brand small{font-weight:400;color:rgba(35,38,43,.5);letter-spacing:0}
+  .top button{height:34px;padding:0 14px;border-radius:8px;border:1px solid rgba(35,38,43,.18);background:#fff}
+  main{max-width:1280px;margin:0 auto;padding:18px 16px 0}
+  .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin-bottom:16px}
+  .stat{padding:12px 14px;border-radius:12px;background:#fff;border:1px solid rgba(35,38,43,.07)}
+  .stat b{display:block;font-size:20px;font-weight:600;line-height:1.3}
+  .stat span{font-size:11px;color:rgba(35,38,43,.55)}
+  .panel{padding:14px;border-radius:12px;background:#fff;border:1px solid rgba(35,38,43,.07);margin-bottom:14px}
+  .panel h2{margin:0 0 10px;font-size:13px;font-weight:600;letter-spacing:.06em}
+  .filters{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px 10px}
+  .filters label{display:flex;flex-direction:column;gap:4px;font-size:11px;color:rgba(35,38,43,.58)}
+  .filters input,.filters select,.panel textarea,.panel select{height:34px;padding:0 8px;border:1px solid rgba(35,38,43,.16);border-radius:8px;background:#fafbfc;min-width:0}
+  .filters .wide{grid-column:span 2}
+  .row-actions{display:flex;gap:8px;align-items:center;margin-top:10px;flex-wrap:wrap}
+  .btn{height:34px;padding:0 14px;border-radius:8px;border:0;background:#23262b;color:#fff}
+  .btn.ghost{background:#fff;color:#23262b;box-shadow:inset 0 0 0 1px rgba(35,38,43,.18)}
+  .btn.danger{background:#b4362c}
+  .btn.sm{height:26px;padding:0 8px;font-size:11px;border-radius:6px}
+  .btn[disabled]{opacity:.45;cursor:default}
+  .msg{min-height:1.2em;font-size:12px;color:rgba(35,38,43,.65);margin:8px 0 0}
+  .msg.err{color:#b4362c}
+  .table-wrap{overflow-x:auto;border-radius:10px;border:1px solid rgba(35,38,43,.07);background:#fff}
+  table{width:100%;border-collapse:collapse;font-size:12px;min-width:1080px}
+  th,td{padding:8px 10px;text-align:left;border-bottom:1px solid rgba(35,38,43,.06);vertical-align:top}
+  th{position:sticky;top:0;background:#f6f7f8;font-weight:600;color:rgba(35,38,43,.66);white-space:nowrap}
+  tbody tr:hover{background:#fafbfc}
+  td.clip{max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  td.ops{white-space:nowrap}
+  td.ops button{margin:0 3px 3px 0}
+  .badge{display:inline-block;padding:1px 7px;border-radius:99px;font-size:11px;background:#eef0f2;color:#4a4f57;white-space:nowrap}
+  .badge.ok{background:#e6f2e9;color:#1f6b38}
+  .badge.revoked{background:#f8e7e5;color:#a4362c}
+  .badge.expired{background:#f1efe6;color:#7a6a2c}
+  .badge.limit{background:#ece8f6;color:#5a4691}
+  .badge.low{background:#eef4e4;color:#5c6f2a}
+  .badge.medium{background:#fdf1dd;color:#8c5a12}
+  .badge.high{background:#f8e2df;color:#a42c21}
+  .pager{display:flex;gap:10px;align-items:center;justify-content:flex-end;margin-top:10px;font-size:12px;color:rgba(35,38,43,.6)}
+  .detail{margin-top:14px}
+  .detail-head{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:10px}
+  .detail-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:8px 18px;margin-bottom:12px}
+  .kv{display:flex;flex-direction:column;gap:2px;font-size:12px;min-width:0}
+  .kv span{color:rgba(35,38,43,.52);font-size:11px}
+  .kv b{font-weight:500;word-break:break-all}
+  .letter-body{white-space:pre-wrap;word-break:break-word;max-height:380px;overflow:auto;padding:14px;
+               border-radius:10px;background:#fafbfc;border:1px solid rgba(35,38,43,.08);font-size:13px;line-height:1.8}
+  .locked-box{padding:14px;border-radius:10px;background:#f6f4ee;border:1px dashed rgba(35,38,43,.2);color:#6a6046}
+  .photo{max-width:200px;max-height:260px;border-radius:8px;border:1px solid rgba(35,38,43,.1);image-rendering:pixelated;display:block;margin-top:8px}
+  .detail-actions{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:14px}
+  .detail-actions .box{padding:12px;border-radius:10px;background:#fafbfc;border:1px solid rgba(35,38,43,.07);display:flex;flex-direction:column;gap:8px}
+  .detail-actions textarea{height:74px;padding:8px;resize:vertical}
+  .audit-list{display:flex;flex-direction:column;gap:0}
+  .audit-item{display:grid;grid-template-columns:150px 170px 90px 78px 1fr;gap:8px;padding:7px 2px;border-bottom:1px solid rgba(35,38,43,.06);font-size:12px;align-items:baseline}
+  .audit-item .act{font-weight:500}
+  .muted{color:rgba(35,38,43,.5)}
+  @media (max-width:720px){
+    .filters .wide{grid-column:span 1}
+    .detail-actions{grid-template-columns:1fr}
+    .audit-item{grid-template-columns:1fr 1fr;gap:2px 10px}
+    .audit-item .detail-text{grid-column:span 2}
+  }
+</style></head><body>
+<header class="top">
+  <div class="brand">见信如树 · 监管后台<small>仅管理员</small></div>
+  <button id="logout" type="button">退出登录</button>
+</header>
+<main>
+  <section class="stats" id="stats" aria-label="总览"></section>
+
+  <section class="panel" aria-label="筛选">
+    <h2>筛选与搜索</h2>
+    <form id="filterForm" class="filters">
+      <label>关键词（ID / 收件人 / 署名 / 摘要）
+        <input id="q" type="search" placeholder="输入关键词">
+      </label>
+      <label>收件人
+        <input id="fTo" type="text">
+      </label>
+      <label>署名
+        <input id="fFrom" type="text">
+      </label>
+      <label>主题
+        <select id="fTheme">
+          <option value="">全部</option>
+          <option value="leaves">绿叶</option>
+          <option value="petals">花瓣</option>
+          <option value="ginkgo">银杏</option>
+          <option value="maple">枫叶</option>
+          <option value="snow">初雪</option>
+          <option value="wave">海浪</option>
+        </select>
+      </label>
+      <label>是否加密
+        <select id="fEnc">
+          <option value="">全部</option>
+          <option value="0">未加密</option>
+          <option value="1">已加密</option>
+        </select>
+      </label>
+      <label>状态
+        <select id="fStatus">
+          <option value="">全部</option>
+          <option value="normal">正常</option>
+          <option value="expired">已过期</option>
+          <option value="revoked">已撤回</option>
+          <option value="limit">超限</option>
+        </select>
+      </label>
+      <label>风险等级
+        <select id="fRisk">
+          <option value="">全部</option>
+          <option value="none">无</option>
+          <option value="low">低</option>
+          <option value="medium">中</option>
+          <option value="high">高</option>
+        </select>
+      </label>
+      <label>创建时间从
+        <input id="fSince" type="date">
+      </label>
+      <label>创建时间到
+        <input id="fUntil" type="date">
+      </label>
+    </form>
+    <div class="row-actions">
+      <button class="btn" id="searchBtn" type="button">查询</button>
+      <button class="btn ghost" id="resetBtn" type="button">清空条件</button>
+      <span class="msg" id="listMsg"></span>
+    </div>
+  </section>
+
+  <section class="panel" aria-label="信件列表">
+    <h2>信件列表</h2>
+    <div class="table-wrap">
+      <table>
+        <thead><tr>
+          <th>ID</th><th>创建时间</th><th>过期时间</th><th>加密</th><th>主题</th>
+          <th>收件人</th><th>署名</th><th>摘要</th><th>查看次数</th><th>状态</th>
+          <th>风险</th><th>后台备注</th><th>操作</th>
+        </tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </div>
+    <div class="pager">
+      <span id="pageInfo"></span>
+      <button class="btn ghost sm" id="prevBtn" type="button" disabled>上一页</button>
+      <button class="btn ghost sm" id="nextBtn" type="button" disabled>下一页</button>
+    </div>
+  </section>
+
+  <section class="panel detail" id="detail" hidden aria-label="信件详情">
+    <div class="detail-head">
+      <h2 style="margin:0">信件详情</h2>
+      <button class="btn ghost sm" id="closeDetail" type="button">收起</button>
+    </div>
+    <div id="detailBody"></div>
+    <p class="msg" id="detailMsg"></p>
+    <div class="detail-actions">
+      <div class="box">
+        <label class="muted" for="riskSel">风险等级</label>
+        <select id="riskSel">
+          <option value="none">无</option>
+          <option value="low">低</option>
+          <option value="medium">中</option>
+          <option value="high">高</option>
+        </select>
+        <div class="row-actions" style="margin-top:0">
+          <button class="btn sm" id="flagBtn" type="button">标记风险</button>
+          <button class="btn ghost sm" id="reviewBtn" type="button">标记已审核</button>
+        </div>
+      </div>
+      <div class="box">
+        <label class="muted" for="noteInput">后台备注（普通用户不可见）</label>
+        <textarea id="noteInput" maxlength="1000" placeholder="记录审核情况、处置原因等"></textarea>
+        <div class="row-actions" style="margin-top:0">
+          <button class="btn sm" id="noteBtn" type="button">保存备注</button>
+          <button class="btn danger sm" id="revokeBtn" type="button">管理员撤回</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="panel" aria-label="审计日志">
+    <h2>审计日志</h2>
+    <div class="row-actions" style="margin:0 0 10px">
+      <input id="auditFilter" placeholder="按信件 ID 过滤，留空看全部" style="height:32px;padding:0 8px;border:1px solid rgba(35,38,43,.16);border-radius:8px;background:#fafbfc;min-width:220px">
+      <button class="btn ghost sm" id="auditBtn" type="button">查询日志</button>
+      <span class="msg" id="auditMsg" style="margin:0"></span>
+    </div>
+    <div class="audit-list" id="auditList"></div>
+  </section>
+</main>
+<script nonce="${nonce}">
+(function(){
+  'use strict';
+  var $ = function(s, r){ return (r || document).querySelector(s); };
+  function el(tag, cls, text){
+    var n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text !== undefined && text !== null) n.textContent = String(text);
+    return n;
+  }
+  function fmt(sec){
+    if (!sec) return '永久';
+    return new Date(sec * 1000).toLocaleString('zh-CN', { hour12: false });
+  }
+  function clip(s, n){
+    s = String(s == null ? '' : s);
+    return s.length > n ? s.slice(0, n) + '…' : s;
+  }
+  var THEME = { leaves:'绿叶', petals:'花瓣', ginkgo:'银杏', maple:'枫叶', snow:'初雪', wave:'海浪' };
+  var STATUS = { normal:'正常', revoked:'已撤回', expired:'已过期', limit:'超限' };
+  var RISK = { none:'无', low:'低', medium:'中', high:'高' };
+  var ACTION = {
+    admin_login_success:'管理员登录成功',
+    admin_login_failed:'管理员登录失败',
+    admin_logout:'管理员退出',
+    letter_viewed:'查看信件',
+    letter_reviewed:'标记已审核',
+    letter_flagged:'标记风险',
+    letter_revoked_by_admin:'管理员撤回',
+    note_added:'添加备注',
+    risk_changed:'调整风险'
+  };
+  var state = { stack: [null], nextCursor: null, detail: null, detailId: null };
+
+  function api(path, opts){
+    opts = opts || {};
+    opts.credentials = 'same-origin';
+    if (opts.body !== undefined && typeof opts.body !== 'string') {
+      opts.headers = { 'content-type': 'application/json' };
+      opts.body = JSON.stringify(opts.body);
+    }
+    return fetch(path, opts).then(function(r){
+      return r.json().catch(function(){ return {}; }).then(function(d){
+        if (r.status === 401) { location.reload(); throw new Error('登录已失效'); }
+        if (!r.ok) {
+          var e = new Error(d && d.error ? d.error : '请求失败');
+          e.status = r.status;
+          throw e;
+        }
+        return d;
+      });
+    });
+  }
+  function say(id, text, isErr){
+    var n = $(id.charAt(0) === '#' ? id : '#' + id);
+    if (!n) return;
+    n.textContent = text || '';
+    n.className = 'msg' + (isErr ? ' err' : '');
+  }
+
+  /* ---------- 总览 ---------- */
+  function loadStats(){
+    return api('/admin/api/stats').then(function(d){
+      var box = $('#stats');
+      box.textContent = '';
+      var cards = [
+        ['信件总数', d.total],
+        ['未加密', d.plain],
+        ['已加密', d.encrypted],
+        ['已撤回', d.revoked],
+        ['高风险', d.highRisk],
+        ['最近创建', d.latestCreated ? fmt(d.latestCreated) : '—'],
+        ['最近访问', d.latestAccessed ? fmt(d.latestAccessed) : '—']
+      ];
+      cards.forEach(function(c){
+        var n = el('div', 'stat');
+        n.appendChild(el('b', '', c[1]));
+        n.appendChild(el('span', '', c[0]));
+        box.appendChild(n);
+      });
+    }).catch(function(e){ say('listMsg', '总览加载失败：' + e.message, true); });
+  }
+
+  /* ---------- 列表 ---------- */
+  function queryParams(){
+    var p = new URLSearchParams();
+    var map = [
+      ['q', '#q'], ['to', '#fTo'], ['from', '#fFrom'], ['theme', '#fTheme'],
+      ['encrypted', '#fEnc'], ['status', '#fStatus'], ['risk', '#fRisk']
+    ];
+    map.forEach(function(m){
+      var v = $(m[1]).value.trim();
+      if (v) p.set(m[0], v);
+    });
+    var since = $('#fSince').value;
+    if (since) {
+      var t = Math.floor(new Date(since + 'T00:00:00').getTime() / 1000);
+      if (isFinite(t)) p.set('since', String(t));
+    }
+    var until = $('#fUntil').value;
+    if (until) {
+      var u = Math.floor(new Date(until + 'T23:59:59').getTime() / 1000);
+      if (isFinite(u)) p.set('until', String(u));
+    }
+    return p;
+  }
+
+  function loadList(cursor){
+    var p = queryParams();
+    p.set('limit', '20');
+    if (cursor) p.set('cursor', cursor);
+    return api('/admin/api/letters?' + p.toString()).then(function(d){
+      state.nextCursor = d.nextCursor || null;
+      renderRows(d.items || []);
+      $('#prevBtn').disabled = state.stack.length <= 1;
+      $('#nextBtn').disabled = !state.nextCursor;
+      $('#pageInfo').textContent = '第 ' + state.stack.length + ' 页 · 本页 ' + (d.items || []).length + ' 条';
+      say('listMsg', '');
+    }).catch(function(e){ say('listMsg', '列表加载失败：' + e.message, true); });
+  }
+
+  function badge(text, cls){ return el('span', 'badge' + (cls ? ' ' + cls : ''), text); }
+
+  function renderRows(items){
+    var body = $('#rows');
+    body.textContent = '';
+    if (!items.length) {
+      var tr = el('tr');
+      var td = el('td', 'muted', '没有符合条件的信件');
+      td.colSpan = 13;
+      tr.appendChild(td);
+      body.appendChild(tr);
+      return;
+    }
+    items.forEach(function(it){
+      var tr = el('tr');
+      var idTd = el('td', 'mono');
+      idTd.appendChild(el('span', '', it.id));
+      tr.appendChild(idTd);
+      tr.appendChild(el('td', '', fmt(it.createdAt)));
+      tr.appendChild(el('td', '', it.expiresAt ? fmt(it.expiresAt) : '永久'));
+      tr.appendChild(el('td', '', it.encrypted ? '是' : '否'));
+      tr.appendChild(el('td', '', THEME[it.theme] || it.theme || '—'));
+      tr.appendChild(el('td', 'clip', it.to || (it.encrypted ? '—' : '')));
+      tr.appendChild(el('td', 'clip', it.from || (it.encrypted ? '—' : '')));
+      var snip = el('td', 'clip', it.snippet || (it.encrypted ? '已加密' : ''));
+      if (it.snippet) snip.title = it.snippet;
+      tr.appendChild(snip);
+      tr.appendChild(el('td', '', String(it.viewCount || 0) + (it.maxViews ? ' / ' + it.maxViews : '')));
+      var st = el('td');
+      st.appendChild(badge(STATUS[it.status] || it.status, it.status));
+      tr.appendChild(st);
+      var rk = el('td');
+      rk.appendChild(badge(RISK[it.risk] || it.risk || '无', it.risk && it.risk !== 'none' ? it.risk : ''));
+      tr.appendChild(rk);
+      var note = el('td', 'clip', it.adminNote || '');
+      if (it.adminNote) note.title = it.adminNote;
+      tr.appendChild(note);
+      var ops = el('td', 'ops');
+      ops.appendChild(btn('查看', function(){ openDetail(it.id); }));
+      ops.appendChild(btn('标记', function(){ openDetail(it.id).then(function(){ $('#riskSel').focus(); }); }));
+      ops.appendChild(btn('备注', function(){ openDetail(it.id).then(function(){ $('#noteInput').focus(); }); }));
+      ops.appendChild(btn('撤回', function(){ revoke(it.id, it.revoked); }));
+      ops.appendChild(btn('审计', function(){
+        $('#auditFilter').value = it.id;
+        loadAudit(it.id);
+        $('#auditList').scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }));
+      tr.appendChild(ops);
+      body.appendChild(tr);
+    });
+  }
+
+  function btn(text, fn){
+    var b = el('button', 'btn ghost sm', text);
+    b.type = 'button';
+    b.addEventListener('click', fn);
+    return b;
+  }
+
+  /* ---------- 详情 ---------- */
+  function kv(label, value, mono){
+    var n = el('div', 'kv');
+    n.appendChild(el('span', '', label));
+    var b = el('b', mono ? 'mono' : '', value == null || value === '' ? '—' : value);
+    n.appendChild(b);
+    return n;
+  }
+
+  function openDetail(id){
+    state.detailId = id;
+    $('#detail').hidden = false;
+    $('#detailBody').textContent = '加载中…';
+    say('detailMsg', '');
+    return api('/admin/api/letters/' + encodeURIComponent(id)).then(function(d){
+      state.detail = d;
+      renderDetail(d);
+      loadList(state.stack[state.stack.length - 1]);
+      loadAudit(id);
+    }).catch(function(e){
+      $('#detailBody').textContent = '加载失败：' + e.message;
+    });
+  }
+
+  function renderDetail(d){
+    var box = $('#detailBody');
+    box.textContent = '';
+    var grid = el('div', 'detail-grid');
+    grid.appendChild(kv('短链 ID', d.id, true));
+    grid.appendChild(kv('创建时间', fmt(d.createdAt)));
+    grid.appendChild(kv('过期时间', d.expiresAt ? fmt(d.expiresAt) : '永久'));
+    grid.appendChild(kv('状态', STATUS[d.status] || d.status));
+    grid.appendChild(kv('是否加密', d.encrypted ? '已加密' : '未加密'));
+    grid.appendChild(kv('主题', THEME[d.theme] || d.theme));
+    grid.appendChild(kv('收件人', d.encrypted ? '（已加密，服务端不可见）' : (d.to || '—')));
+    grid.appendChild(kv('署名', d.encrypted ? '（已加密，服务端不可见）' : (d.from || '—')));
+    grid.appendChild(kv('查看次数', String(d.viewCount || 0) + (d.maxViews ? ' / ' + d.maxViews : ' / 不限')));
+    grid.appendChild(kv('风险等级', RISK[d.risk] || d.risk || '无'));
+    grid.appendChild(kv('后台备注', d.adminNote || '—'));
+    grid.appendChild(kv('风险标记时间', d.flaggedAt ? fmt(d.flaggedAt) : '—'));
+    grid.appendChild(kv('审核时间', d.reviewedAt ? fmt(d.reviewedAt) : '—'));
+    grid.appendChild(kv('IP 哈希（截断）', d.ipHash ? d.ipHash.slice(0, 12) : '—', true));
+    grid.appendChild(kv('UA 哈希（截断）', d.userAgentHash ? d.userAgentHash.slice(0, 12) : '—', true));
+    grid.appendChild(kv('更新时间', d.updatedAt ? fmt(d.updatedAt) : '—'));
+    box.appendChild(grid);
+
+    if (d.encrypted) {
+      var lock = el('div', 'locked-box');
+      lock.appendChild(el('b', '', '信件已加密，服务端无法查看正文'));
+      lock.appendChild(el('div', '', '后台只展示元数据与密文存在状态，不提供解密入口。'));
+      lock.appendChild(el('div', 'muted', '密文存在：' + (d.hasCiphertext ? '是' : '否')));
+      box.appendChild(lock);
+    } else {
+      var bodyTitle = el('div', 'muted', '信件正文');
+      bodyTitle.style.margin = '4px 0 6px';
+      box.appendChild(bodyTitle);
+      box.appendChild(el('div', 'letter-body', d.body || '（正文为空）'));
+      if (d.photo) {
+        var pTitle = el('div', 'muted', '随信照片');
+        pTitle.style.margin = '12px 0 0';
+        box.appendChild(pTitle);
+        var img = el('img', 'photo');
+        img.alt = '随信照片';
+        img.src = d.photo;
+        box.appendChild(img);
+      } else {
+        box.appendChild(el('div', 'muted', '随信照片：无'));
+      }
+    }
+    $('#riskSel').value = d.risk || 'none';
+    $('#noteInput').value = d.adminNote || '';
+    $('#revokeBtn').disabled = !!d.revoked;
+    $('#revokeBtn').textContent = d.revoked ? '已撤回' : '管理员撤回';
+    if (!$('#detail').hidden) $('#detail').scrollIntoView({ block: 'nearest' });
+  }
+
+  function refreshAfterChange(){
+    var id = state.detailId;
+    if (id) return openDetail(id).then(function(){ loadStats(); });
+    return loadStats();
+  }
+
+  function revoke(id, already){
+    if (already) { say('detailMsg', '这封信已经是撤回状态。'); return; }
+    if (!confirm('确定以管理员身份撤回这封信吗？普通短链将立即无法打开。')) return;
+    api('/admin/api/letters/' + encodeURIComponent(id) + '/revoke', { method: 'POST', body: {} })
+      .then(function(){ return refreshAfterChange(); })
+      .then(function(){ say('detailMsg', '已撤回。'); })
+      .catch(function(e){ say('detailMsg', '撤回失败：' + e.message, true); });
+  }
+
+  $('#flagBtn').addEventListener('click', function(){
+    var id = state.detailId;
+    if (!id) return;
+    api('/admin/api/letters/' + encodeURIComponent(id) + '/flag', {
+      method: 'POST', body: { risk: $('#riskSel').value }
+    }).then(function(){ return refreshAfterChange(); })
+      .then(function(){ say('detailMsg', '风险等级已更新。'); })
+      .catch(function(e){ say('detailMsg', '操作失败：' + e.message, true); });
+  });
+
+  $('#reviewBtn').addEventListener('click', function(){
+    var id = state.detailId;
+    if (!id) return;
+    api('/admin/api/letters/' + encodeURIComponent(id) + '/review', {
+      method: 'POST', body: { reviewed: true }
+    }).then(function(){ return refreshAfterChange(); })
+      .then(function(){ say('detailMsg', '已标记为已审核。'); })
+      .catch(function(e){ say('detailMsg', '操作失败：' + e.message, true); });
+  });
+
+  $('#noteBtn').addEventListener('click', function(){
+    var id = state.detailId;
+    if (!id) return;
+    api('/admin/api/letters/' + encodeURIComponent(id) + '/note', {
+      method: 'POST', body: { note: $('#noteInput').value }
+    }).then(function(){ return refreshAfterChange(); })
+      .then(function(){ say('detailMsg', '备注已保存。'); })
+      .catch(function(e){ say('detailMsg', '保存失败：' + e.message, true); });
+  });
+
+  $('#revokeBtn').addEventListener('click', function(){
+    if (state.detail) revoke(state.detailId, state.detail.revoked);
+  });
+
+  $('#closeDetail').addEventListener('click', function(){ $('#detail').hidden = true; });
+
+  /* ---------- 审计 ---------- */
+  function loadAudit(letterId){
+    var p = new URLSearchParams();
+    p.set('limit', '50');
+    if (letterId) p.set('letterId', letterId);
+    return api('/admin/api/audit?' + p.toString()).then(function(d){
+      var box = $('#auditList');
+      box.textContent = '';
+      var items = d.items || [];
+      if (!items.length) {
+        box.appendChild(el('p', 'msg', '暂无审计记录'));
+        return;
+      }
+      items.forEach(function(a){
+        var n = el('div', 'audit-item');
+        n.appendChild(el('span', '', fmt(a.time)));
+        n.appendChild(el('span', '', (ACTION[a.action] || a.action) + ' (' + a.action + ')'));
+        n.appendChild(el('span', 'mono', a.letterId || '—'));
+        n.appendChild(el('span', 'muted', a.result));
+        n.appendChild(el('span', 'detail-text', a.detail || ''));
+        box.appendChild(n);
+      });
+      say('auditMsg', '');
+    }).catch(function(e){ say('auditMsg', '审计日志加载失败：' + e.message, true); });
+  }
+
+  $('#auditBtn').addEventListener('click', function(){ loadAudit($('#auditFilter').value.trim()); });
+
+  /* ---------- 筛选与分页 ---------- */
+  function runSearch(){
+    state.stack = [null];
+    loadList(null);
+    loadStats();
+  }
+  $('#searchBtn').addEventListener('click', runSearch);
+  $('#filterForm').addEventListener('submit', function(ev){ ev.preventDefault(); runSearch(); });
+  $('#resetBtn').addEventListener('click', function(){
+    ['#q', '#fTo', '#fFrom', '#fTheme', '#fEnc', '#fStatus', '#fRisk', '#fSince', '#fUntil'].forEach(function(s){ $(s).value = ''; });
+    runSearch();
+  });
+  $('#prevBtn').addEventListener('click', function(){
+    if (state.stack.length <= 1) return;
+    state.stack.pop();
+    loadList(state.stack[state.stack.length - 1]);
+  });
+  $('#nextBtn').addEventListener('click', function(){
+    if (!state.nextCursor) return;
+    state.stack.push(state.nextCursor);
+    loadList(state.nextCursor);
+  });
+
+  $('#logout').addEventListener('click', function(){
+    api('/admin/api/logout', { method: 'POST', body: {} })
+      .then(function(){ location.reload(); })
+      .catch(function(){ location.reload(); });
+  });
+
+  loadStats();
+  loadList(null);
+  loadAudit('');
+})();
+</script></body></html>`;
+}

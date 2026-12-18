@@ -17,5 +17,8 @@ id = "b5fdd394bfea4afabb7cc1179b10a6fb"
 pattern = "caducous.indevs.in"
 custom_domain = true
 
+# 管理员后台凭证用 Secret 管理，不要写在这里：
+#   npx wrangler secret put ADMIN_PASSWORD_HASH
+#   npx wrangler secret put ADMIN_SESSION_SECRET
 [vars]
 RATE_LIMIT = "15"

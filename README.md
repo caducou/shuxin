@@ -32,14 +32,20 @@
 浏览器
   │  静态页面（index.html / js / css / fonts）
   ▼
-Cloudflare Worker  ── /s/:id  → 注入 og:title 后返回首页
-  │                ── /m/:id  → 管理页（查看次数 / 撤回）
-  │                ── /api/*  → 创建、读取、撤回
+Cloudflare Worker  ── /s/:id      → 注入 og:title 后返回首页
+  │                ── /m/:id      → 写信人管理页（查看次数 / 撤回）
+  │                ── /api/*      → 创建、读取、撤回
+  │                ── /admin      → 管理员监管后台（独立密码 + 短期会话）
+  │                ── /admin/api/* → 后台接口（全部要求管理员会话）
   ▼
 Cloudflare KV
-  letter:<id>  = gzip(信件 JSON)   metadata: 时间、过期、主题、owner hash
-  meta:<id>    = 很小的一份摘要，/s 页注入 og 用
-  views:<id>   = 打开次数（近似，前端上报）
+  letter:<id>        = gzip(信件 JSON)   metadata: 时间、过期、主题、owner hash
+  meta:<id>          = 很小的一份摘要，/s 页注入 og 用
+  views:<id>         = 打开次数（近似，前端上报）
+  admin:meta:<id>    = 后台记录：风险、备注、IP/UA 哈希（加密信不含正文相关字段）
+  admin:idx:<倒序时间>:<id> = 后台列表索引，KV cursor 倒序分页
+  audit:<时间>:<id>  = 管理员操作审计日志（保留 180 天）
+  admin:lastAccess   = 最近一次打开时间（总览用）
 ```
 
 静态资源直接挂在 Worker 的 assets 上（`directory = "."`，`.assetsignore` 排除源码），不经过 Pages 构建。
@@ -55,6 +61,17 @@ Cloudflare KV
 | POST | `/api/letters/:id/manage` | `{ key }` → 创建时间、过期时间、打开次数、状态；密钥不放 URL |
 | GET | `/s/:id` | 信件页，按内容注入 `og:title` / `og:description`（读 `meta:<id>`，不拉正文） |
 | GET | `/m/:id` | 管理页，密钥放在 `#k=` 里，随后用 POST 换数据 |
+| GET | `/admin` | 管理员后台页面；未登录返回登录页（401），登录后返回后台 |
+| POST | `/admin/api/login` | `{ password }` → 下发 HttpOnly 会话 cookie（1 小时） |
+| POST | `/admin/api/logout` | 退出登录，清除会话 |
+| GET | `/admin/api/stats` | 信件总数 / 未加密 / 加密 / 撤回 / 高风险 / 最近创建 / 最近访问 |
+| GET | `/admin/api/letters` | 列表：`q / to / from / theme / encrypted / status / risk / since / until / cursor / limit` |
+| GET | `/admin/api/letters/:id` | 详情；未加密返回正文与照片，加密信只返回元数据与密文存在状态 |
+| POST | `/admin/api/letters/:id/flag` | `{ risk: none\|low\|medium\|high }` 标记风险等级 |
+| POST | `/admin/api/letters/:id/note` | `{ note }` 添加后台备注（普通用户不可见） |
+| POST | `/admin/api/letters/:id/review` | `{ reviewed?: boolean }` 标记已审核 |
+| POST | `/admin/api/letters/:id/revoke` | 管理员撤回，普通短链立即返回 `revoked` |
+| GET | `/admin/api/audit` | 审计日志：`letterId / action / cursor / limit` |
 
 创建时会校验：`expires` 必须在白名单里（`1d/7d/30d/never`），`payload` 必须是可解析的 JSON——普通信要有非空 `m`，加密信要有完整的 `s/i/d` 信封，主题在六种之内，照片必须是 `data:image/(png|jpeg|webp);base64,`；长度按 UTF-8 字节算，上限 40 万字节。
 
@@ -80,6 +97,42 @@ Cloudflare KV
 - KV 是最终一致存储：刚写完立刻读偶尔会慢半拍（所以 `/s` 的预览元数据单独放 `meta:<id>`，读单 key 比 `list()` 稳）。
 - 打开次数用独立 key 读改写，不是原子操作：并发下可能多记或少记一次，只作近似值；要严格「只看一次」得换 Durable Object。管理页也标了「近似值」。
 - 不适合放超大附件、语音、多图；要这些就得上 R2，并把照片 key 放进元数据。
+
+## 管理员监管后台
+
+后台挂在 `/admin`，使用**独立的管理员凭证**，和写信人的 `ownerKey` 完全无关：`ownerKey` 只能管理自己那封信，不能进入后台；管理员会话也不能拿来打开普通管理接口。
+
+### 配置（凭证不进仓库）
+
+管理员密码只保存 SHA-256 哈希，放在 Worker Secret 里：
+
+```bash
+# 本地生成哈希（不要把明文写进文件或提交到仓库）
+node -e "console.log(require('crypto').createHash('sha256').update(process.argv[1]).digest('hex'))" '你的管理员密码'
+
+npx wrangler secret put ADMIN_PASSWORD_HASH      # 填入 64 位十六进制哈希，也可带 sha256: 前缀
+npx wrangler secret put ADMIN_SESSION_SECRET     # 可选；不设时由密码哈希派生 HMAC 密钥
+```
+
+没有设置 `ADMIN_PASSWORD_HASH` 时，`/admin` 始终停在登录页，登录接口返回 503，不会匿名放行。本地开发可以在 `.dev.vars`（已在 `.gitignore`）里写这两项。
+
+### 登录与会话
+
+- `POST /admin/api/login` 校验密码，失败按 IP 哈希计数：15 分钟内连续错 5 次返回 429，成功后清零。
+- 登录成功签发 HMAC 签名的会话 token，放在 `HttpOnly; SameSite=Strict; Path=/admin` 的 cookie 里，有效期 1 小时；支持 `POST /admin/api/logout` 退出。
+- 后台页面响应头带 `X-Robots-Tag: noindex, nofollow`、`X-Frame-Options: DENY` 和带 nonce 的 CSP；所有后台接口响应都 `no-store`。
+- 后台页面默认不内嵌任何信件数据，前端全部用 `textContent` 渲染；错误统一返回 `{ error }`，不暴露栈信息或 KV key 结构。
+- 公开首页、`/s/:id`、`/m/:id` 里没有后台入口，也不含任何管理员字段。
+
+### 数据与兼容
+
+- 创建新信时同时写入 `admin:meta:<id>` 与 `admin:idx:<倒序时间>:<id>`（索引 metadata 里带可筛选的紧凑字段）。加密信不写 `to / from / snippet`，只保留密文存在标记、主题、时间、次数与风险。
+- IP 与 UA 只保存 SHA-256 截断哈希，后台详情也只显示截断后的哈希，不展示原始 IP。
+- 旧信没有 `admin:meta` / `admin:idx`：后台详情会从原 `letter` metadata 与 `meta:<id>` 兜底读取，默认 `risk=none`、备注为空；第一次访问后台列表/总览时自动补建索引（标记 `admin:booted`，也提供 `POST /admin/api/backfill` 手动重跑）。
+- 后台列表按创建时间倒序，用 KV 原生 cursor 分页；索引 key 用倒序时间做前缀，所以不需要全量拉取。筛选会按页扫描，每次请求最多扫 10 页，数据量继续增长时可迁移到 D1 / Durable Object。
+- 加密信件：后台只显示「信件已加密，服务端无法查看正文」与密文存在状态，**不提供解密入口**，也不会把密文当正文返回。
+- 管理员撤回会同时更新 `letter:<id>` 的 `r=1`，所以原 `POST /api/letters/:id/revoke` 与公开 `GET /api/letters/:id` 的过期/撤回/次数逻辑都保持不变。
+- 审计动作包括 `admin_login_success`、`admin_login_failed`、`admin_logout`、`letter_viewed`、`letter_reviewed`、`letter_flagged`、`letter_revoked_by_admin`、`note_added`、`risk_changed`，记录操作人、信件 ID、时间、结果与摘要，保留 180 天。
 
 ## 部署
 
@@ -124,7 +177,7 @@ npx wrangler kv namespace create LETTERS
 ```bash
 npm install
 npx wrangler dev       # http://127.0.0.1:8788，KV 用本地模拟，不需要登录
-npm test               # Worker 单测：有效期、payload、次数、撤回、OG、限流
+npm test               # Worker 单测：有效期、payload、次数、撤回、OG、限流、后台认证/审计/分页/XSS
 ```
 
 单测不依赖 wrangler / miniflare：`worker/test.mjs` 里用一个内存 KV 直接调 Worker 的 `fetch`，改接口时先跑一遍。
@@ -154,3 +207,5 @@ npm test               # Worker 单测：有效期、payload、次数、撤回�
 - 管理密钥只在生成时返回一次，丢了就只能等过期；这是为了不在服务端保存可用的凭证。撤回后的信（包括永久信）保留 30 天再清理。
 - 短链的 `og:image` 还是通用图：要按信件出图，得把缩略图存到 R2 或单独的 `thumb:<id>`，再让 Worker 返回图片地址；加密信仍只显示通用锁图。
 - 像素字体没有子集化：正文是用户自己写的，生僻字和生僻姓氏都可能出现，切字集会掉字；要做得先定一份足够大的字表加按需回退。
+- 后台列表/总览依赖 KV `list` 分页扫描：信件量到数万级后单次筛选会变慢，届时再评估迁移到 D1 或 Durable Object。
+- 后台单管理员、无角色区分；会话是无状态签名 token，退出只清浏览器 cookie，token 最多在 1 小时内自然失效。
