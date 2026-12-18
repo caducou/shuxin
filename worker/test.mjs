@@ -378,6 +378,8 @@ async function testOgAndAssets() {
   ok(!/script-src[^;]*unsafe-inline/.test(pageCsp), '公开页 script-src 不含 unsafe-inline');
   await eq(page.headers.get('strict-transport-security'), 'max-age=31536000; includeSubDomains', '/s 页带 HSTS');
   await eq(asset.headers.get('strict-transport-security'), 'max-age=31536000; includeSubDomains', '静态资源带 HSTS');
+  await eq(page.headers.get('cross-origin-opener-policy'), 'same-origin', '/s 页带 COOP');
+  await eq(asset.headers.get('cross-origin-opener-policy'), 'same-origin', '静态资源带 COOP');
 
   // 管理页脚本外置：页面里不再有内联脚本
   const mp = await call(env, '/m/' + data.id);
@@ -385,6 +387,7 @@ async function testOgAndAssets() {
   ok(mpHtml.includes('/js/manage.js?v='), '/m 页引用外置管理脚本');
   ok(!/<script>(?![^<]*src=)/.test(mpHtml), '/m 页不含内联脚本');
   await eq(mp.headers.get('strict-transport-security'), 'max-age=31536000; includeSubDomains', '/m 页带 HSTS');
+  await eq(mp.headers.get('cross-origin-opener-policy'), 'same-origin', '/m 页带 COOP');
 
   // 隐私说明路由
   const privacy = await call(env, '/privacy');
@@ -392,6 +395,7 @@ async function testOgAndAssets() {
   await eq(privacy.headers.get('content-type'), 'text/html; charset=utf-8', '/privacy 返回 HTML');
   ok((privacy.headers.get('content-security-policy') || '').includes("default-src 'self'"), '/privacy 带 CSP');
   await eq(privacy.headers.get('strict-transport-security'), 'max-age=31536000; includeSubDomains', '/privacy 带 HSTS');
+  await eq(privacy.headers.get('cross-origin-opener-policy'), 'same-origin', '/privacy 带 COOP');
 }
 
 async function testRateLimit() {
@@ -403,6 +407,19 @@ async function testRateLimit() {
   await eq(b.res.status, 200, '限流下第 2 封应成功');
   await eq(c.res.status, 429, '限流下第 3 封应 429');
   await eq(c.data.error, 'rate_limited', '限流错误码');
+
+  // 并发创建：同一 isolate 内先占位，避免三个请求同时读到旧计数后都放行
+  const env2 = makeEnv({ RATE_LIMIT: '2' });
+  const mk = () => worker.fetch(new Request(BASE + '/api/letters', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ payload: letterPayload({}), enc: 0, expires: '30d', theme: 'leaves' }),
+  }), env2, ctx);
+  const burst = await Promise.all([mk(), mk(), mk()]);
+  await flushCtx();
+  const codes = burst.map(r => r.status).sort((a, b) => a - b);
+  ok(codes.filter(x => x === 200).length === 2 && codes.filter(x => x === 429).length === 1,
+    '并发创建不会突破每小时上限', JSON.stringify(codes));
 }
 
 
@@ -1084,6 +1101,7 @@ async function testAdminXssAndLeak() {
   ok(!pageHtml.includes('innerHTML'), '后台页面不使用 innerHTML 注入数据');
   ok(pageHtml.includes('textContent'), '后台页面用 textContent 渲染');
   await eq(pageRes.headers.get('x-robots-tag'), 'noindex, nofollow', '后台页带 noindex, nofollow');
+  await eq(pageRes.headers.get('cross-origin-opener-policy'), 'same-origin', '后台页带 COOP');
   const csp = pageRes.headers.get('content-security-policy') || '';
   ok(csp.includes('default-src') && csp.includes('nonce-'), '后台页带 CSP 与脚本 nonce');
   // 普通信件页面没有管理员入口
@@ -1096,6 +1114,82 @@ async function testAdminXssAndLeak() {
   const detail = await (await call(env, '/admin/api/letters/' + id, { headers: H })).json();
   ok(typeof detail.body === 'string' && detail.body.includes(evil), '详情原样返回字符串，由前端安全渲染');
   await eq((await call(env, '/admin/api/letters/' + id)).headers.get('content-type'), 'application/json; charset=utf-8', '后台接口只返回 JSON');
+}
+
+async function testAdminReviewedFilterAndNoteModes() {
+  const env = await adminEnv();
+  const plain = await create(env, { to: '甲', from: '乙', m: '审核筛选测试' });
+  const sealed = sealedEnvelope();
+  const encId = (await (await call(env, '/api/letters', {
+    method: 'POST', body: { payload: sealed, enc: 1, expires: '30d', theme: 'wave' },
+  })).json()).id;
+  const id = plain.data.id;
+  const { cookie } = await loginAdmin(env);
+  const H = adminHeaders(cookie);
+
+  // 单条备注默认追加，与批量备注保持一致
+  await call(env, '/admin/api/letters/' + id + '/note', { method: 'POST', headers: H, body: { note: '第一条备注' } });
+  const second = await call(env, '/admin/api/letters/' + id + '/note', {
+    method: 'POST', headers: H, body: { note: '第二条备注' },
+  });
+  await eq(second.status, 200, '单条备注默认追加应 200');
+  let meta = JSON.parse(await env.LETTERS.get('admin:meta:' + id));
+  await eq(meta.adminNote, '第一条备注\n第二条备注', '备注默认追加保留旧备注');
+  const replaced = await call(env, '/admin/api/letters/' + id + '/note', {
+    method: 'POST', headers: H, body: { note: '覆盖后的备注', mode: 'replace' },
+  });
+  await eq(replaced.status, 200, '备注覆盖模式应 200');
+  await eq(JSON.parse(await env.LETTERS.get('admin:meta:' + id)).adminNote, '覆盖后的备注', 'mode=replace 覆盖旧备注');
+  const badMode = await call(env, '/admin/api/letters/' + id + '/note', {
+    method: 'POST', headers: H, body: { note: 'x', mode: 'other' },
+  });
+  await eq(badMode.status, 400, '非法备注模式应 400');
+  await eq((await badMode.json()).error, 'bad_mode', '非法备注模式错误码');
+  await eq((await call(env, '/admin/api/letters/' + id + '/note', {
+    method: 'POST', headers: H, body: { note: '   ' },
+  })).status, 400, '空追加备注应 400');
+
+  const big = '旧'.repeat(600);
+  await call(env, '/admin/api/letters/' + id + '/note', { method: 'POST', headers: H, body: { note: big, mode: 'replace' } });
+  const tooLong = await call(env, '/admin/api/letters/' + id + '/note', {
+    method: 'POST', headers: H, body: { note: '新'.repeat(450) },
+  });
+  await eq(tooLong.status, 400, '单条备注追加合并超长应 400');
+  await eq((await tooLong.json()).error, 'note_too_long', '单条备注超长错误码 note_too_long');
+  await eq(JSON.parse(await env.LETTERS.get('admin:meta:' + id)).adminNote, big, '单条备注合并超长不裁切旧备注');
+  const cleared = await call(env, '/admin/api/letters/' + id + '/note', {
+    method: 'POST', headers: H, body: { note: '', mode: 'replace' },
+  });
+  await eq(cleared.status, 200, '覆盖模式允许清空备注');
+  await eq(JSON.parse(await env.LETTERS.get('admin:meta:' + id)).adminNote, '', '清空备注后为空');
+
+  // 审核状态筛选与统计
+  await call(env, '/admin/api/letters/' + id + '/review', { method: 'POST', headers: H, body: { reviewed: true } });
+  const un = await (await call(env, '/admin/api/letters?reviewed=0', { headers: H })).json();
+  ok(un.items.length === 1 && un.items[0].id === encId, '按审核状态筛选未审核（含加密信）');
+  const rv = await (await call(env, '/admin/api/letters?reviewed=1', { headers: H })).json();
+  ok(rv.items.length === 1 && rv.items[0].id === id, '按审核状态筛选已审核');
+  const combo = await (await call(env, '/admin/api/letters?encrypted=1&reviewed=0', { headers: H })).json();
+  ok(combo.items.length === 1 && combo.items[0].id === encId, '加密 + 未审核筛选加密审核队列');
+  const now = Math.floor(Date.now() / 1000);
+  const since = await (await call(env, '/admin/api/letters?reviewedSince=' + (now - 60), { headers: H })).json();
+  ok(since.items.length === 1 && since.items[0].id === id, '按审核时间起筛选');
+  const future = await (await call(env, '/admin/api/letters?reviewedSince=' + (now + 60), { headers: H })).json();
+  await eq(future.items.length, 0, '审核时间筛选未来为空');
+  const stats = await (await call(env, '/admin/api/stats', { headers: H })).json();
+  await eq(stats.reviewed, 1, '统计已审核数');
+  await eq(stats.unreviewed, 1, '统计未审核数');
+  await eq(stats.encryptedUnreviewed, 1, '统计加密待审核数');
+
+  // 旧索引 metadata 没有 rv 时，审核筛选回退读后台记录
+  for (const k of env.LETTERS.map.keys()) {
+    if (k.startsWith('admin:idx:') && k.endsWith(':' + id)) {
+      const e = env.LETTERS.map.get(k);
+      if (e.metadata) delete e.metadata.rv;
+    }
+  }
+  const legacyRv = await (await call(env, '/admin/api/letters?reviewed=1', { headers: H })).json();
+  ok(legacyRv.items.some(x => x.id === id), '旧索引缺 rv 时审核筛选回退后台记录');
 }
 
 /* ---------- 跑 ---------- */
@@ -1118,6 +1212,7 @@ const suites = [
   ['后台冷却与索引字段', testAdminCooldownAndIndex],
   ['旧信兼容与分页', testAdminLegacyAndPagination],
   ['后台 XSS 与泄露检查', testAdminXssAndLeak],
+  ['后台审核筛选与备注模式', testAdminReviewedFilterAndNoteModes],
 ];
 
 for (const [name, fn] of suites) {

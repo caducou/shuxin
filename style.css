@@ -29,6 +29,7 @@
 }
 
 *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+.sr-only{position:absolute!important;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
 button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
 a{color:inherit;text-decoration:none}
 [hidden]{display:none!important}
@@ -176,7 +177,7 @@ body::after{
   white-space:nowrap;
 }
 .writing .name{
-  display:inline-block;min-width:2.2em;max-width:5.4em;overflow:hidden;
+  display:inline-block;min-width:2.2em;max-width:calc(14em + 12px);overflow:hidden;
   outline:none;pointer-events:auto;
   border-bottom:1px dashed transparent;
   transition:border-color .2s,background .2s;
@@ -203,9 +204,20 @@ body::after{
 #letter::placeholder{color:rgba(38,40,44,.58)}
 #letter::-webkit-scrollbar{display:none}
 /* 阅读端遇到超长正文：不删字，让纸面自己滚 */
-#letter.is-scroll{overflow-y:auto;scrollbar-width:thin;scrollbar-color:rgba(38,40,44,.3) transparent}
+#letter.is-scroll{overflow-y:auto;scrollbar-width:thin;scrollbar-color:rgba(38,40,44,.3) transparent;touch-action:pan-y;overscroll-behavior:contain;-webkit-overflow-scrolling:touch}
 #letter.is-scroll::-webkit-scrollbar{display:block;width:4px}
 #letter.is-scroll::-webkit-scrollbar-thumb{background:rgba(38,40,44,.28);border-radius:2px}
+/* 字数统计：常驻在信纸左下角，阅读端隐藏 */
+.writing .counts{
+  position:absolute;left:30px;bottom:16px;display:flex;gap:10px;
+  font-size:9px;line-height:1;letter-spacing:.02em;
+  color:rgba(38,40,44,.58);white-space:nowrap;pointer-events:none;
+  text-shadow:0 1px 0 rgba(255,255,255,.6);
+}
+.writing .counts b{font-weight:400;font-variant-numeric:tabular-nums}
+.writing .counts b.near{color:#8a5a14}
+.writing .counts b.full{color:#a63b28}
+.app[data-mode="read"] .writing .counts{display:none}
 .writing .sign{
   position:absolute;right:30px;bottom:64px;
   display:flex;align-items:baseline;justify-content:flex-end;gap:2px;
@@ -323,8 +335,12 @@ body::after{
 
 .read-dock{
   position:absolute;z-index:6;left:0;right:0;bottom:max(34px,calc(env(safe-area-inset-bottom) + 24px));
-  display:flex;justify-content:center;gap:10px;
+  display:flex;justify-content:center;flex-wrap:wrap;gap:10px;padding:0 16px;
   animation:rise var(--dur-slow) var(--ease-out) both;
+}
+.read-dock .read-note{
+  flex-basis:100%;text-align:center;font-size:10.5px;line-height:1.6;
+  letter-spacing:.03em;color:rgba(38,40,44,.5);
 }
 
 /* ---------- toast & modal ---------- */
@@ -624,6 +640,15 @@ body::after{
 }
 .pass-field input::placeholder{color:rgba(38,40,44,.42)}
 .pass-field:focus-within{box-shadow:inset 0 0 0 1.5px rgba(38,40,44,.28),0 4px 14px rgba(30,34,40,.06)}
+.pass-eye{
+  flex:none;padding:4px 2px 4px 6px;font-size:10.5px;line-height:1;
+  letter-spacing:.04em;color:rgba(38,40,44,.55);
+  border-left:1px solid rgba(38,40,44,.12);
+}
+.pass-eye:hover,.pass-eye[aria-pressed="true"]{color:var(--ink)}
+.pass-hint{margin:-2px 0 0;padding:0 6px;width:100%;font-size:10.5px;line-height:1.65;color:rgba(38,40,44,.55);text-align:left}
+.link-meta{margin:-2px 0 0;padding:0 4px;font-size:10.5px;line-height:1.65;color:rgba(38,40,44,.55);text-align:center}
+.link-meta.warn{color:#a63b28}
 .share-opts .pill,.share-link .pill{height:42px}
 .share .pill:not(.strong){
   background:rgba(255,255,255,.92);
@@ -649,6 +674,7 @@ body::after{
 .lock .lock-field{height:44px;margin:2px 0 2px}
 .lock .pill{width:100%;height:44px}
 .lock-note{font-size:12px;line-height:1.9;color:var(--ink-soft)}
+.lock-hint{font-size:10.5px;line-height:1.6;color:rgba(38,40,44,.55)}
 .lock-err{font-size:12px;color:#a63b28}
 .lock.shake{animation:lockShake var(--dur-normal) var(--ease)}
 @keyframes lockShake{

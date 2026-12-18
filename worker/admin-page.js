@@ -205,16 +205,30 @@ export function adminPage(nonce) {
           <option value="high">高</option>
         </select>
       </label>
+      <label>审核状态
+        <select id="fReviewed">
+          <option value="">全部</option>
+          <option value="0">未审核</option>
+          <option value="1">已审核</option>
+        </select>
+      </label>
       <label>创建时间从
         <input id="fSince" type="date">
       </label>
       <label>创建时间到
         <input id="fUntil" type="date">
       </label>
+      <label>审核时间从
+        <input id="fReviewedSince" type="date">
+      </label>
+      <label>审核时间到
+        <input id="fReviewedUntil" type="date">
+      </label>
     </form>
     <div class="row-actions">
       <button class="btn" id="searchBtn" type="button">查询</button>
       <button class="btn ghost" id="resetBtn" type="button">清空条件</button>
+      <button class="btn ghost" id="encUnreviewedBtn" type="button">只看加密未审核</button>
       <span class="msg" id="listMsg"></span>
     </div>
   </section>
@@ -252,7 +266,7 @@ export function adminPage(nonce) {
           <th><input type="checkbox" id="checkAll" aria-label="选择本页"></th>
           <th>ID</th><th>创建时间</th><th>过期时间</th><th>加密</th><th>主题</th>
           <th>收件人</th><th>署名</th><th>摘要</th><th>查看次数</th><th>状态</th>
-          <th>风险</th><th>后台备注</th><th>操作</th>
+          <th>风险</th><th>审核</th><th>后台备注</th><th>操作</th>
         </tr></thead>
         <tbody id="rows"></tbody>
       </table>
@@ -286,10 +300,11 @@ export function adminPage(nonce) {
         </div>
       </div>
       <div class="box">
-        <label class="muted" for="noteInput">后台备注（普通用户不可见；保存会覆盖原备注）</label>
-        <textarea id="noteInput" maxlength="1000" placeholder="记录审核情况、处置原因等"></textarea>
+        <label class="muted" for="noteInput">后台备注（普通用户不可见；默认追加，保留原备注）</label>
+        <textarea id="noteInput" maxlength="1000" placeholder="输入要追加或覆盖的备注内容（最多 1000 字）"></textarea>
         <div class="row-actions" style="margin-top:0">
-          <button class="btn sm" id="noteBtn" type="button">保存备注</button>
+          <button class="btn sm" id="noteBtn" type="button">追加备注</button>
+          <button class="btn ghost sm" id="noteOverwriteBtn" type="button">覆盖原备注</button>
           <button class="btn danger sm" id="revokeBtn" type="button">管理员撤回</button>
           <button class="btn danger sm" id="purgeBtn" type="button">物理清理</button>
         </div>
@@ -384,7 +399,7 @@ export function adminPage(nonce) {
   function errLabel(e){
     if (!e) return '请求失败';
     if (e.code === 'rate_limited') return '操作太频繁，请 ' + (e.retryAfter ? e.retryAfter + ' 秒后' : '稍后') + '再试';
-    var map = { audit_failed: '审计写入失败，请重试', note_too_long: '备注合并后超过 1000 字', not_found: '未找到', bad_ids: '选择中包含无效信件', forbidden: '没有权限' };
+    var map = { audit_failed: '审计写入失败，请重试', note_too_long: '备注合并后超过 1000 字', not_found: '未找到', bad_ids: '选择中包含无效信件', forbidden: '没有权限', bad_note: '备注内容无效或为空', bad_mode: '备注保存方式无效', bad_risk: '风险等级无效', bad_action: '批量动作无效', internal: '内部错误' };
     return map[e.code] || e.message || '请求失败';
   }
   function clearSelection(){
@@ -434,6 +449,9 @@ export function adminPage(nonce) {
         ['已加密', d.encrypted],
         ['已撤回', d.revoked],
         ['高风险', d.highRisk],
+        ['已审核', d.reviewed],
+        ['未审核', d.unreviewed],
+        ['加密待审核', d.encryptedUnreviewed],
         ['最近创建', d.latestCreated ? fmt(d.latestCreated) : '—'],
         ['最近访问', d.latestAccessed ? fmt(d.latestAccessed) : '—']
       ];
@@ -451,7 +469,8 @@ export function adminPage(nonce) {
     var p = new URLSearchParams();
     var map = [
       ['q', '#q'], ['to', '#fTo'], ['from', '#fFrom'], ['theme', '#fTheme'],
-      ['encrypted', '#fEnc'], ['status', '#fStatus'], ['risk', '#fRisk']
+      ['encrypted', '#fEnc'], ['status', '#fStatus'], ['risk', '#fRisk'],
+      ['reviewed', '#fReviewed']
     ];
     map.forEach(function(m){
       var v = $(m[1]).value.trim();
@@ -466,6 +485,16 @@ export function adminPage(nonce) {
     if (until) {
       var u = Math.floor(new Date(until + 'T23:59:59').getTime() / 1000);
       if (isFinite(u)) p.set('until', String(u));
+    }
+    var rsince = $('#fReviewedSince').value;
+    if (rsince) {
+      var rs = Math.floor(new Date(rsince + 'T00:00:00').getTime() / 1000);
+      if (isFinite(rs)) p.set('reviewedSince', String(rs));
+    }
+    var runtil = $('#fReviewedUntil').value;
+    if (runtil) {
+      var ru = Math.floor(new Date(runtil + 'T23:59:59').getTime() / 1000);
+      if (isFinite(ru)) p.set('reviewedUntil', String(ru));
     }
     return p;
   }
@@ -514,7 +543,7 @@ export function adminPage(nonce) {
     if (!items.length) {
       var tr = el('tr');
       var td = el('td', 'muted', '没有符合条件的信件');
-      td.colSpan = 14;
+      td.colSpan = 15;
       tr.appendChild(td);
       body.appendChild(tr);
       updateSelInfo();
@@ -554,6 +583,9 @@ export function adminPage(nonce) {
       var rk = el('td');
       rk.appendChild(badge(RISK[it.risk] || it.risk || '无', it.risk && it.risk !== 'none' ? it.risk : ''));
       tr.appendChild(rk);
+      var rvw = el('td');
+      rvw.appendChild(it.reviewedAt ? badge('已审核', 'ok') : badge('未审核', 'expired'));
+      tr.appendChild(rvw);
       var note = el('td', 'clip', it.adminNote || '');
       if (it.adminNote) note.title = it.adminNote;
       tr.appendChild(note);
@@ -620,6 +652,7 @@ export function adminPage(nonce) {
     grid.appendChild(kv('风险等级', RISK[d.risk] || d.risk || '无'));
     grid.appendChild(kv('后台备注', d.adminNote || '—'));
     grid.appendChild(kv('风险标记时间', d.flaggedAt ? fmt(d.flaggedAt) : '—'));
+    grid.appendChild(kv('审核状态', d.reviewedAt ? '已审核' : '未审核'));
     grid.appendChild(kv('审核时间', d.reviewedAt ? fmt(d.reviewedAt) : '—'));
     grid.appendChild(kv('IP 哈希（截断）', d.ipHash ? d.ipHash.slice(0, 12) : '—', true));
     grid.appendChild(kv('UA 哈希（截断）', d.userAgentHash ? d.userAgentHash.slice(0, 12) : '—', true));
@@ -655,7 +688,8 @@ export function adminPage(nonce) {
       }
     }
     $('#riskSel').value = d.risk || 'none';
-    $('#noteInput').value = d.adminNote || '';
+    $('#noteInput').value = '';
+    $('#noteOverwriteBtn').disabled = !(d.adminNote || '');
     $('#reviewBtn').textContent = d.reviewedAt ? '撤销审核' : '标记已审核';
     $('#revokeBtn').disabled = !!d.revoked;
     $('#revokeBtn').textContent = d.revoked ? '已撤回' : '管理员撤回';
@@ -704,14 +738,25 @@ export function adminPage(nonce) {
   $('#noteBtn').addEventListener('click', function(){
     var id = state.detailId;
     if (!id) return;
-    var oldNote = (state.detail && state.detail.adminNote) || '';
-    var newNote = $('#noteInput').value;
-    if (newNote === oldNote) { say('detailMsg', '备注没有变化。'); return; }
-    if (oldNote && !confirm('保存将覆盖原有的后台备注。\\n\\n原备注：\\n' + oldNote + '\\n\\n新备注：\\n' + newNote + '\\n\\n确定覆盖吗？')) return;
+    var newNote = $('#noteInput').value.trim();
+    if (!newNote) { say('detailMsg', '请填写要追加的备注内容。', true); return; }
     api('/admin/api/letters/' + encodeURIComponent(id) + '/note', {
-      method: 'POST', body: { note: newNote }
+      method: 'POST', body: { note: newNote, mode: 'append' }
     }).then(function(){ return refreshAfterChange(); })
-      .then(function(){ say('detailMsg', '备注已保存。'); })
+      .then(function(){ say('detailMsg', '备注已追加，原备注已保留。'); })
+      .catch(function(e){ say('detailMsg', '保存失败：' + errLabel(e), true); });
+  });
+  $('#noteOverwriteBtn').addEventListener('click', function(){
+    var id = state.detailId;
+    if (!id) return;
+    var oldNote = (state.detail && state.detail.adminNote) || '';
+    var newNote = $('#noteInput').value.trim();
+    if (!oldNote && !newNote) { say('detailMsg', '没有可覆盖的备注。'); return; }
+    if (oldNote && !confirm('确定用新内容覆盖原有的后台备注吗？' + (newNote ? '' : '（新内容为空，将清空备注）') + '\\n\\n原备注：\\n' + oldNote + (newNote ? '\\n\\n新备注：\\n' + newNote : ''))) return;
+    api('/admin/api/letters/' + encodeURIComponent(id) + '/note', {
+      method: 'POST', body: { note: newNote, mode: 'replace' }
+    }).then(function(){ return refreshAfterChange(); })
+      .then(function(){ say('detailMsg', newNote ? '备注已覆盖。' : '备注已清空。'); })
       .catch(function(e){ say('detailMsg', '保存失败：' + errLabel(e), true); });
   });
 
@@ -890,7 +935,12 @@ export function adminPage(nonce) {
   $('#searchBtn').addEventListener('click', runSearch);
   $('#filterForm').addEventListener('submit', function(ev){ ev.preventDefault(); runSearch(); });
   $('#resetBtn').addEventListener('click', function(){
-    ['#q', '#fTo', '#fFrom', '#fTheme', '#fEnc', '#fStatus', '#fRisk', '#fSince', '#fUntil'].forEach(function(s){ $(s).value = ''; });
+    ['#q', '#fTo', '#fFrom', '#fTheme', '#fEnc', '#fStatus', '#fRisk', '#fReviewed', '#fSince', '#fUntil', '#fReviewedSince', '#fReviewedUntil'].forEach(function(s){ $(s).value = ''; });
+    runSearch();
+  });
+  $('#encUnreviewedBtn').addEventListener('click', function(){
+    $('#fEnc').value = '1';
+    $('#fReviewed').value = '0';
     runSearch();
   });
   $('#prevBtn').addEventListener('click', function(){

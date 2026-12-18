@@ -39,7 +39,7 @@ console.log(`前端版本 v${appVer}，SW 缓存 shuxin-v${swVer}`);
 
 for (const f of [
   'index.html', 'style.css', 'privacy.html', 'manifest.webmanifest',
-  'og.png', 'sw.js', '_headers',
+  'og.png', 'og.webp', 'sw.js', '_headers',
   'js/app.js', 'js/art.js', 'js/tree.js', 'js/boot.js', 'js/boot-legacy.js', 'js/manage.js',
   'fonts/fusion-pixel-12-hans.woff2', 'icon-180.png', 'icon-192.png', 'icon-512.png', 'icon-maskable-512.png',
   'worker/index.js', 'worker/admin-page.js', 'worker/test.mjs', 'worker/check.mjs', 'worker/hash-admin-password.mjs',
@@ -75,6 +75,10 @@ ok(tests.includes('导出冷却'), 'worker/test.mjs 缺少导出冷却用例');
 ok(tests.includes('批量冷却'), 'worker/test.mjs 缺少批量操作冷却用例');
 ok(tests.includes('批量非清理操作审计失败也返回 audit_failed'), 'worker/test.mjs 缺少批量审计失败用例');
 ok(tests.includes('撤销审核清空 reviewedAt'), 'worker/test.mjs 缺少撤销审核用例');
+ok(tests.includes('备注默认追加保留旧备注'), 'worker/test.mjs 缺少单条备注追加用例');
+ok(tests.includes('加密 + 未审核筛选加密审核队列'), 'worker/test.mjs 缺少加密未审核筛选用例');
+ok(tests.includes('并发创建不会突破每小时上限'), 'worker/test.mjs 缺少并发限流用例');
+ok(tests.includes('静态资源带 COOP'), 'worker/test.mjs 缺少 COOP 响应头用例');
 
 // 前后端主题清单必须完全一致，后台标签/筛选文案与前端对齐
 const art = read('js/art.js');
@@ -105,6 +109,7 @@ ok(swatches.map(t => t.id).sort().join(',') === frontIds && swatches.every(t => 
 ok(/href="\/privacy"/.test(html), '首页缺少隐私说明入口');
 ok(!/script-src[^;]*unsafe-inline/.test(headers), '_headers 的 script-src 仍含 unsafe-inline');
 ok(/Strict-Transport-Security:/i.test(headers), '_headers 缺少 HSTS');
+ok(/Cross-Origin-Opener-Policy:\s*same-origin/i.test(headers), '_headers 缺少 COOP');
 const manifest = JSON.parse(read('manifest.webmanifest'));
 ok(manifest.name === '见信如树' && manifest.start_url === '/' && manifest.id === '/', 'manifest 基础字段不完整');
 ok((manifest.icons || []).some(i => i.purpose === 'maskable'), 'manifest 缺少 maskable 图标');

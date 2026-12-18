@@ -1,5 +1,5 @@
-import { THEMES, CARD, byId, paintCover, paintSwatch, paintPaper, pixelatePhoto } from './art.js?v=31';
-import { Fx, clamp, lerp } from './tree.js?v=31';
+import { THEMES, CARD, byId, paintCover, paintSwatch, paintPaper, pixelatePhoto } from './art.js?v=32';
+import { Fx, clamp, lerp } from './tree.js?v=32';
 
 const $ = s => document.querySelector(s);
 const app = $('#app');
@@ -24,6 +24,10 @@ const under = $('#under');
 const hint = $('#hint');
 const readDock = $('#readDock');
 const doneBtn = $('#doneBtn');
+const toCount = $('#toCount');
+const fromCount = $('#fromCount');
+const letterCount = $('#letterCount');
+const linkMeta = $('#linkMeta');
 const fx = new Fx($("#fx"), $("#fx2"));
 // 旧数据或损坏链接里的未知主题统一回退到 leaves，不让整棵树渲染中断
 const themeOf = id => byId(id) || byId('leaves');
@@ -130,6 +134,7 @@ function paintAll() {
   } else {
     paintCover(frontArt, theme);
   }
+  frontArt.setAttribute('aria-label', state.photo ? '信的封面，附上的照片' : '信的封面');
   paintPaper(paperArt, theme);
   document.querySelectorAll('.swatch[data-theme]').forEach(btn => {
     btn.setAttribute('aria-pressed', String(!state.photo && btn.dataset.theme === state.theme));
@@ -190,8 +195,10 @@ function setFlipped(v) {
   const editable = v && state.mode !== 'read';
   toName.setAttribute('contenteditable', editable ? 'true' : 'false');
   fromName.setAttribute('contenteditable', editable ? 'true' : 'false');
-  letter.style.pointerEvents = editable || letter.classList.contains('is-scroll') ? 'auto' : 'none';
-  letter.tabIndex = editable ? 0 : -1;
+  // 阅读态也要能在纸面内滚动超长正文；只在翻到正面并确实溢出时才接收指针事件
+  const scrollable = state.mode === 'read' && v && letter.classList.contains('is-scroll');
+  letter.style.pointerEvents = editable || scrollable ? 'auto' : 'none';
+  letter.tabIndex = editable || scrollable ? 0 : -1;
   if (state.mode === 'read' || state.mode === 'compose') syncCardA11y();
 }
 function toWriting(focus = true) {
@@ -242,54 +249,180 @@ function placeCaretEnd(el) {
 
 /* ---------- 写信 ---------- */
 /* 字号从 12px 一路缩到 9px；行高在 CSS 里写成相对值，会跟着一起缩，
-   所以缩字号真的能多放字。极端情况（比如整篇回车）再兜底截断，避免看起来被裁掉。 */
+   所以缩字号真的能多放字。到上限就阻止继续输入并提示，不再静默截断。 */
+const MAX_BODY = 300;
+const MAX_NAME = 14;
 let fullWarned = false;
+let lastLetterGood = '';
+let letterComposing = false;
+const lastWarnAt = {};
+
+function warnLimit(key, msg) {
+  const now = performance.now();
+  if (now - (lastWarnAt[key] || 0) < 500) return;
+  lastWarnAt[key] = now;
+  toast(msg, true, 2200);
+}
+function setCounter(el, len, max) {
+  if (!el) return;
+  el.textContent = len + '/' + max;
+  el.classList.toggle('near', len >= Math.ceil(max * .9) && len < max);
+  el.classList.toggle('full', len >= max);
+}
+function updateCounts() {
+  setCounter(toCount, (toName.textContent || '').length, MAX_NAME);
+  setCounter(fromCount, (fromName.textContent || '').length, MAX_NAME);
+  setCounter(letterCount, letter.value.length, MAX_BODY);
+}
 function fitText(opts) {
-  // 写信时可以截断兜底；阅读端绝不能改原正文，超长就让它滚
-  const trim = !opts || opts.trim !== false;
+  const readMode = !!(opts && opts.read);
   letter.style.fontSize = '12px';
   let size = 12;
   while (size > 9 && letter.scrollHeight > letter.clientHeight + 4) {
     size -= .5;
     letter.style.fontSize = size + 'px';
   }
-  if (trim) {
-    let guard = 0;
-    while (letter.scrollHeight > letter.clientHeight + 1 && letter.value.length > 1 && guard++ < 400) {
-      letter.value = letter.value.slice(0, -1);
-    }
-  }
   const over = letter.scrollHeight > letter.clientHeight + 1;
-  letter.classList.toggle('is-scroll', !trim && over);
+  letter.classList.toggle('is-scroll', readMode && over);
+  if (readMode) letter.scrollTop = 0;
   return !over;
+}
+function syncLetter(showWarn = true) {
+  if (letter.value.length > MAX_BODY) {
+    letter.value = lastLetterGood;
+    fitText();
+    updateCounts();
+    if (showWarn) warnLimit('letter', '正文最多 ' + MAX_BODY + ' 字，不能再写了');
+    return false;
+  }
+  const ok = fitText();
+  if (!ok) {
+    if (letter.value !== lastLetterGood) {
+      letter.value = lastLetterGood;
+      fitText();
+      updateCounts();
+      if (showWarn && !fullWarned) { fullWarned = true; toast('这张纸写满了', false, 2200); }
+      return false;
+    }
+    if (showWarn && !fullWarned) { fullWarned = true; toast('这张纸写满了', false, 2200); }
+  } else {
+    lastLetterGood = letter.value;
+    fullWarned = false;
+  }
+  updateCounts();
+  return ok;
 }
 function letterText() { return letter.value.replace(/\s+$/, ''); }
 
-letter.addEventListener('input', () => {
-  if (letter.value.length > 300) letter.value = letter.value.slice(0, 300);
-  const ok = fitText();
-  if (!ok && !fullWarned) { fullWarned = true; toast('这张纸写满了', false, 2200); }
-  if (ok) fullWarned = false;
+letter.addEventListener('beforeinput', e => {
+  if (letterComposing || e.isComposing) return;
+  const it = e.inputType || '';
+  if (!it.startsWith('insert') || it === 'insertFromPaste' || it === 'insertFromDrop') return;
+  let add = 0;
+  if (typeof e.data === 'string') add = e.data.length;
+  else if (it === 'insertLineBreak' || it === 'insertParagraph') add = 1;
+  else return;
+  const start = letter.selectionStart == null ? letter.value.length : letter.selectionStart;
+  const end = letter.selectionEnd == null ? start : letter.selectionEnd;
+  if (letter.value.length - (end - start) + add > MAX_BODY) {
+    e.preventDefault();
+    warnLimit('letter', '正文最多 ' + MAX_BODY + ' 字，不能再写了');
+  }
 });
+letter.addEventListener('input', () => {
+  if (letterComposing) { updateCounts(); return; }
+  syncLetter(true);
+});
+letter.addEventListener('compositionstart', () => { letterComposing = true; });
+letter.addEventListener('compositionend', () => { letterComposing = false; syncLetter(true); });
 letter.addEventListener('paste', e => {
   e.preventDefault();
-  const text = (e.clipboardData || window.clipboardData).getData('text');
-  document.execCommand('insertText', false, text);
+  const text = ((e.clipboardData || window.clipboardData).getData('text') || '').replace(/\r\n?/g, '\n');
+  const start = letter.selectionStart == null ? letter.value.length : letter.selectionStart;
+  const end = letter.selectionEnd == null ? start : letter.selectionEnd;
+  const baseLen = letter.value.length - (end - start);
+  if (baseLen + text.length > MAX_BODY) {
+    warnLimit('letter', '正文最多 ' + MAX_BODY + ' 字，还能再写 ' + Math.max(0, MAX_BODY - baseLen) + ' 字');
+    return;
+  }
+  letter.setRangeText(text, start, end, 'end');
+  syncLetter(true);
 });
+
+/* contenteditable 没有 maxlength：用 beforeinput 拦截，输入法组字结束后再兜底校验 */
+function insertPlainText(el, text) {
+  const sel = window.getSelection && window.getSelection();
+  if (sel && sel.rangeCount) {
+    const range = sel.getRangeAt(0);
+    if (el.contains(range.commonAncestorContainer)) {
+      range.deleteContents();
+      const node = document.createTextNode(text);
+      range.insertNode(node);
+      range.setStartAfter(node);
+      range.collapse(true);
+      sel.removeAllRanges();
+      sel.addRange(range);
+      return true;
+    }
+  }
+  // 旧浏览器兜底，现代浏览器不会走到这里
+  try { return document.execCommand('insertText', false, text); } catch { return false; }
+}
 [toName, fromName].forEach(el => {
-  el.addEventListener('input', () => {
-    const t = el.textContent.replace(/\n/g, ' ').slice(0, 14);
-    if (t !== el.textContent) el.textContent = t;
+  let lastGood = el.textContent || '';
+  let composing = false;
+  const label = el === toName ? '收信人' : '署名';
+  const key = el === toName ? 'to' : 'from';
+  const syncName = showWarn => {
+    const raw = el.textContent || '';
+    const t = raw.replace(/[\r\n]+/g, ' ');
+    if (t.length > MAX_NAME) {
+      if (lastGood) el.textContent = lastGood; else el.innerHTML = '';
+      if (showWarn) warnLimit(key, label + '最多 ' + MAX_NAME + ' 个字');
+      placeCaretEnd(el);
+      updateCounts();
+      return false;
+    }
+    if (t !== raw) { el.textContent = t; placeCaretEnd(el); }
     if (!el.textContent) el.innerHTML = '';
-    el.style.maxWidth = '6.4em';
+    lastGood = el.textContent || '';
+    el.style.maxWidth = 'calc(14em + 12px)';
+    updateCounts();
+    return true;
+  };
+  el.addEventListener('beforeinput', e => {
+    if (composing || e.isComposing) return;
+    const it = e.inputType || '';
+    if (!it.startsWith('insert') || it === 'insertFromPaste' || it === 'insertFromDrop') return;
+    let add = 0;
+    if (typeof e.data === 'string') add = e.data.length;
+    else if (it === 'insertParagraph' || it === 'insertLineBreak') add = 1;
+    else return;
+    const sel = window.getSelection && window.getSelection();
+    const selLen = sel && sel.rangeCount && el.contains(sel.anchorNode) ? sel.toString().length : 0;
+    if ((el.textContent || '').length - selLen + add > MAX_NAME) {
+      e.preventDefault();
+      warnLimit(key, label + '最多 ' + MAX_NAME + ' 个字');
+    }
   });
+  el.addEventListener('input', () => { if (!composing) syncName(true); });
+  el.addEventListener('compositionstart', () => { composing = true; });
+  el.addEventListener('compositionend', () => { composing = false; syncName(true); });
   el.addEventListener('keydown', e => {
-    if (e.key === 'Enter') { e.preventDefault(); (el === toName ? letter : letter).focus(); }
+    if (e.key === 'Enter') { e.preventDefault(); letter.focus(); }
   });
   el.addEventListener('paste', e => {
     e.preventDefault();
-    const text = (e.clipboardData || window.clipboardData).getData('text').replace(/\s+/g, ' ');
-    document.execCommand('insertText', false, text);
+    let text = (e.clipboardData || window.clipboardData).getData('text') || '';
+    text = text.replace(/[\r\n]+/g, ' ').replace(/\s+/g, ' ');
+    const sel = window.getSelection && window.getSelection();
+    const selLen = sel && sel.rangeCount && el.contains(sel.anchorNode) ? sel.toString().length : 0;
+    if ((el.textContent || '').length - selLen + text.length > MAX_NAME) {
+      warnLimit(key, label + '最多 ' + MAX_NAME + ' 个字');
+      return;
+    }
+    insertPlainText(el, text);
+    syncName(true);
   });
 });
 
@@ -313,27 +446,53 @@ document.querySelectorAll('.swatch[data-theme]').forEach(btn => {
 });
 
 $('#ownBtn').addEventListener('click', () => $('#fileInput').click());
+const UPLOAD_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/bmp', 'image/avif']);
+const MAX_UPLOAD_BYTES = 12 * 1024 * 1024;
+const MAX_UPLOAD_EDGE = 12000;
+const MAX_UPLOAD_PIXELS = 40 * 1024 * 1024;
+
 $('#fileInput').addEventListener('change', async e => {
   const fl = e.target.files;
   const f = fl && fl[0];
   e.target.value = '';
   if (!f) return;
+  const type = (f.type || '').toLowerCase();
+  const byExt = /\.(jpe?g|png|webp|gif|bmp|avif)$/i.test(f.name || '');
+  if (type ? !UPLOAD_TYPES.has(type) : !byExt) {
+    toast('只支持 JPG / PNG / WebP 等常见照片，换一张试试', true, 3000);
+    return;
+  }
+  if (f.size > MAX_UPLOAD_BYTES) {
+    toast('照片太大了（超过 12MB），先压缩一下或换一张小一点的', true, 3200);
+    return;
+  }
   const url = URL.createObjectURL(f);
   let src = null;
   try {
     src = await decodeUploadImage(f, url);
+    const w = src.width || src.naturalWidth || 0;
+    const h = src.height || src.naturalHeight || 0;
+    if (!w || !h) {
+      toast('这张照片读不到尺寸，可能已损坏，换一张试试', true, 3000);
+      return;
+    }
+    if (Math.max(w, h) > MAX_UPLOAD_EDGE || w * h > MAX_UPLOAD_PIXELS) {
+      toast('照片尺寸太大了（' + w + '×' + h + '），先缩小或裁切一下再试', true, 3400);
+      return;
+    }
+    // 让上面的提示先画出来，再做同步像素化，避免大图卡住时没有反馈
+    await new Promise(r => requestAnimationFrame(() => r()));
     const canvas = pixelatePhoto(src);
     state.photo = { canvas };
     const own = $('#ownBtn');
     own.classList.add('has-photo');
     let thumb = own.querySelector('img');
-    if (!thumb) { thumb = document.createElement('img'); own.prepend(thumb); }
+    if (!thumb) { thumb = document.createElement('img'); thumb.alt = '已选照片'; thumb.decoding = 'async'; own.prepend(thumb); }
     thumb.src = canvas.toDataURL('image/png');
     paintAll();
     toast('照片已经变成像素画了');
   } catch (err) {
-    console.error(err);
-    toast('这张照片打不开，换一张试试', true);
+    toast('这张照片打不开，可能已损坏或格式不支持，换一张试试', true, 3200);
   } finally {
     if (src && typeof src.close === 'function') src.close();
     URL.revokeObjectURL(url);
@@ -496,6 +655,10 @@ function showShare() {
   $('#makeLinkBtn').disabled = false;
   $('#makeLinkBtn').textContent = '生成链接';
   shareNote.textContent = '这封信长成一棵树了，选个有效期再生成链接';
+  linkMeta.hidden = true;
+  linkMeta.textContent = '';
+  linkMeta.classList.remove('warn');
+  setPassVisible($('#sharePass'), $('#sharePassEye'), false);
   hint.hidden = true;
   setStagger('.share-opts > *', shareOpts);
   replay(shareOpts);
@@ -614,8 +777,8 @@ function showLink(url, manage, locked, fallback) {
   $('#copyBtn').textContent = '复制链接';
   shareNote.textContent = fallback
     ? (state.maxViews
-      ? '网络没接通，先用长链接分享；这次没法限制打开次数'
-      : '网络没接通，先用长链接分享（内容都写在链接里）')
+      ? '没能生成短链，先用长链接分享；这次没法限制打开次数'
+      : '没能生成短链，先用长链接分享（内容都写在链接里）')
     : locked
       ? '链接好了，密码记得另外发给他'
       : state.maxViews === 1
@@ -623,6 +786,14 @@ function showLink(url, manage, locked, fallback) {
         : state.maxViews
           ? '链接好了；这封信最多能被打开 ' + state.maxViews + ' 次'
           : '链接好了，发给朋友吧';
+  const longLink = url.length > 500;
+  linkMeta.hidden = !(fallback || longLink);
+  linkMeta.classList.toggle('warn', !!fallback);
+  linkMeta.textContent = fallback
+    ? '长链接共 ' + url.length.toLocaleString() + ' 个字符，容易被聊天软件截断，也不支持打开次数限制'
+    : longLink
+      ? '链接共 ' + url.length.toLocaleString() + ' 个字符，较长，若被截断请重新复制'
+      : '';
 }
 
 $('#makeLinkBtn').addEventListener('click', async () => {
@@ -642,7 +813,9 @@ $('#makeLinkBtn').addEventListener('click', async () => {
     }
     const r = await postJSON('/api/letters', body);
     if (!r.ok || !r.data || !r.data.id) {
-      const e = new Error((r.data && r.data.error) || 'failed');
+      const code = (r.data && r.data.error) || 'failed';
+      const e = new Error(code);
+      e.code = code;
       e.status = r.status;
       throw e;
     }
@@ -650,19 +823,26 @@ $('#makeLinkBtn').addEventListener('click', async () => {
     showLink(r.data.url, r.data.manage, !!pass);
   } catch (err) {
     const status = err && err.status;
+    const code = err && err.code;
     const again = () => {
       btn.disabled = false;
       btn.textContent = '生成链接';
     };
     if (pass) {
       // 加密只能配短链：退成长链接就等于把密码丢了，宁可让用户重试
-      toast('加了密码的链接要联网生成，检查网络后再试', true, 3000);
+      if (status === 429 || code === 'rate_limited') toast(ERR_TEXT.rate_limited, true, 3000);
+      else if (status === 413 || code === 'too_large') toast(ERR_TEXT.too_large, true, 3000);
+      else toast(ERR_TEXT[code] || '加了密码的链接要联网生成，检查网络后再试', true, 3000);
       again();
       return;
     }
-    if (status === 429) { toast('今天写得有点多，过一会儿再试', true, 3000); again(); return; }
-    if (status === 413) { toast('这封信太大了，换一张小一点的照片试试', true, 3000); again(); return; }
-    if (status >= 400 && status < 500) { toast('这封信的参数有点问题，刷新页面再试一次', true, 3000); again(); return; }
+    if (status === 429 || code === 'rate_limited') { toast(ERR_TEXT.rate_limited, true, 3000); again(); return; }
+    if (status === 413 || code === 'too_large') { toast(ERR_TEXT.too_large, true, 3000); again(); return; }
+    if (status >= 400 && status < 500) {
+      toast(ERR_TEXT[code] || '这封信的参数有点问题，刷新页面再试一次', true, 3000);
+      again();
+      return;
+    }
     // 只有网络断了、或者服务端出错，才退回把信写进链接的长链接
     state.remote = null;
     showLink(makeLink(), null, false, true);
@@ -699,7 +879,9 @@ $('#copyBtn').addEventListener('click', async () => {
     toast('链接已复制，发给朋友吧');
     $('#copyBtn').textContent = '已复制';
     pop($('#copyBtn'));
-    shareNote.textContent = '链接已复制。对方打开时，树会重新长一遍。';
+    shareNote.textContent = url.length > 500
+      ? '链接已复制。长链接较长，发出后请确认对方能完整打开。'
+      : '链接已复制。对方打开时，树会重新长一遍。';
   } else {
     toast('没复制成功，手动全选上面的链接吧', true);
     shareUrl.focus(); shareUrl.select();
@@ -744,6 +926,9 @@ function backToEdit() {
   shareOpts.hidden = false;
   shareLink.hidden = true;
   shareUrl.value = '';
+  linkMeta.hidden = true;
+  linkMeta.textContent = '';
+  linkMeta.classList.remove('warn');
   readDock.hidden = true;
   fx.clear();
   resetDrag();
@@ -765,6 +950,8 @@ function backToEdit() {
   under.style.opacity = '';
   under.style.pointerEvents = '';
   doneBtn.hidden = true;
+  letter.classList.remove('is-scroll');
+  updateCounts();
   layout();
   toWriting(true);
 }
@@ -786,7 +973,15 @@ function resetCompose() {
   sharePanel.classList.remove('revoked');
   shareOpts.hidden = false;
   shareLink.hidden = true;
+  linkMeta.hidden = true;
+  linkMeta.textContent = '';
+  linkMeta.classList.remove('warn');
   $('#sharePass').value = '';
+  setPassVisible($('#sharePass'), $('#sharePassEye'), false);
+  lastLetterGood = '';
+  fullWarned = false;
+  fitText();
+  updateCounts();
   document.querySelectorAll('#sharePanel .chip[data-exp]').forEach(c => {
     const on = c.dataset.exp === '30d';
     c.classList.toggle('is-on', on);
@@ -837,9 +1032,24 @@ const GONE = {
   limit: ['这封信已经看过了', '写信人设置的打开次数已经用完。'],
   offline: ['网络没接通', '检查一下网络，再刷新一次试试。'],
   old: ['浏览器有点旧', '这封信在你的浏览器里解密，请换新版 Chrome 或 Safari 打开。'],
+  internal: ['服务暂时不可用', '稍后再刷新一次试试。'],
+  bad_payload: ['这封信没能打开', '链接里的内容不完整或已损坏，可以让对方重发一次。'],
+};
+// 前后端错误码统一在这里对齐：别名归到同一页，写操作统一用 ERR_TEXT
+const GONE_ALIAS = { not_found: 'missing', bad_request: 'missing', unauthorized: 'missing' };
+const ERR_TEXT = {
+  rate_limited: '今天写得有点多，过一会儿再试',
+  too_large: '这封信太大了，换一张小一点的照片试试',
+  bad_payload: '信件内容不完整，返回修改检查一下再生成',
+  bad_theme: '封面主题有问题，重新选一个封面试试',
+  bad_expires: '有效期选项有问题，重新选一下',
+  bad_max_views: '打开次数选项有问题，重新选一下',
+  bad_request: '这封信的参数有点问题，刷新页面再试一次',
+  internal: '服务暂时不可用，稍后再试',
 };
 
 function showGone(kind) {
+  kind = GONE_ALIAS[kind] || kind;
   const [title, note] = GONE[kind] || GONE.missing;
   state.mode = 'broken';
   app.dataset.mode = 'broken';
@@ -926,6 +1136,7 @@ function showLock() {
   lockPanel.hidden = false;
   lockErr.hidden = true;
   lockPass.value = '';
+  setPassVisible(lockPass, $('#lockPassEye'), false);
   setStagger(':scope > *', lockPanel);
   replay(lockPanel);
   setTimeout(() => { try { lockPass.focus({ preventScroll: true }); } catch { } }, 220);
@@ -976,6 +1187,8 @@ async function bootReader(data) {
 
   if (data.p) {
     const img = new Image();
+    img.alt = '信里附上的照片';
+    img.decoding = 'async';
     img.src = data.p;
     await new Promise(r => { img.onload = r; img.onerror = r; });
     if (img.width) state.photo = { canvas: photoFromImage(img) };
@@ -990,9 +1203,9 @@ async function bootReader(data) {
   const sign = document.querySelector('.writing .sign');
   if (sign) sign.hidden = !from;
   letter.value = data.m;
-  fitText({ trim: false });
+  fitText({ read: true });
+  updateCounts();
   setFlipped(false);
-  letter.style.pointerEvents = 'none';
   toName.setAttribute('contenteditable', 'false');
   fromName.setAttribute('contenteditable', 'false');
 
@@ -1073,9 +1286,61 @@ $('#regrowBtn').addEventListener('click', () => {
 });
 
 /* ---------- 其它 ---------- */
-$('#aboutBtn').addEventListener('click', () => $('#help').showModal());
-$('#helpClose').addEventListener('click', () => $('#help').close());
-$('#help').addEventListener('click', e => { if (e.target.id === 'help') $('#help').close(); });
+const helpDialog = $('#help');
+let helpReturnFocus = null;
+function openHelp() {
+  helpReturnFocus = document.activeElement && typeof document.activeElement.focus === 'function'
+    ? document.activeElement : $('#aboutBtn');
+  helpDialog.showModal();
+  const closeBtn = $('#helpClose');
+  if (closeBtn) setTimeout(() => { try { closeBtn.focus({ preventScroll: true }); } catch { } }, 0);
+}
+function closeHelp() {
+  if (helpDialog.open) helpDialog.close();
+}
+$('#aboutBtn').addEventListener('click', openHelp);
+$('#helpClose').addEventListener('click', closeHelp);
+helpDialog.addEventListener('click', e => { if (e.target === helpDialog) closeHelp(); });
+helpDialog.addEventListener('close', () => {
+  const back = helpReturnFocus;
+  helpReturnFocus = null;
+  if (back && back.isConnected && typeof back.focus === 'function') {
+    try { back.focus({ preventScroll: true }); } catch { }
+  }
+});
+helpDialog.addEventListener('keydown', e => {
+  if (e.key !== 'Tab') return;
+  const items = [...helpDialog.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])')]
+    .filter(el => el.getClientRects().length > 0);
+  if (!items.length) { e.preventDefault(); return; }
+  const first = items[0], last = items[items.length - 1];
+  const active = document.activeElement;
+  if (active === helpDialog || (e.shiftKey && active === first)) {
+    e.preventDefault(); (e.shiftKey ? last : first).focus();
+  } else if (!e.shiftKey && active === last) {
+    e.preventDefault(); first.focus();
+  } else if (!helpDialog.contains(active)) {
+    e.preventDefault(); first.focus();
+  }
+});
+
+/* 密码显示/隐藏 */
+function setPassVisible(input, btn, visible) {
+  if (!input || !btn) return;
+  input.type = visible ? 'text' : 'password';
+  btn.textContent = visible ? '隐藏' : '显示';
+  btn.setAttribute('aria-label', visible ? '隐藏密码' : '显示密码');
+  btn.setAttribute('aria-pressed', String(visible));
+}
+function bindPassToggle(input, btn) {
+  if (!input || !btn) return;
+  btn.addEventListener('click', e => {
+    e.preventDefault();
+    setPassVisible(input, btn, input.type === 'password');
+  });
+}
+bindPassToggle($('#sharePass'), $('#sharePassEye'));
+bindPassToggle($('#lockPass'), $('#lockPassEye'));
 
 /* 指针倾斜 + 整卡拖拽：两个运动模型共用一条 UI RAF
    - 倾斜：目标值 pointermove 时更新，当前值每帧用 1-exp(-k·dt) 收敛；离开后目标回 0 自然衰减
@@ -1263,12 +1528,27 @@ document.addEventListener('visibilitychange', () => {
   }
 });
 
-window.addEventListener('resize', () => {
-  if (drag.down || drag.active || drag.rebound) resetDrag();
-  layout(); fx.resize();
-  if (cardBox.classList.contains('hanging')) hangCard(state.mode === 'read' ? .46 : .42);
-});
-if (window.visualViewport) window.visualViewport.addEventListener('resize', () => { layout(); });
+/* resize 与 visualViewport.resize 合并到同一帧，避免软键盘/横屏切换重复重排和重设画布 */
+let resizeRaf = 0;
+let pendingWinResize = false;
+function scheduleResize(fromWindow) {
+  if (fromWindow) {
+    pendingWinResize = true;
+    if (drag.down || drag.active || drag.rebound) resetDrag();
+  }
+  if (resizeRaf) return;
+  resizeRaf = requestAnimationFrame(() => {
+    resizeRaf = 0;
+    layout();
+    if (pendingWinResize) {
+      pendingWinResize = false;
+      fx.resize();
+      if (cardBox.classList.contains('hanging')) hangCard(state.mode === 'read' ? .46 : .42);
+    }
+  });
+}
+window.addEventListener('resize', () => scheduleResize(true));
+if (window.visualViewport) window.visualViewport.addEventListener('resize', () => scheduleResize(false));
 
 /* 启动 */
 function markBooted() {
@@ -1304,7 +1584,9 @@ function markBooted() {
   if (res.kind === 'bad') { showBroken(); return; }
 
   letter.value = '';
+  lastLetterGood = '';
   fitText();
+  updateCounts();
   setFlipped(false);
   app.dataset.phase = 'edit';
   // 封面静下来的时候，背景里有几片叶子在慢慢往下飘

@@ -46,6 +46,9 @@ const AUDIT_DETAIL_MAX = 160;
 // 普通信件与加密信封各自只保存白名单字段，未知字段不会跟着写进 KV
 const PLAIN_FIELDS = ['v', 't', 'to', 'from', 'm', 'p'];
 const ENC_FIELDS = ['v', 'enc', 's', 'i', 'd'];
+// 同一 isolate 内的并发创建先占位，缩小 KV 先读后写造成的并发窗口；
+// 跨 isolate 仍受 KV 最终一致影响，后续可换 Durable Object 做原子计数。
+const pendingCreates = new Map();
 
 const json = (obj, status = 200, extra = {}) => new Response(JSON.stringify(obj), {
   status,
@@ -54,6 +57,7 @@ const json = (obj, status = 200, extra = {}) => new Response(JSON.stringify(obj)
     'cache-control': 'no-store',
     'x-content-type-options': 'nosniff',
     'strict-transport-security': HSTS,
+    'cross-origin-opener-policy': 'same-origin',
     ...extra,
   },
 });
@@ -65,6 +69,7 @@ const ADMIN_HEADERS = {
   'x-content-type-options': 'nosniff',
   'x-frame-options': 'DENY',
   'strict-transport-security': HSTS,
+  'cross-origin-opener-policy': 'same-origin',
 };
 
 const adminJson = (obj, status = 200, extra = {}) => new Response(JSON.stringify(obj), {
@@ -308,6 +313,7 @@ function indexMeta(rec) {
     f: rec.locked ? '' : (rec.from || ''),
     r: rec.revoked ? 1 : 0,
     risk: rec.risk || 'none',
+    rv: rec.reviewedAt || 0,
     s: rec.locked ? '' : (rec.snippet || ''),
   };
 }
@@ -545,8 +551,11 @@ async function createLetter(req, env, ctx) {
   const bucket = 'rl:' + ip + ':' + new Date().toISOString().slice(0, 13);
   const limit = Number(env.RATE_LIMIT) || RATE_LIMIT;
   const used = Number(await env.LETTERS.get(bucket)) || 0;
-  if (used >= limit) return json({ error: 'rate_limited' }, 429);
-  ctx.waitUntil(env.LETTERS.put(bucket, String(used + 1), { expirationTtl: 3600 * 2 }));
+  const pending = pendingCreates.get(ip) || 0;
+  if (used + pending >= limit) return json({ error: 'rate_limited' }, 429);
+  pendingCreates.set(ip, pending + 1);
+  try {
+    await env.LETTERS.put(bucket, String(used + pending + 1), { expirationTtl: 3600 * 2 });
 
   const now = Math.floor(Date.now() / 1000);
   const expiresAt = now + EXPIRES[expKey];
@@ -626,6 +635,10 @@ async function createLetter(req, env, ctx) {
     expiresAt,
     maxViews,
   });
+  } finally {
+    const left = (pendingCreates.get(ip) || 1) - 1;
+    if (left > 0) pendingCreates.set(ip, left); else pendingCreates.delete(ip);
+  }
 }
 
 /* ---------- 读取 ----------
@@ -998,6 +1011,10 @@ function publicRow(rec, views) {
 /* 列表、导出共用同一套筛选参数，保证“导出当前筛选结果”与页面所见一致 */
 function parseAdminFilter(sp) {
   const enc = sp.get('encrypted') != null ? sp.get('encrypted') : (sp.get('enc') || '');
+  const revRaw = String(sp.get('reviewed') || '').trim().toLowerCase();
+  const reviewed = ['1', 'yes', 'true', 'reviewed'].includes(revRaw)
+    ? '1'
+    : (['0', 'no', 'false', 'unreviewed'].includes(revRaw) ? '0' : '');
   return {
     q: (sp.get('q') || '').trim().toLowerCase().slice(0, 64),
     to: (sp.get('to') || '').trim().toLowerCase().slice(0, 32),
@@ -1006,6 +1023,9 @@ function parseAdminFilter(sp) {
     enc: String(enc || '').slice(0, 4),
     status: (sp.get('status') || '').trim().slice(0, 24),
     risk: (sp.get('risk') || '').trim().slice(0, 24),
+    reviewed,
+    reviewedSince: Number(sp.get('reviewedSince')) || 0,
+    reviewedUntil: Number(sp.get('reviewedUntil')) || 0,
     since: Number(sp.get('since')) || 0,
     until: Number(sp.get('until')) || 0,
   };
@@ -1021,9 +1041,20 @@ function describeAdminFilter(f) {
   if (f.enc !== '') parts.push('enc=' + f.enc);
   if (f.status) parts.push('status=' + f.status);
   if (f.risk) parts.push('risk=' + f.risk);
+  if (f.reviewed !== '') parts.push('reviewed=' + f.reviewed);
+  if (f.reviewedSince) parts.push('reviewedSince=' + f.reviewedSince);
+  if (f.reviewedUntil) parts.push('reviewedUntil=' + f.reviewedUntil);
   if (f.since) parts.push('since=' + f.since);
   if (f.until) parts.push('until=' + f.until);
   return parts.join('&');
+}
+
+/* 旧索引 metadata 可能没有 rv，筛选已审核时间时再读一次后台记录兜底 */
+async function reviewedAtOf(env, id, m) {
+  if (m.rv !== undefined && m.rv !== null) return Number(m.rv) || 0;
+  const raw = await env.LETTERS.get('admin:meta:' + id);
+  if (!raw) return 0;
+  try { return Number(JSON.parse(raw).reviewedAt) || 0; } catch { return 0; }
 }
 
 async function adminEntryMatches(env, id, m, f, now) {
@@ -1035,6 +1066,13 @@ async function adminEntryMatches(env, id, m, f, now) {
   if (f.q) {
     const hay = [id, m.to, m.f, m.s].join(' ').toLowerCase();
     if (!hay.includes(f.q)) return false;
+  }
+  if (f.reviewed !== '' || f.reviewedSince || f.reviewedUntil) {
+    const rv = await reviewedAtOf(env, id, m);
+    if (f.reviewed === '1' && !rv) return false;
+    if (f.reviewed === '0' && rv) return false;
+    if (f.reviewedSince && !(rv >= f.reviewedSince)) return false;
+    if (f.reviewedUntil && !(rv <= f.reviewedUntil)) return false;
   }
   if (f.since && !(Number(m.c) >= f.since)) return false;
   if (f.until && !(Number(m.c) <= f.until)) return false;
@@ -1357,17 +1395,27 @@ async function adminNoteLetter(id, req, env) {
   const body = await readJson(req);
   const note = body && body.note;
   if (typeof note !== 'string' || note.length > MAX_NOTE) return adminJson({ error: 'bad_note' }, 400);
+  const rawMode = body && body.mode;
+  if (rawMode !== undefined && rawMode !== 'append' && rawMode !== 'replace') {
+    return adminJson({ error: 'bad_mode' }, 400);
+  }
+  const mode = rawMode === 'replace' ? 'replace' : 'append';
   const got = await env.LETTERS.getWithMetadata('letter:' + id, 'arrayBuffer');
   if (!got.value || !got.metadata) return adminJson({ error: 'not_found' }, 404);
   const rec = await getAdminMeta(env, id, got.metadata);
   if (!rec) return adminJson({ error: 'not_found' }, 404);
   const text = note.trim();
+  if (mode === 'append' && !text) return adminJson({ error: 'bad_note' }, 400);
+  const prev = rec.adminNote || '';
+  const merged = mode === 'replace' ? text : (prev ? prev + '\n' + text : text);
+  // 与批量备注保持一致：合并后超长整条拒绝，不悄悄裁掉原备注
+  if (merged.length > MAX_NOTE) return adminJson({ error: 'note_too_long' }, 400);
   const now = Math.floor(Date.now() / 1000);
   const next = {
     ...rec,
     id,
     revoked: rec.revoked || !!got.metadata.r,
-    adminNote: text,
+    adminNote: merged,
     updatedAt: now,
   };
   await saveAdminMeta(env, id, next, keepFor(next));
@@ -1375,9 +1423,9 @@ async function adminNoteLetter(id, req, env) {
     letterId: id,
     action: 'note_added',
     result: 'ok',
-    detail: text.slice(0, 120),
+    detail: (mode === 'replace' ? 'replace ' : '') + text.slice(0, 120),
   });
-  return adminJson({ ok: true, id, adminNote: text });
+  return adminJson({ ok: true, id, adminNote: merged, mode });
 }
 
 async function adminReviewLetter(id, req, env) {
@@ -1697,6 +1745,7 @@ async function adminStats(env, ctx) {
   let cursorIn;
   let pages = 0;
   let total = 0, plain = 0, encrypted = 0, revoked = 0, highRisk = 0, latestCreated = 0;
+  let reviewed = 0, unreviewed = 0, encryptedUnreviewed = 0;
   while (pages < 50) {
     const res = await env.LETTERS.list({ prefix: 'admin:idx:', limit: 1000, cursor: cursorIn });
     pages++;
@@ -1707,6 +1756,11 @@ async function adminStats(env, ctx) {
       if (m.x) encrypted++; else plain++;
       if (m.r) revoked++;
       if (m.risk === 'high') highRisk++;
+      if (Number(m.rv) > 0) reviewed++;
+      else {
+        unreviewed++;
+        if (m.x) encryptedUnreviewed++;
+      }
       if (Number(m.c) > latestCreated) latestCreated = Number(m.c);
     }
     if (!res || res.list_complete) break;
@@ -1720,6 +1774,9 @@ async function adminStats(env, ctx) {
     encrypted,
     revoked,
     highRisk,
+    reviewed,
+    unreviewed,
+    encryptedUnreviewed,
     latestCreated: latestCreated || null,
     latestAccessed: last,
     indexing,
@@ -1839,6 +1896,7 @@ async function letterPage(id, url, env, req) {
       'permissions-policy': 'camera=(), microphone=(), geolocation=()',
       'x-robots-tag': 'noindex, nofollow',
       'strict-transport-security': HSTS,
+      'cross-origin-opener-policy': 'same-origin',
       'content-security-policy': PUBLIC_CSP,
     },
   });
@@ -1879,7 +1937,7 @@ function managePage(id) {
   <button class="ghost" id="back">回到首页</button>
   <p class="msg" id="msg"></p>
 </div>
-<script src="/js/manage.js?v=31"></script>
+<script src="/js/manage.js?v=32"></script>
 </body></html>`;
   return new Response(html, {
     headers: {
@@ -1891,6 +1949,7 @@ function managePage(id) {
       'x-frame-options': 'SAMEORIGIN',
       'permissions-policy': 'camera=(), microphone=(), geolocation=()',
       'strict-transport-security': HSTS,
+      'cross-origin-opener-policy': 'same-origin',
       'content-security-policy': PUBLIC_CSP,
     },
   });
@@ -1934,6 +1993,7 @@ export default {
       h.set('x-frame-options', 'SAMEORIGIN');
       h.set('permissions-policy', 'camera=(), microphone=(), geolocation=()');
       h.set('strict-transport-security', HSTS);
+      h.set('cross-origin-opener-policy', 'same-origin');
       return new Response(res.body, { status: res.status, headers: h });
     }
 
@@ -1968,6 +2028,7 @@ export default {
     h.set('x-frame-options', 'SAMEORIGIN');
     h.set('permissions-policy', 'camera=(), microphone=(), geolocation=()');
     h.set('strict-transport-security', HSTS);
+    h.set('cross-origin-opener-policy', 'same-origin');
     h.set('content-security-policy', PUBLIC_CSP);
     return new Response(res.body, { status: res.status, statusText: res.statusText, headers: h });
   },
