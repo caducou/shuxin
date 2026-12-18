@@ -1,5 +1,5 @@
-import { THEMES, CARD, byId, paintCover, paintSwatch, paintPaper, pixelatePhoto } from './art.js?v=29';
-import { Fx } from './tree.js?v=29';
+import { THEMES, CARD, byId, paintCover, paintSwatch, paintPaper, pixelatePhoto } from './art.js?v=30';
+import { Fx } from './tree.js?v=30';
 
 const $ = s => document.querySelector(s);
 const app = $('#app');
@@ -428,23 +428,28 @@ async function commit() {
 
   card.style.transition = 'none';
   card.style.opacity = '0';
-  await fx.shred({ rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height, scale }, source: shot, theme: byId(state.theme), seed: Date.now() % 9999 });
-  await fx.grow({ theme: byId(state.theme), seed: Date.now() % 9973, baseX: rect.x + rect.width / 2, baseY: window.innerHeight * .92, photo: state.photo ? state.photo.canvas : null });
+  // 卡片落进碎纸机、碎成像素、堆成小丘、从丘里长成树
+  await fx.shred({ rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height }, source: shot, theme: byId(state.theme), seed: Date.now() % 9999 });
+  await fx.grow({ theme: byId(state.theme), seed: Date.now() % 9973, photo: state.photo ? state.photo.canvas : null, fromHeap: true });
 
-  // 让卡片小一点，挂回枝头
-  hangCard(.42);
-  card.style.transition = '';
-  card.style.opacity = '1';
-  setFlipped(false);
-  cardBox.classList.add('hanging');
-  // 落枝的一下：先大一点、落到枝头再回弹
-  cardBox.classList.add('dropping');
-  setTimeout(() => cardBox.classList.remove('dropping'), 950);
-
+  // 树长成了：风会吹散一部分叶子（Fx 里自动开始）；分享面板先出来，卡片稍后落回枝头
   state.busy = false;
   state.phase = 'done';
   app.dataset.phase = 'done';
   showShare();
+
+  clearTimeout(commit._hangTimer);
+  commit._hangTimer = setTimeout(() => {
+    if (state.phase !== 'done' || !fx.scene) return;
+    hangCard(.42);
+    card.style.transition = '';
+    card.style.opacity = '1';
+    setFlipped(false);
+    cardBox.classList.add('hanging');
+    // 落枝的一下：先大一点、落到枝头再回弹
+    cardBox.classList.add('dropping');
+    setTimeout(() => cardBox.classList.remove('dropping'), 950);
+  }, 620);
 }
 
 function showShare() {
@@ -693,6 +698,7 @@ function backToEdit() {
     if (!confirm('返回修改后，已经生成的链接仍然能打开旧内容，不会跟着更新。确定返回吗？')) return;
   }
   state.busy = true;
+  clearTimeout(commit._hangTimer);
   state.remote = null;
   state.sealed = null;
   state.opened = false;
@@ -728,6 +734,7 @@ $('#editBtn2').addEventListener('click', backToEdit);
 
 function resetCompose() {
   if (state.busy) return;
+  clearTimeout(commit._hangTimer);
   fx.clear();
   letter.value = '';
   toName.textContent = ''; fromName.textContent = '';

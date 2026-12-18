@@ -465,12 +465,13 @@ body::after{
 }
 
 /* 长树/分享时的底部柔光，保证文字可读 */
-.app[data-phase="done"]::before,
-.app[data-phase="tree"]::before,
-.app[data-mode="read"]::before{
+.app::before{
   content:"";position:absolute;left:0;right:0;bottom:0;height:44vh;z-index:4;pointer-events:none;
+  opacity:0;transition:opacity .45s var(--ease);
   background:linear-gradient(to top,rgba(217,219,221,.92) 0%,rgba(217,219,221,.55) 35%,rgba(217,219,221,0) 100%);
 }
+.app[data-phase="done"]::before,
+.app[data-mode="read"]::before{opacity:1}
 
 /* ---------- 动效：全部只用 transform / opacity / translate / scale ----------
    这些属性由合成层处理，不触发布局和重绘，所以可以放心多加几层。 */

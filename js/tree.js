@@ -5,6 +5,40 @@ const lerp = (a, b, t) => a + (b - a) * t;
 const easeInOut = t => t < .5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
 const easeOut = t => 1 - Math.pow(1 - t, 3);
 
+/* 颜色解析/插值：碎片从封面颜色过渡到树冠颜色时用，带缓存避免每帧解析字符串 */
+const _rgbCache = new Map();
+function rgbOf(c) {
+  let v = _rgbCache.get(c);
+  if (v) return v;
+  if (c && c[0] === '#') {
+    let h = c.slice(1);
+    if (h.length === 3) h = h[0] + h[0] + h[1] + h[1] + h[2] + h[2];
+    const n = parseInt(h, 16);
+    v = [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+  } else {
+    const m = c && c.match(/\d+/g);
+    v = m && m.length >= 3 ? [+m[0], +m[1], +m[2]] : [200, 200, 200];
+  }
+  _rgbCache.set(c, v);
+  return v;
+}
+function mixColor(a, b, k) {
+  const x = rgbOf(a), y = rgbOf(b);
+  return 'rgb(' + Math.round(x[0] + (y[0] - x[0]) * k) + ',' +
+    Math.round(x[1] + (y[1] - x[1]) * k) + ',' +
+    Math.round(x[2] + (y[2] - x[2]) * k) + ')';
+}
+function roundRectPath(ctx, x, y, w, h, r) {
+  r = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
 function rng(seed) {
   let a = (seed * 2654435761) >>> 0;
   return function () {
@@ -148,6 +182,13 @@ export class Fx {
     this.motesTheme = null;
     this.dust = [];
     this.onDone = null;
+    this.machine = null;
+    this.heapInfo = null;
+    this.shards = [];
+    this.cardAnim = null;
+    this.onShredDone = null;
+    this.onGrowDone = null;
+    this._slast = 0;
     this.visible = !document.hidden;
 
     this.mq = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -242,6 +283,12 @@ export class Fx {
     this.motes = [];
     this.motesTheme = null;
     this._field = null;
+    this.machine = null;
+    this.heapInfo = null;
+    this.shards = [];
+    this.cardAnim = null;
+    this.onShredDone = null;
+    this.onGrowDone = null;
     this.onDone = null;
     this.ctx.clearRect(0, 0, this.w, this.h);
     if (this.fctx) this.fctx.clearRect(0, 0, this.w, this.h);
@@ -312,56 +359,391 @@ export class Fx {
     ctx.globalAlpha = 1;
   }
 
-  /* 把卡片撕成纸条，收成一堆 */
+  /* ---------- 写完信后的仪式：卡片落进碎纸机 → 碎成像素 → 落成小土丘 ----------
+     卡片先悬到机器上方，慢慢被槽口吞进去；被吞掉的每一行按像素切成小方块，
+     从机器底下掉出来，受重力落到地面上，堆成一座中间高两边低的小丘。
+     这些碎片会保留下来，下一步从丘里飞起来长成树冠。 */
   shred({ rect, source, theme, seed = 1 }) {
-    // 开了"减少动态效果"就不播撕纸，直接跳到土里的纸堆
     if (this.reduce) return Promise.resolve();
     const R = rng(seed + 11);
-    const n = 13;
-    const stripH = source.height / n;
-    const parts = [];
-    const pileX = rect.x + rect.width / 2;
-    const pileY = Math.min(this.h - 92, rect.y + rect.height + 140);
-    for (let i = 0; i < n; i++) {
-      parts.push({
-        i, sy: i * stripH, sh: stripH,
-        x0: rect.x + (R() - .5) * 10, y0: rect.y + i * stripH * rect.scale,
-        w: rect.width, h: stripH * rect.scale,
-        delay: i * 16 + R() * 40,
-        rot: (R() - .5) * 1.6,
-        drift: (R() - .5) * 90,
-        tx: pileX + (R() - .5) * 46,
-        ty: pileY + (R() - .5) * 12,
-      });
+    const w = this.w, h = this.h;
+    const cx = w / 2;
+    const groundY = Math.round(Math.min(h * .80, h - 92));
+    // 卡片占屏约 56%，高不超过屏高 36%，太小的话给个下限
+    let cardW = Math.min(w * .56, h * .34, 280);
+    cardW = Math.max(146, cardW);
+    const cardH = cardW * 4 / 3;
+
+    const mw = Math.round(Math.min(w * .80, cardW * 1.30));
+    const mh = Math.round(mw * .205);
+    const cy = Math.round(Math.min(h * .58, groundY - cardH * .44 - 22));
+    const slitW = Math.round(cardW * .98);
+    const slitH = Math.max(7, Math.round(mh * .17));
+    const slitY = cy - Math.round(mh * .20);
+    const hoverY = slitY - cardH / 2;
+    const machine = { cx, cy, w: mw, h: mh, mh, slitW, slitH, slitY, cardW, cardH, hoverY, groundY };
+    this.machine = machine;
+
+    // 卡片动画起点：用户点击时卡片在屏幕上的位置
+    this.cardAnim = {
+      source,
+      start: {
+        x: rect.x + rect.width / 2,
+        y: rect.y + rect.height / 2,
+        w: rect.width,
+        h: rect.height,
+      },
+      x: rect.x + rect.width / 2,
+      y: rect.y + rect.height / 2,
+      w: rect.width,
+      h: rect.height,
+    };
+
+    // 把封面切成 16×21 的像素格，每格取一个颜色
+    const cols = 16, rows = 21;
+    const cellW = cardW / cols, cellH = cardH / rows;
+    let pixels = null;
+    try {
+      const flat = document.createElement('canvas');
+      flat.width = 300; flat.height = 400;
+      const fx = flat.getContext('2d');
+      fx.imageSmoothingEnabled = false;
+      fx.drawImage(source, 0, 0, 300, 400);
+      pixels = fx.getImageData(0, 0, 300, 400).data;
+    } catch { }
+
+    const approach = .46, hover = .22, insertDur = 1.78;
+    const emitT0 = approach + hover;
+    const insertDist = cardH + mh * .7;
+    const shards = [];
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        let color = '#d8d8d3';
+        if (pixels) {
+          const px = Math.min(299, Math.max(0, Math.round((c + .5) * 300 / cols)));
+          const py = Math.min(399, Math.max(0, Math.round((r + .5) * 400 / rows)));
+          const o = (py * 300 + px) * 4;
+          color = 'rgb(' + pixels[o] + ',' + pixels[o + 1] + ',' + pixels[o + 2] + ')';
+        }
+        const sz = cellW * (.54 + R() * .18);
+        // 行被机器吞到槽口线时吐出；中间的列略快一点，像被卷进滚轮
+        const rowDist = Math.max(0, cardH - (r + .5) * cellH);
+        const centerBias = (1 - Math.abs(c - (cols - 1) / 2) / cols) * .04;
+        const emitAt = emitT0 + insertDur * (rowDist / insertDist) + R() * .05 + centerBias;
+        const relX = ((c + .5) / cols - .5) * slitW * .96;
+        shards.push({
+          r, c, color, sz,
+          emitAt,
+          sx: cx + relX + (R() - .5) * cellW * .22,
+          state: 0,          // 0 还没吐出来 / 1 正在下落 / 2 已经落定
+          x: 0, y: 0, vx: 0, vy: 0,
+          seed: R(),
+        });
+      }
     }
+    this.shards = shards;
+
+    // 用高度场表示小丘：每个横格记录堆顶的 y，越堆越高；
+    // cap 是一条中间高两边低的拱形曲线，堆到线就滑向相邻的空位，
+    // 最后堆成一座圆润的小土丘，而不是一堵方墙
+    const binW = Math.max(5, cellW * .86);
+    const bins = Math.ceil(cardW * 1.24 / binW) + 1;
+    const maxH = cardH * .27;
+    const halfW = cardW * .58;
+    const cap = new Float32Array(bins);
+    for (let i = 0; i < bins; i++) {
+      const u = ((i + .5) * binW - (bins * binW) / 2) / halfW;
+      const j = .86 + R() * .24;
+      cap[i] = Math.abs(u) >= 1 ? groundY : Math.round(groundY - maxH * Math.pow(1 - u * u, .62) * j);
+    }
+    this.heapInfo = {
+      cx, groundY, cardW, cardH, cy, mh, slitY,
+      binW, bins, cap, maxH, halfW,
+      x0: cx - (bins * binW) / 2,
+      heap: new Float32Array(bins).fill(groundY),
+      resting: 0,
+      theme,
+    };
+
     this.mode = 'shred';
     this.t0 = performance.now();
-    this.parts = parts;
-    this.shredInfo = { source, theme, pileX, pileY };
-    // 纸屑落定时扬起的一层细尘，很淡，但让"埋下去"这件事有重量
-    this.dust = [];
-    for (let i = 0; i < 16; i++) {
-      this.dust.push({
-        x: pileX + (R() - .5) * 70,
-        y: pileY + (R() - .5) * 12,
-        vx: (R() - .5) * 26,
-        vy: -(14 + R() * 26),
-        t0: this.t0 + 700 + R() * 500,
-        s: R() < .5 ? 1 : 2,
-        c: i % 4 === 0 ? theme.paper.pale : theme.paper.lite,
-      });
-    }
+    this._slast = 0;
+    this.settledAt = 0;
     this.wake();
     return new Promise(res => { this.onShredDone = res; });
   }
 
+  drawMachine(ctx, m, alpha, buzz, now, offY = 0) {
+    if (!m || alpha <= .002) return;
+    const { cx, cy, w, h, slitW, slitH, slitY } = m;
+    const x0 = cx - w / 2;
+    // 机器开动时轻轻发抖
+    const jx = buzz > .01 ? Math.sin(now * .115) * .8 * buzz : 0;
+    const jy = buzz > .01 ? Math.cos(now * .16) * .45 * buzz : 0;
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.translate(jx, offY + jy);
+
+    // 落在地上的柔影
+    const sy = cy + h * .58;
+    const shadow = ctx.createRadialGradient(cx, sy, w * .08, cx, sy, w * .62);
+    shadow.addColorStop(0, 'rgba(28,30,34,.36)');
+    shadow.addColorStop(.55, 'rgba(28,30,34,.14)');
+    shadow.addColorStop(1, 'rgba(28,30,34,0)');
+    ctx.save();
+    ctx.translate(cx, sy);
+    ctx.scale(1, .26);
+    ctx.translate(-cx, -sy);
+    ctx.fillStyle = shadow;
+    ctx.fillRect(cx - w * .62, sy - w * .62, w * 1.24, w * 1.24);
+    ctx.restore();
+
+    // 机身：圆角盒，上面亮一点、下面暗一点
+    const top = cy - h * .5;
+    const r = Math.max(6, h * .26);
+    const body = ctx.createLinearGradient(0, top, 0, top + h);
+    body.addColorStop(0, '#55565c');
+    body.addColorStop(.16, '#43444a');
+    body.addColorStop(.34, '#333438');
+    body.addColorStop(.62, '#28292d');
+    body.addColorStop(1, '#18191c');
+    roundRectPath(ctx, x0, top, w, h, r);
+    ctx.fillStyle = body;
+    ctx.fill();
+
+    // 顶面的柔和高光 + 顶沿亮边
+    ctx.save();
+    roundRectPath(ctx, x0, top, w, h, r);
+    ctx.clip();
+    const sheen = ctx.createLinearGradient(0, top, 0, top + h * .52);
+    sheen.addColorStop(0, 'rgba(255,255,255,.20)');
+    sheen.addColorStop(.45, 'rgba(255,255,255,.05)');
+    sheen.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = sheen;
+    ctx.fillRect(x0, top, w, h * .54);
+    // 前面板的分界压线
+    ctx.fillStyle = 'rgba(0,0,0,.24)';
+    ctx.fillRect(x0, top + h * .64, w, 1);
+    ctx.fillStyle = 'rgba(255,255,255,.06)';
+    ctx.fillRect(x0, top + h * .64 + 1, w, 1);
+    ctx.restore();
+
+    roundRectPath(ctx, x0 + .5, top + .5, w - 1, h - 1, r - .5);
+    ctx.strokeStyle = 'rgba(255,255,255,.12)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    // 槽口：外圈金属边 + 一条漆黑的缝
+    const slotX = cx - slitW / 2;
+    const slotY = slitY - slitH / 2;
+    roundRectPath(ctx, slotX - 2, slotY - 2, slitW + 4, slitH + 4, slitH / 2 + 2);
+    ctx.fillStyle = 'rgba(0,0,0,.55)';
+    ctx.fill();
+    const edge = ctx.createLinearGradient(0, slotY - 2, 0, slotY + slitH + 2);
+    edge.addColorStop(0, 'rgba(255,255,255,.22)');
+    edge.addColorStop(.5, 'rgba(255,255,255,.02)');
+    edge.addColorStop(1, 'rgba(0,0,0,.05)');
+    roundRectPath(ctx, slotX - 1, slotY - 1, slitW + 2, slitH + 2, slitH / 2 + 1);
+    ctx.strokeStyle = edge;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    const slitGrad = ctx.createLinearGradient(0, slotY, 0, slotY + slitH);
+    slitGrad.addColorStop(0, '#050608');
+    slitGrad.addColorStop(.55, '#0b0c0f');
+    slitGrad.addColorStop(1, '#26272c');
+    roundRectPath(ctx, slotX, slotY, slitW, slitH, slitH / 2);
+    ctx.fillStyle = slitGrad;
+    ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,.10)';
+    ctx.fillRect(slotX + slitH, slotY + 1.5, slitW - slitH * 2, 1);
+
+    // 右下角的小黄灯
+    const lx = x0 + w * .865;
+    const ly = top + h * .72;
+    const lr = Math.max(2.4, h * .07);
+    const glowK = Math.min(1, .55 + buzz * .45 + .1 * Math.sin(now * .006));
+    const halo = ctx.createRadialGradient(lx, ly, 0, lx, ly, lr * 5);
+    halo.addColorStop(0, 'rgba(255,205,84,' + (.5 * glowK).toFixed(3) + ')');
+    halo.addColorStop(1, 'rgba(255,205,84,0)');
+    ctx.fillStyle = halo;
+    ctx.fillRect(lx - lr * 5, ly - lr * 5, lr * 10, lr * 10);
+    ctx.fillStyle = '#191204';
+    ctx.beginPath(); ctx.arc(lx, ly, lr + 1.4, 0, 7); ctx.fill();
+    ctx.fillStyle = 'rgb(250,' + Math.round(185 + 32 * glowK) + ',' + Math.round(54 + 46 * glowK) + ')';
+    ctx.beginPath(); ctx.arc(lx, ly, lr, 0, 7); ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,.6)';
+    ctx.beginPath(); ctx.arc(lx - lr * .3, ly - lr * .34, lr * .3, 0, 7); ctx.fill();
+
+    ctx.restore();
+  }
+
+  drawShred(now, ctx) {
+    const h = this.heapInfo, m = this.machine, card = this.cardAnim;
+    if (!h || !m || !card) return;
+    const w = this.w;
+    const t = (now - this.t0) / 1000;
+    const dt = this._slast ? Math.min(.05, (now - this._slast) / 1000) : 0;
+    this._slast = now;
+    const approach = .46, hover = .22, insertDur = 1.78;
+    const emitT0 = approach + hover;
+
+    // 卡片先滑到槽口上方，悬一下，再被慢慢吞进机器
+    let cardVisible = true;
+    if (t < approach) {
+      const k = easeInOut(clamp(t / approach));
+      card.x = lerp(card.start.x, m.cx, k);
+      card.y = lerp(card.start.y, m.hoverY, k);
+      card.w = lerp(card.start.w, m.cardW, k);
+      card.h = lerp(card.start.h, m.cardH, k);
+    } else if (t < emitT0) {
+      const k = (t - approach) / hover;
+      card.x = m.cx;
+      card.w = m.cardW; card.h = m.cardH;
+      card.y = m.hoverY - Math.sin(k * Math.PI) * 3 + k * 5;
+    } else {
+      const k = (t - emitT0) / insertDur;
+      card.x = m.cx;
+      card.w = m.cardW; card.h = m.cardH;
+      card.y = m.hoverY + (m.cardH + m.mh * .7) * Math.min(1.12, k);
+      if (k > 1.06) cardVisible = false;
+    }
+
+    const machineIn = easeOut(clamp(t / .4));
+    const feed = clamp((t - emitT0) / insertDur);
+    const buzz = t > emitT0 - .04 && t < emitT0 + insertDur + .06
+      ? Math.min(1, .45 + Math.sin(feed * Math.PI) * .75)
+      : 0;
+
+    // 卡片只露出槽口线以上的部分
+    if (cardVisible) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(0, 0, w, Math.max(0, m.slitY + 1));
+      ctx.clip();
+      ctx.save();
+      ctx.shadowColor = 'rgba(22,24,28,.28)';
+      ctx.shadowBlur = card.w * .12;
+      ctx.shadowOffsetY = card.w * .055;
+      ctx.fillStyle = '#fafaf7';
+      ctx.fillRect(card.x - card.w / 2, card.y - card.h / 2, card.w, card.h);
+      ctx.restore();
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(card.source, card.x - card.w / 2, card.y - card.h / 2, card.w, card.h);
+      ctx.strokeStyle = 'rgba(28,30,32,.12)';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(card.x - card.w / 2 + .5, card.y - card.h / 2 + .5, card.w - 1, card.h - 1);
+      ctx.restore();
+    }
+
+    // 碎片发射 + 下落物理
+    const heap = h.heap, binW = h.binW, hx0 = h.x0;
+    let resting = 0;
+    let falling = 0;
+    for (let i = 0; i < this.shards.length; i++) {
+      const s = this.shards[i];
+      if (s.state === 0) {
+        if (t < s.emitAt) continue;
+        s.state = 1;
+        s.x = s.sx;
+        s.y = m.cy + m.mh * .42;
+        const rel = (s.x - m.cx) / (m.cardW * .48);
+        s.vx = rel * (26 + s.seed * 36) + (s.seed - .5) * 46;
+        s.vy = 18 + s.seed * 55;
+      }
+      if (s.state === 1) {
+        falling++;
+        const vt = 360 + s.seed * 190;
+        s.vy = Math.min(vt, s.vy + 1500 * dt);
+        // 落点往中心收一点，才能堆成圆丘而不是摊平
+        s.vx += (h.cx - s.x) * 1.55 * dt;
+        s.vx *= Math.max(0, 1 - 1.15 * dt);
+        s.x += s.vx * dt;
+        s.y += s.vy * dt;
+        const lim = h.cardW * .5;
+        if (s.x < h.cx - lim) { s.x = h.cx - lim; s.vx = Math.abs(s.vx) * .25; }
+        if (s.x > h.cx + lim) { s.x = h.cx + lim; s.vx = -Math.abs(s.vx) * .25; }
+        let bi = Math.floor((s.x - hx0) / binW);
+        let top;
+        if (bi < 0 || bi >= h.bins) { top = h.groundY; bi = -1; } else top = heap[bi];
+        if (s.y + s.sz * .5 >= top && s.vy > 0) {
+          // 先看脚下这一格还放不放得下，放不下就沿坡滚到相邻较低的一格
+          const step = s.sz * .52;
+          let target = -1;
+          if (bi >= 0 && heap[bi] - step >= h.cap[bi]) target = bi;
+          if (target < 0 && bi >= 0) {
+            for (let d = 1; d <= 9; d++) {
+              const l = bi - d, r = bi + d;
+              const lok = l >= 0 && heap[l] - step >= h.cap[l];
+              const rok = r < h.bins && heap[r] - step >= h.cap[r];
+              if (lok && rok) target = heap[l] > heap[r] ? l : r;
+              else if (lok) target = l;
+              else if (rok) target = r;
+              if (target >= 0) break;
+            }
+          }
+          s.state = 2;
+          if (target >= 0) {
+            // 落点打散一点，别让每一列叠成一根整齐的柱子
+            s.x = hx0 + (target + .5) * binW + (s.seed - .5) * binW * .92;
+            s.y = heap[target] - s.sz * .5 + (s.seed - .5) * 2.4;
+            heap[target] = Math.max(h.cap[target], heap[target] - step);
+          } else {
+            // 堆长满了，散落在土丘脚边
+            s.y = h.groundY - s.sz * .5;
+            const side = s.x >= h.cx ? 1 : -1;
+            s.x = h.cx + side * (h.halfW + (0.1 + s.seed * .55) * h.cardW * .22);
+          }
+        }
+      }
+      if (s.state === 2) resting++;
+    }
+    h.resting = resting;
+
+    // 落定的碎片与正在下落的碎片
+    for (let i = 0; i < this.shards.length; i++) {
+      const s = this.shards[i];
+      if (s.state !== 2) continue;
+      const sz = Math.round(s.sz);
+      ctx.fillStyle = s.color;
+      ctx.fillRect(Math.round(s.x - sz / 2), Math.round(s.y - sz / 2), sz, sz);
+    }
+    for (let i = 0; i < this.shards.length; i++) {
+      const s = this.shards[i];
+      if (s.state !== 1) continue;
+      const sz = s.sz;
+      // 用宽度变化模拟碎片翻滚
+      const wv = sz * (.58 + .42 * Math.abs(Math.cos(s.y * .02 + s.seed * 6.28)));
+      ctx.fillStyle = s.color;
+      ctx.fillRect(Math.round(s.x - wv / 2), Math.round(s.y - sz / 2), Math.max(1, Math.ceil(wv)), Math.ceil(sz));
+    }
+
+    // 机器压在卡片与碎片之上
+    this.drawMachine(ctx, m, machineIn, buzz, now);
+
+    // 所有碎片都吐完、落稳了，再停半拍交给长树
+    if (t > emitT0 + insertDur + .12 && resting === this.shards.length && falling === 0) {
+      if (!this.settledAt) this.settledAt = now;
+      if (now - this.settledAt > 360 && this.onShredDone) {
+        const done = this.onShredDone;
+        this.onShredDone = null;
+        done();
+      }
+    }
+  }
+
   /* 从纸堆里长出一棵树。传了 photo（用户自己那张像素画）时，
      叶子就从照片里取色，树冠长成照片的像素拼贴。 */
-  grow({ theme, seed = 1, baseX, baseY, photo }) {
+  grow({ theme, seed = 1, baseX, baseY, photo, fromHeap = false }) {
     const R = rng(seed * 7 + 3);
-    const bx = baseX == null ? this.w / 2 : baseX;
-    const by = baseY == null ? Math.min(this.h - 60, this.h * .9) : baseY;
-    const H = Math.min(this.h * .82, this.w * 1.25, 640);
+    // 从碎纸机堆出来的土丘里长：位置直接用土丘的几何
+    const heap = fromHeap && this.heapInfo && this.shards.length ? this.heapInfo : null;
+    const bx = heap ? heap.cx : (baseX == null ? this.w / 2 : baseX);
+    const by = heap ? heap.groundY + 2 : (baseY == null ? Math.min(this.h - 60, this.h * .9) : baseY);
+    const GROW_DUR = 2.5;
+    const H = heap
+      ? Math.min(this.h * .70, this.w * .95, 640)
+      : Math.min(this.h * .82, this.w * 1.25, 640);
     const segs = [];
     const leaves = [];
     const pal = TREE_PALETTES[theme.id] || TREE_PALETTES.leaves;
@@ -477,6 +859,56 @@ export class Fx {
       }
     }
 
+    // 从土丘长树：把堆里的碎片一片片“吸”上树冠，成为叶子
+    if (heap) {
+      const pool = this.shards.filter(s => s.state === 2);
+      for (let i = pool.length - 1; i > 0; i--) {
+        const j = (R() * (i + 1)) | 0;
+        const tmp = pool[i]; pool[i] = pool[j]; pool[j] = tmp;
+      }
+      const order = leaves.map((_, idx) => idx);
+      for (let i = order.length - 1; i > 0; i--) {
+        const j = (R() * (i + 1)) | 0;
+        const tmp = order[i]; order[i] = order[j]; order[j] = tmp;
+      }
+      const flyN = Math.min(Math.floor(pool.length * .84), order.length);
+      for (let i = 0; i < flyN; i++) {
+        const l = leaves[order[i]], s = pool[i];
+        const hFrac = clamp((by - l.y) / H);
+        const delay = .10 + hFrac * .36 + R() * .32;
+        const dur = .58 + R() * .30;
+        l.t = Math.min(.96, (delay + dur) / GROW_DUR);
+        l.fly = true;
+        s.fly = {
+          tx: l.x, ty: l.y,
+          delay, dur,
+          cx: s.x + (l.x - s.x) * .36 + (R() - .5) * 110,
+          cy: Math.min(s.y, l.y) - 40 - R() * 90,
+          c0: rgbOf(s.color),
+          c1: rgbOf(l.c),
+          s1: l.s * 2,
+          ph: R() * 6.28,
+        };
+      }
+      for (let i = flyN; i < pool.length; i++) {
+        const s = pool[i];
+        const rgb = rgbOf(s.color);
+        const dark = rgb[0] * .299 + rgb[1] * .587 + rgb[2] * .114;
+        // 留一部分深色碎片落在树根周围当落叶残渣；白纸边之类的直接散掉
+        if (dark < 190 && R() < .5) {
+          s.ground = {
+            tx: bx + (R() - .5) * heap.cardW * 1.02,
+            ty: by - s.sz * .45 + (R() - .5) * 9,
+            delay: R() * .35,
+            dur: .45 + R() * .3,
+            cp: 6 + R() * 14,
+          };
+        } else {
+          s.vanish = { delay: R() * .5, dur: .45 + R() * .3 };
+        }
+      }
+    }
+
     this.mode = 'tree';
     // 减少动效时把时间拨到"已经长完"，静态画一帧就结束
     this.t0 = this.reduce ? performance.now() - 4000 : performance.now();
@@ -485,6 +917,13 @@ export class Fx {
       shadow: field ? field.shadow : pal[4],
       leafColors: field ? field.colors : pal,
       buckets: this.bucketize(leaves),
+      shards: heap ? this.shards : null,
+      heap: heap || null,
+      machine: heap ? this.machine : null,
+      fromHeap: !!heap,
+      growDur: GROW_DUR,
+      blownAt: 0,
+      blowFlyers: [],
     };
     this.leaves = [];
     // 树冠里慢慢游动的几点萤火
@@ -508,6 +947,30 @@ export class Fx {
     });
   }
 
+  /* 一阵风吹过：约三分之一的叶子离开枝头，向斜上方翻飞散开 */
+  startBreeze(sc) {
+    sc.blownAt = performance.now();
+    const R = rng(sc.seed * 31 + 7);
+    const dir = R() < .5 ? -1 : 1;
+    sc.blowFlyers = [];
+    for (const l of sc.leaves) {
+      if (l.blown) continue;
+      if (R() < .085) {
+        l.blown = true;
+        sc.blowFlyers.push({
+          x0: l.x, y0: l.y, c: l.c, s: l.s,
+          vx: dir * (46 + R() * 92) + (R() - .5) * 30,
+          vy: -(48 + R() * 100),
+          ay: -(8 + R() * 16),
+          ph: R() * 6.28,
+          amp: 6 + R() * 10,
+          spin: 2.4 + R() * 4,
+          life: 1.0 + R() * .72,
+        });
+      }
+    }
+  }
+
   setSceneBase(baseX, baseY) {
     if (!this.scene) return;
     const dx = baseX - this.scene.baseX, dy = baseY - this.scene.baseY;
@@ -526,8 +989,11 @@ export class Fx {
     this.time += dt;
     this.frame++;
 
-    // 树长完 / 只有背景飘叶时，画面变化很慢，30fps 完全够用，省一半绘制
-    const slow = this.mode === 'ambient' || (this.mode === 'tree' && this.scene && this.scene.grownAt);
+    // 树长完 / 只有背景飘叶时，画面变化很慢，30fps 完全够用，省一半绘制；
+    // 起风、吹叶的那两秒保持 60fps，不然飞叶会一顿一顿的
+    const sc = this.scene;
+    const blowing = sc && sc.blownAt && now - sc.blownAt < 2800;
+    const slow = this.mode === 'ambient' || (this.mode === 'tree' && sc && sc.grownAt && !blowing);
     if (slow && (this.frame & 1)) return;
 
     const ctx = this.ctx;
@@ -539,79 +1005,23 @@ export class Fx {
     else if (this.mode === 'tree') this.drawTree(now, ctx);
   }
 
-  drawShred(now, ctx) {
-    const { source, pileX, pileY, theme } = this.shredInfo;
-    const t = (now - this.t0) / 1000;
-    let alive = 0;
-    for (const p of this.parts) {
-      const local = (now - this.t0 - p.delay) / 780;
-      if (local < 0) { alive++; continue; }
-      const e = clamp(local);
-      if (e >= 1) { p.settled = true; continue; }
-      alive++;
-      const k = easeInOut(e);
-      const x = lerp(p.x0, p.tx, k) + Math.sin(e * Math.PI) * p.drift * .5;
-      const y = lerp(p.y0, p.ty, k) + Math.sin(e * Math.PI) * (p.i % 2 ? -26 : 14) * (1 - e);
-      const rot = p.rot * e;
-      const sc = lerp(1, .34, easeOut(e));
-      ctx.save();
-      ctx.translate(x + p.w / 2, y + p.h / 2);
-      ctx.rotate(rot);
-      ctx.globalAlpha = e > .86 ? 1 - (e - .86) / .14 * .9 : 1;
-      ctx.drawImage(source, 0, p.sy, source.width, p.sh, -p.w * sc / 2, -p.h * sc / 2, p.w * sc, p.h * sc);
-      ctx.restore();
-    }
-    // 纸堆
-    const pileAge = t - .55;
-    if (pileAge > 0) {
-      const grow = Math.min(1, pileAge * 4);
-      ctx.fillStyle = 'rgba(58,48,38,.18)';
-      ctx.beginPath();
-      ctx.ellipse(pileX, pileY + 6, 40 * grow, 8 * grow, 0, 0, 7);
-      ctx.fill();
-      for (let i = 0; i < 9; i++) {
-        const a = (i / 9) * 6.28;
-        ctx.save();
-        ctx.translate(pileX + Math.cos(a) * (8 + i * 2), pileY - Math.abs(Math.sin(a)) * 4);
-        ctx.rotate(a);
-        ctx.globalAlpha = .9;
-        ctx.fillStyle = i % 3 === 0 ? theme.paper.lite : i % 3 === 1 ? '#f4efdc' : theme.paper.pale;
-        ctx.fillRect(-9, -2, 18, 4);
-        ctx.restore();
-      }
-      // 种子的微光：一呼一吸
-      const pulse = .5 + Math.sin(t * 2.4) * .12;
-      const rad = 40 + Math.sin(t * 1.6) * 8;
-      const g = ctx.createRadialGradient(pileX, pileY, 0, pileX, pileY, rad);
-      g.addColorStop(0, `rgba(255,250,220,${pulse})`);
-      g.addColorStop(1, 'rgba(255,250,220,0)');
-      ctx.fillStyle = g;
-      ctx.fillRect(pileX - 50, pileY - 50, 100, 100);
-    }
-    this.drawDust(now, ctx);
-    if (alive === 0 && t > 1.15 && this.onShredDone) {
-      const done = this.onShredDone;
-      this.onShredDone = null;
-      this.mode = 'idle';
-      done();
-    }
-  }
-
   drawTree(now, ctx) {
     const sc = this.scene;
     if (!sc) return;
     const t = (now - this.t0) / 1000;
-    const p = clamp(t / 2.5);
+    const p = clamp(t / (sc.growDur || 2.5));
     if (!sc.grownAt && p >= 1) {
       sc.grownAt = now;
       if (this.onGrowDone) { const d = this.onGrowDone; this.onGrowDone = null; d(); }
+      // 长成之后来一阵风：吹走一部分叶子，露出枝干（像参考站那样）
+      if (sc.fromHeap && !this.reduce && !sc.blownAt) this.startBreeze(sc);
     }
     const pulse = sc.grownAt ? 1 : 0;
 
     // 土
     ctx.fillStyle = 'rgba(60,48,38,.16)';
     ctx.beginPath();
-    ctx.ellipse(sc.baseX, sc.baseY + 4, 30, 6, 0, 0, 7);
+    ctx.ellipse(sc.baseX, sc.baseY + 4, sc.fromHeap ? 44 : 30, sc.fromHeap ? 8 : 6, 0, 0, 7);
     ctx.fill();
 
     this.drawDust(now, ctx);
@@ -634,6 +1044,9 @@ export class Fx {
         this.pixelLine(ctx, s.x1, s.y1, x2, y2, w);
       }
     }
+
+    // 土丘里的碎片：没轮到的还坐在堆里，轮到的一边翻飞一边变成树冠上的叶子
+    if (sc.shards) this.drawHeapShards(now, ctx, t);
 
     // 叶（一部分画在卡片前面，让信像被叶子包住）
     const T = this.reduce ? 0 : this.time;
@@ -664,8 +1077,8 @@ export class Fx {
       c2.fillStyle = b.c;
       const ampK = b.front ? 1.7 : 1;
       for (const l of b.list) {
-        if (p <= l.t) { l._s = 0; continue; }
-        const pop = clamp((p - l.t) / .08);
+        if (p <= l.t || l.blown) { l._s = 0; continue; }
+        const pop = l.fly ? 1 : clamp((p - l.t) / .08);
         const s = Math.round(l.s * (0.5 + pop * .5));
         // 前面的叶子摆幅更大，前后层就有了视差
         const amp = l.amp * ampK;
@@ -701,6 +1114,25 @@ export class Fx {
       if (this.fctx) this.fctx.globalAlpha = 1;
     }
 
+    // 被风吹走的叶子：向斜上方飘散、翻面、慢慢淡出
+    if (sc.blownAt) {
+      const bt = (now - sc.blownAt) / 1000;
+      let alive = 0;
+      for (const f of sc.blowFlyers) {
+        if (bt > f.life) continue;
+        alive++;
+        const k = bt / f.life;
+        const x = f.x0 + f.vx * bt + Math.sin(bt * 3.2 + f.ph) * f.amp * Math.min(1, bt * 2);
+        const y = f.y0 + f.vy * bt + f.ay * bt * bt * .5;
+        const w2 = Math.abs(Math.cos(bt * f.spin + f.ph)) > .32 ? f.s * 2 : Math.max(1, f.s * .8);
+        ctx.globalAlpha = 1 - Math.pow(k, 1.7);
+        ctx.fillStyle = f.c;
+        ctx.fillRect(Math.round(x), Math.round(y), Math.max(1, Math.round(w2)), f.s * 2);
+      }
+      ctx.globalAlpha = 1;
+      if (!alive) sc.blownAt = 0;
+    }
+
     // 树上偶尔飘下的叶子
     if (pulse && !this.reduce && Math.random() < .045) {
       this.leaves.push({
@@ -720,6 +1152,75 @@ export class Fx {
       // 翻面时看起来是一窄一宽
       ctx.fillRect(l.x, l.y, Math.sin(T * 2.2 + l.ph) > 0 ? 3 : 2, 3);
       if (l.y > this.h + 10) this.leaves.splice(i, 1);
+    }
+
+    // 碎纸机在树开始长的时候向上淡出
+    if (sc.machine) {
+      const mk = clamp(t / .42);
+      const alpha = 1 - mk;
+      if (alpha > .003) {
+        this.drawMachine(ctx, sc.machine, alpha, 0, now, -easeOut(mk) * 30);
+      }
+    }
+  }
+
+  /* 土丘碎片：还在堆里 / 正在飞向树冠 / 落到地面 / 随风散掉 */
+  drawHeapShards(now, ctx, t) {
+    const shards = this.shards;
+    if (!shards) return;
+    for (let i = 0; i < shards.length; i++) {
+      const s = shards[i];
+      if (s.state !== 2) continue;
+      let x = s.x, y = s.y, sz = s.sz, alpha = 1;
+      let col = s.color;
+      const f = s.fly;
+      if (f) {
+        const age = t - f.delay;
+        if (age <= 0) {
+          // 还在堆里等着被吸走
+        } else if (age < f.dur) {
+          const k = easeInOut(clamp(age / f.dur));
+          const u = 1 - k;
+          x = u * u * s.x + 2 * u * k * f.cx + k * k * f.tx;
+          y = u * u * s.y + 2 * u * k * f.cy + k * k * f.ty;
+          sz = lerp(s.sz, f.s1, k);
+          if (k > .55) {
+            const m = (k - .55) / .45;
+            col = 'rgb(' + Math.round(f.c0[0] + (f.c1[0] - f.c0[0]) * m) + ',' +
+              Math.round(f.c0[1] + (f.c1[1] - f.c0[1]) * m) + ',' +
+              Math.round(f.c0[2] + (f.c1[2] - f.c0[2]) * m) + ')';
+          }
+          const wv = sz * (.42 + .58 * Math.abs(Math.cos(age * 10.5 + f.ph)));
+          ctx.fillStyle = col;
+          ctx.fillRect(Math.round(x - wv / 2), Math.round(y - sz / 2), Math.max(1, Math.ceil(wv)), Math.max(1, Math.round(sz)));
+          continue;
+        } else {
+          continue; // 已经落在树冠上，由叶子接管
+        }
+      } else if (s.ground) {
+        const g = s.ground;
+        const k = easeInOut(clamp((t - g.delay) / g.dur));
+        if (k > 0) {
+          x = lerp(s.x, g.tx, k);
+          y = lerp(s.y, g.ty, k) - Math.sin(k * Math.PI) * g.cp;
+          sz = s.sz * lerp(1, .92, k);
+        }
+      } else if (s.vanish) {
+        const v = s.vanish;
+        const age = t - v.delay;
+        if (age >= 0) {
+          if (age >= v.dur) continue;
+          const k = easeOut(clamp(age / v.dur));
+          y -= k * 48;
+          sz *= (1 - k * .82);
+          alpha = 1 - k;
+        }
+      }
+      if (alpha <= .01 || sz <= .4) continue;
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = col;
+      ctx.fillRect(Math.round(x - sz / 2), Math.round(y - sz / 2), Math.max(1, Math.round(sz)), Math.max(1, Math.round(sz)));
+      ctx.globalAlpha = 1;
     }
   }
 

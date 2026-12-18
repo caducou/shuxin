@@ -27,7 +27,7 @@
 <link rel="manifest" href="/manifest.webmanifest" />
 <link rel="apple-touch-icon" href="/icon-180.png" />
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%23d9dbdd'/%3E%3Cpath d='M16 27V13M16 17C16 17 9 16 8 9c6-1 8 5 8 5M16 20c0 0 7-1 8-8-6-1-8 5-8 5' stroke='%232f4a2c' stroke-width='2.5' fill='none'/%3E%3C/svg%3E" />
-<link rel="stylesheet" href="style.css?v=29" />
+<link rel="stylesheet" href="style.css?v=30" />
 </head>
 <body>
 <main class="app" id="app" data-mode="compose" data-phase="edit">
@@ -159,7 +159,7 @@
     <ol>
       <li><b>挑一张封面。</b>六种季节的像素森林，也可以用自己的照片。</li>
       <li><b>翻过来写。</b>点卡片下面的圆形按钮，写给谁、说什么。</li>
-      <li><b>撕开它。</b>信会被裁成纸屑，埋进土里，长成一棵树。</li>
+      <li><b>撕开它。</b>信会被碎纸机碎成像素，落成一小堆土，再长成一棵树。</li>
       <li><b>分享链接。</b>可以设有效期、加密码、只看一次；发出去之后也能当场撤回。</li>
     </ol>
     <p class="help-foot">对方打开时，树会重新长一遍，信就挂在枝头。普通信件存在 Cloudflare KV，只有拿到链接的人能打开；加了密码的信件只存密文，密码不会离开你的浏览器。接口不通时，才会退回把整封信写进链接的长链接。打开次数按打开后上报记，是近似值；完整的数据处理说明见 <a href="/privacy">隐私说明</a>。</p>
@@ -173,8 +173,8 @@
   <p class="boot-note" id="bootNote">网络可能断了一下，或者浏览器留着一份坏的脚本缓存。</p>
   <button class="pill strong" id="bootRetry">重新加载</button>
 </div>
-<script src="/js/boot.js?v=29"></script>
-<script nomodule src="/js/boot-legacy.js?v=29"></script>
-<script type="module" src="js/app.js?v=29"></script>
+<script src="/js/boot.js?v=30"></script>
+<script nomodule src="/js/boot-legacy.js?v=30"></script>
+<script type="module" src="js/app.js?v=30"></script>
 </body>
 </html>
