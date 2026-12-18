@@ -1,5 +1,5 @@
-import { CARD, byId, paintCover, paintSwatch, paintPaper, pixelatePhoto } from './art.js?v=34';
-import { Fx, clamp, lerp } from './tree.js?v=34';
+import { CARD, byId, paintCover, paintSwatch, paintPaper, pixelatePhoto } from './art.js?v=35';
+import { Fx, clamp, lerp } from './tree.js?v=35';
 
 const $ = s => document.querySelector(s);
 const app = $('#app');
@@ -84,6 +84,63 @@ function replay(el) {
   el.classList.remove('enter');
   void el.offsetWidth;
   el.classList.add('enter');
+}
+
+/* ---------- 模态面板：分享面板 / 密码锁 ----------
+   这两块是覆盖在页面上的模态层：打开时把背景设为 inert，Tab 只在面板里循环，
+   关闭时把焦点还给打开前的控件，避免读屏和键盘用户跑到被遮住的背景控件上。 */
+const modalBgs = () => [...app.children].filter(el => el !== sharePanel && el !== lockPanel && el !== toastEl && el !== $('#help'));
+let activeModal = null;
+let modalReturnFocus = null;
+
+function modalFocusables(panel) {
+  return [...panel.querySelectorAll('button, a[href], input, select, textarea, [tabindex]')]
+    .filter(el => !el.disabled && el.tabIndex >= 0 && !el.hidden && el.getClientRects().length > 0 && !el.closest('[hidden]'));
+}
+function trapTab(panel, e) {
+  if (e.key !== 'Tab') return;
+  const items = modalFocusables(panel);
+  if (!items.length) { e.preventDefault(); return; }
+  const first = items[0], last = items[items.length - 1];
+  const active = document.activeElement;
+  if (e.shiftKey) {
+    if (active === first || active === panel || !panel.contains(active)) { e.preventDefault(); last.focus(); }
+  } else if (active === last || active === panel || !panel.contains(active)) {
+    e.preventDefault(); first.focus();
+  }
+}
+function openModal(panel, focusTarget, delay = 60) {
+  if (activeModal !== panel) {
+    if (activeModal) closeModal(activeModal, false);
+    const ae = document.activeElement;
+    modalReturnFocus = ae && ae !== document.body && typeof ae.focus === 'function' ? ae : null;
+    activeModal = panel;
+    modalBgs().forEach(el => { try { el.inert = true; } catch { } });
+  }
+  if (focusTarget) {
+    setTimeout(() => {
+      const t = typeof focusTarget === 'string' ? $(focusTarget) : focusTarget;
+      try { if (t && !t.disabled && !t.hidden) t.focus({ preventScroll: true }); } catch { }
+    }, delay);
+  }
+}
+function closeModal(panel, restore = false) {
+  if (panel) panel.hidden = true;
+  if (activeModal !== panel) return;
+  activeModal = null;
+  modalBgs().forEach(el => { try { el.inert = false; } catch { } });
+  const back = modalReturnFocus;
+  modalReturnFocus = null;
+  if (restore && back && back.isConnected && typeof back.focus === 'function' && back.getClientRects().length) {
+    try { back.focus({ preventScroll: true }); } catch { }
+  }
+}
+sharePanel.addEventListener('keydown', e => trapTab(sharePanel, e));
+lockPanel.addEventListener('keydown', e => trapTab(lockPanel, e));
+
+/* 姓名和前后端同一口径：去掉首尾空白，连续空白折叠成一个空格 */
+function normalizeName(v) {
+  return String(v || '').trim().replace(/\s+/g, ' ');
 }
 function b64encode(str) {
   const bytes = new TextEncoder().encode(str);
@@ -462,14 +519,15 @@ document.querySelectorAll('.swatch[data-theme]').forEach(btn => {
 });
 
 $('#ownBtn').addEventListener('click', () => $('#fileInput').click());
-const UPLOAD_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/bmp', 'image/avif']);
+// 只保留服务端最终白名单里的格式：PNG / JPEG / WebP
+const UPLOAD_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 const MAX_UPLOAD_BYTES = 12 * 1024 * 1024;
 const MAX_UPLOAD_EDGE = 12000;
 const MAX_UPLOAD_PIXELS = 40 * 1024 * 1024;
-const EXT_MIME = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', gif: 'image/gif', bmp: 'image/bmp', avif: 'image/avif' };
+const EXT_MIME = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp' };
 
 /* 只读文件头判断宽高：在真正解码之前就能挡住超大像素图（解压炸弹），
-   避免几十兆像素的图片把手机内存打满；识别不了的格式（如 AVIF）交给解码后校验。 */
+   避免几十兆像素的图片把手机内存打满；格式本身只允许 PNG / JPEG / WebP。 */
 function headerDims(buf, type) {
   const u8 = new Uint8Array(buf);
   const dv = new DataView(buf);
@@ -477,16 +535,6 @@ function headerDims(buf, type) {
     if (u8.length < 24 || u8[0] !== 0x89 || u8[1] !== 0x50 || u8[2] !== 0x4e || u8[3] !== 0x47) return null;
     if (u8[12] !== 0x49 || u8[13] !== 0x48 || u8[14] !== 0x44 || u8[15] !== 0x52) return null;
     return { w: dv.getUint32(16), h: dv.getUint32(20) };
-  }
-  if (type === 'image/gif') {
-    if (u8.length < 10 || u8[0] !== 0x47 || u8[1] !== 0x49 || u8[2] !== 0x46) return null;
-    return { w: dv.getUint16(6, true), h: dv.getUint16(8, true) };
-  }
-  if (type === 'image/bmp') {
-    if (u8.length < 26 || u8[0] !== 0x42 || u8[1] !== 0x4d) return null;
-    const header = dv.getUint32(14, true);
-    if (header === 12) return { w: dv.getUint16(18, true), h: dv.getUint16(20, true) };
-    return { w: Math.abs(dv.getInt32(18, true)), h: Math.abs(dv.getInt32(22, true)) };
   }
   if (type === 'image/webp') {
     if (u8.length < 30 || u8[0] !== 0x52 || u8[1] !== 0x49 || u8[8] !== 0x57 || u8[9] !== 0x45) return null;
@@ -532,9 +580,9 @@ $('#fileInput').addEventListener('change', async e => {
   const rawType = (f.type || '').toLowerCase();
   // 有些系统会给非标准的 image/jpg，归一成 image/jpeg 再判断
   const type = rawType === 'image/jpg' ? 'image/jpeg' : rawType;
-  const byExt = /\.(jpe?g|png|webp|gif|bmp|avif)$/i.test(f.name || '');
+  const byExt = /\.(jpe?g|png|webp)$/i.test(f.name || '');
   if (type ? !UPLOAD_TYPES.has(type) : !byExt) {
-    toast('只支持 JPG / PNG / WebP 等常见照片，换一张试试', true, 3000);
+    toast('只支持 JPG / PNG / WebP 照片，换一张试试', true, 3000);
     return;
   }
   if (f.size > MAX_UPLOAD_BYTES) {
@@ -581,7 +629,7 @@ $('#fileInput').addEventListener('change', async e => {
     paintAll();
     toast('照片已经变成像素画了');
   } catch (err) {
-    toast('这张照片打不开，可能已损坏或格式不支持，换一张试试', true, 3200);
+    toast('这张照片打不开，只支持 JPG / PNG / WebP；换一张试试', true, 3200);
   } finally {
     if (src && typeof src.close === 'function') src.close();
     URL.revokeObjectURL(url);
@@ -706,7 +754,7 @@ async function commit() {
   dock.classList.add('gone');
   under.style.opacity = '0';
   under.style.pointerEvents = 'none';
-  sharePanel.hidden = true;
+  closeModal(sharePanel, false);
   hint.hidden = true;
   doneBtn.hidden = true;
   fx.stopAmbient();
@@ -754,7 +802,7 @@ function recoverFromCommit() {
   card.style.transition = '';
   card.style.opacity = '1';
   card.classList.remove('gone');
-  sharePanel.hidden = true;
+  closeModal(sharePanel, false);
   hint.hidden = true;
   doneBtn.hidden = true;
   dock.classList.remove('gone');
@@ -777,6 +825,7 @@ function showShare() {
   $('#revokeBtn').disabled = false;
   $('#makeLinkBtn').disabled = false;
   $('#makeLinkBtn').textContent = '生成链接';
+  shareNote.classList.remove('bad');
   shareNote.textContent = '这封信长成一棵树了，选个有效期再生成链接';
   linkMeta.hidden = true;
   linkMeta.textContent = '';
@@ -785,7 +834,7 @@ function showShare() {
   hint.hidden = true;
   setStagger('.share-opts > *', shareOpts);
   replay(shareOpts);
-  setTimeout(() => { try { $('#makeLinkBtn').focus({ preventScroll: true }); } catch { } }, 60);
+  openModal(sharePanel, '#makeLinkBtn');
 }
 
 /* 照片写进链接前重新编码：像素画用 PNG 通常更小，
@@ -802,8 +851,8 @@ function payloadData() {
   return {
     v: 1,
     t: state.theme,
-    to: toName.textContent.trim(),
-    from: fromName.textContent.trim(),
+    to: normalizeName(toName.textContent),
+    from: normalizeName(fromName.textContent),
     m: letterText(),
     p: state.photo ? encodePhoto(state.photo.canvas) : '',
   };
@@ -868,7 +917,8 @@ async function postJSON(url, body, ms = 8000) {
     });
     let data = null;
     try { data = await res.json(); } catch { }
-    return { ok: res.ok, status: res.status, data };
+    const retryAfter = Number(res.headers.get('retry-after')) || 0;
+    return { ok: res.ok, status: res.status, data, retryAfter };
   } finally { clearTimeout(timer); }
 }
 
@@ -907,6 +957,7 @@ function showLink(url, manage, locked, fallback) {
   $('#revokeBtn').disabled = false;
   $('#copyBtn').disabled = false;
   $('#copyBtn').textContent = '复制链接';
+  shareNote.classList.remove('bad');
   shareNote.textContent = fallback
     ? (state.maxViews
       ? '没能生成短链，先用长链接分享；这次没法限制打开次数'
@@ -935,10 +986,14 @@ $('#makeLinkBtn').addEventListener('click', async () => {
   const pass = $('#sharePass').value.trim();
   btn.disabled = true;
   btn.textContent = pass ? '正在加密…' : '正在生成…';
+  shareNote.classList.remove('bad');
   try {
     let body;
     const extra = state.maxViews ? { maxViews: state.maxViews } : {};
     if (pass) {
+      if (!window.crypto || !crypto.subtle) {
+        const e = new Error('no_crypto'); e.code = 'no_crypto'; throw e;
+      }
       const sealed = await encryptPayload(JSON.stringify(payloadData()), pass);
       body = { payload: JSON.stringify(sealed), enc: 1, expires: state.expires, theme: state.theme, ...extra };
     } else {
@@ -950,6 +1005,7 @@ $('#makeLinkBtn').addEventListener('click', async () => {
       const e = new Error(code);
       e.code = code;
       e.status = r.status;
+      e.retryAfter = r.retryAfter || 0;
       throw e;
     }
     state.remote = { id: r.data.id, key: r.data.key, manage: r.data.manage, locked: !!pass, maxViews: state.maxViews };
@@ -957,23 +1013,45 @@ $('#makeLinkBtn').addEventListener('click', async () => {
   } catch (err) {
     const status = err && err.status;
     const code = err && err.code;
-    const again = () => {
+    // 失败时把提示留在面板上（不是一闪而过的 toast），并保留草稿和「重试生成」按钮
+    const failInline = (msg, label = '重试生成') => {
+      shareNote.classList.add('bad');
+      shareNote.textContent = msg;
       btn.disabled = false;
-      btn.textContent = '生成链接';
+      btn.textContent = label;
     };
     if (pass) {
-      // 加密只能配短链：退成长链接就等于把密码丢了，宁可让用户重试
-      if (status === 429 || code === 'rate_limited') toast(ERR_TEXT.rate_limited, true, 3000);
-      else if (status === 413 || code === 'too_large') toast(ERR_TEXT.too_large, true, 3000);
-      else toast(ERR_TEXT[code] || '加了密码的链接要联网生成，检查网络后再试', true, 3000);
-      again();
+      // 加密只能配短链：退成长链接就等于把密码丢了。
+      // 草稿仍留在当前页面，按失败原因给出明确说明，点「重试生成」即可，不需要重写。
+      let msg;
+      if (code === 'no_crypto') {
+        msg = '当前浏览器不支持本地加密，草稿还在；换新版浏览器后再点「重试生成」。';
+      } else if (status === 429 || code === 'rate_limited') {
+        const wait = Number(err && err.retryAfter) || 0;
+        msg = '今天写得有点多' + (wait ? '，约 ' + wait + ' 秒后再试' : '，过一会儿再试') + '；草稿还在，点「重试生成」即可。';
+      } else if (status === 413 || code === 'too_large') {
+        msg = '这封信太大了，换一张小一点的照片后再生成；草稿还在。';
+      } else if (status >= 400 && status < 500) {
+        msg = '这封信的参数有点问题' + (code ? '（' + (ERR_TEXT[code] || code) + '）' : '') + '；草稿还在，返回修改检查后再试。';
+      } else if (status >= 500) {
+        msg = '服务暂时不可用；草稿还在，稍后点「重试生成」。';
+      } else {
+        msg = '网络没接通；草稿还在，检查网络后点「重试生成」。';
+      }
+      failInline(msg);
       return;
     }
-    if (status === 429 || code === 'rate_limited') { toast(ERR_TEXT.rate_limited, true, 3000); again(); return; }
-    if (status === 413 || code === 'too_large') { toast(ERR_TEXT.too_large, true, 3000); again(); return; }
+    if (status === 429 || code === 'rate_limited') {
+      const wait = Number(err && err.retryAfter) || 0;
+      failInline('今天写得有点多' + (wait ? '，约 ' + wait + ' 秒后再试' : '，过一会儿再试') + '；草稿还在。');
+      return;
+    }
+    if (status === 413 || code === 'too_large') {
+      failInline('这封信太大了，换一张小一点的照片后再生成；草稿还在。');
+      return;
+    }
     if (status >= 400 && status < 500) {
-      toast(ERR_TEXT[code] || '这封信的参数有点问题，刷新页面再试一次', true, 3000);
-      again();
+      failInline('这封信的参数有点问题' + (code ? '（' + (ERR_TEXT[code] || code) + '）' : '') + '；草稿还在，返回修改检查后再试。');
       return;
     }
     // 只有网络断了、或者服务端出错，才退回把信写进链接的长链接
@@ -1084,7 +1162,7 @@ function backToEdit() {
   state.remote = null;
   state.sealed = null;
   state.opened = false;
-  sharePanel.hidden = true;
+  closeModal(sharePanel, false);
   shareOpts.hidden = false;
   shareLink.hidden = true;
   shareUrl.value = '';
@@ -1143,7 +1221,7 @@ function resetCompose() {
   state.remote = null;
   state.sealed = null;
   paintAll();
-  sharePanel.hidden = true;
+  closeModal(sharePanel, false);
   sharePanel.classList.remove('revoked');
   shareOpts.hidden = false;
   shareLink.hidden = true;
@@ -1242,8 +1320,8 @@ function showGone(kind) {
   under.hidden = true;
   readDock.hidden = true;
   hint.hidden = true;
-  sharePanel.hidden = true;
-  lockPanel.hidden = true;
+  closeModal(sharePanel, false);
+  closeModal(lockPanel, false);
   $('#aboutBtn').hidden = true;
   document.querySelector('.wordmark').hidden = true;
   const box = $('#broken');
@@ -1281,7 +1359,7 @@ async function bootShort(id) {
   clearCardA11y();
   dock.hidden = true;
   under.hidden = true;
-  sharePanel.hidden = true;
+  closeModal(sharePanel, false);
 
   let res;
   // 网络一直不回应时别让页面空转：12 秒后按离线提示，用户刷新即可重试
@@ -1328,7 +1406,7 @@ function showLock() {
   setPassVisible(lockPass, $('#lockPassEye'), false);
   setStagger(':scope > *', lockPanel);
   replay(lockPanel);
-  setTimeout(() => { try { lockPass.focus({ preventScroll: true }); } catch { } }, 220);
+  openModal(lockPanel, lockPass, 220);
 }
 
 let unlocking = false;
@@ -1344,7 +1422,7 @@ async function unlock() {
   btn.textContent = '正在打开…';
   try {
     const data = JSON.parse(await decryptPayload(state.sealed, pass));
-    lockPanel.hidden = true;
+    closeModal(lockPanel, false);
     await bootReader(data);
   } catch {
     lockErr.hidden = false;
@@ -1373,7 +1451,7 @@ async function bootReader(data) {
   $('#aboutBtn').hidden = true;
   dock.hidden = true;
   under.hidden = true;
-  sharePanel.hidden = true;
+  closeModal(sharePanel, false);
   card.classList.add('gone');
   card.style.opacity = '0';
 
@@ -1388,8 +1466,8 @@ async function bootReader(data) {
   paintAll();
 
   // 收信人 / 署名留空时不要露出"名字""你的名字"这种占位符；旧/坏数据里可能是非字符串
-  const to = typeof data.to === 'string' ? data.to.trim() : '';
-  const from = typeof data.from === 'string' ? data.from.trim() : '';
+  const to = typeof data.to === 'string' ? normalizeName(data.to) : '';
+  const from = typeof data.from === 'string' ? normalizeName(data.from) : '';
   toName.textContent = to || '朋友';
   fromName.textContent = from;
   const sign = document.querySelector('.writing .sign');

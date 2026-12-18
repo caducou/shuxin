@@ -51,6 +51,10 @@ const ENC_FIELDS = ['v', 'enc', 's', 'i', 'd'];
 // 同一 isolate 内的并发创建先占位，缩小 KV 先读后写造成的并发窗口；
 // 跨 isolate 仍受 KV 最终一致影响，后续可换 Durable Object 做原子计数。
 const pendingCreates = new Map();
+// 同一 isolate 内的并发打开上报也先占位：避免多个请求同时读到旧次数后一起放行，
+// 把“只看一次”的信多算几次。跨 isolate 仍然是近似值。
+const pendingOpens = new Map();
+const MAX_SCAN_PAGES = 25; // 后台筛选每页最多扫描的索引段数
 
 const json = (obj, status = 200, extra = {}) => new Response(JSON.stringify(obj), {
   status,
@@ -319,12 +323,21 @@ function canonicalPayload(payload, enc) {
   for (const k of (enc ? ENC_FIELDS : PLAIN_FIELDS)) {
     if (d[k] !== undefined) out[k] = d[k];
   }
+  // 收件人 / 署名在服务端也统一 trim 并折叠连续空白，绕过前端直写也保持同一口径
+  if (!enc) {
+    if (typeof out.to === 'string') out.to = normalizeName(out.to);
+    if (typeof out.from === 'string') out.from = normalizeName(out.from);
+  }
   return JSON.stringify(out);
 }
 
 /* 收件人 / 署名只允许普通文本：不接收换行、制表符等控制字符 */
 function validName(v) {
   return typeof v === 'string' && v.length <= MAX_NAME && !/[\u0000-\u001f\u007f]/.test(v);
+}
+
+function normalizeName(v) {
+  return String(v).trim().replace(/\s+/g, ' ');
 }
 
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -753,26 +766,35 @@ async function openLetter(id, req, env) {
   const now = Math.floor(Date.now() / 1000);
   if (meta.e && now > meta.e) return json({ error: 'expired' }, 410);
 
-  const views = Number(await env.LETTERS.get('views:' + id)) || 0;
+  const storedViews = Number(await env.LETTERS.get('views:' + id)) || 0;
+  // 必须在 await 之后再读 isolate 内的占位：并发请求同时读到旧值时，先到的那次已经占位
+  const pending = pendingOpens.get(id) || 0;
+  const views = storedViews + pending;
   if (meta.m && views >= meta.m) return json({ error: 'limit' }, 410);
 
   const next = views + 1;
   const vOpts = meta.e ? { expiration: meta.e + KEEP_AFTER_EXPIRY } : {};
-  await env.LETTERS.put('views:' + id, String(next), vOpts);
-  // 同步后台记录与最近访问时间；不阻断主流程，失败就忽略
+  pendingOpens.set(id, pending + 1);
   try {
-    await Promise.all([
-      env.LETTERS.put('admin:lastAccess', String(now)),
-      env.LETTERS.put('admin:lastAccessId', id),
-    ]);
-    const rec = await getAdminMeta(env, id, meta);
-    if (rec) {
-      rec.viewCount = next;
-      rec.lastAccessAt = now;
-      await saveAdminMeta(env, id, rec, keepFor(rec));
-    }
-  } catch { }
-  return json({ views: next, maxViews: meta.m });
+    await env.LETTERS.put('views:' + id, String(next), vOpts);
+    // 同步后台记录与最近访问时间；不阻断主流程，失败就忽略
+    try {
+      await Promise.all([
+        env.LETTERS.put('admin:lastAccess', String(now)),
+        env.LETTERS.put('admin:lastAccessId', id),
+      ]);
+      const rec = await getAdminMeta(env, id, meta);
+      if (rec) {
+        rec.viewCount = next;
+        rec.lastAccessAt = now;
+        await saveAdminMeta(env, id, rec, keepFor(rec));
+      }
+    } catch { }
+    return json({ views: next, maxViews: meta.m });
+  } finally {
+    const left = (pendingOpens.get(id) || 1) - 1;
+    if (left > 0) pendingOpens.set(id, left); else pendingOpens.delete(id);
+  }
 }
 
 /* ---------- 撤回 ---------- */
@@ -1178,13 +1200,14 @@ async function adminListLetters(env, url, ctx) {
   const collected = [];
   let pages = 0;
 
-  while (collected.length < limit && pages < 10) {
-    // 每次只取还差的条数，cursor 才能精确停在已消费的位置，不丢不重
+  // 每次只取还差的条数，cursor 才能精确停在已消费的位置，不丢不重。
+  // 筛选在内存里做，条件稀疏时一页可能要多扫几段索引；最多扫 MAX_SCAN_PAGES 段，
+  // 没凑满也把 nextCursor 带回去，下一次请求接着扫，不会跳过未检查的记录。
+  while (collected.length < limit && pages < MAX_SCAN_PAGES) {
     const pageSize = Math.max(1, limit - collected.length);
     const res = await env.LETTERS.list({ prefix: 'admin:idx:', limit: pageSize, cursor: cursorIn });
     pages++;
     const keys = (res && res.keys) || [];
-    if (!keys.length) break;
     for (const k of keys) {
       if (collected.length >= limit) break;
       const m = k.metadata || {};
@@ -1193,11 +1216,11 @@ async function adminListLetters(env, url, ctx) {
       if (!(await adminEntryMatches(env, id, m, f, now))) continue;
       collected.push({ id, m });
     }
-    if (res.list_complete) { nextCursor = null; break; }
-    nextCursor = res.cursor || null;
+    // 索引已经到底（或 KV 没给游标）就明确结束，避免客户端拿旧游标原地打转
+    if (!res || res.list_complete || !res.cursor) { nextCursor = null; break; }
+    nextCursor = res.cursor;
     if (collected.length >= limit) break;
     cursorIn = res.cursor;
-    if (!cursorIn) break;
   }
 
   const items = await Promise.all(collected.map(async ({ id, m }) => {
@@ -1214,7 +1237,7 @@ async function adminListLetters(env, url, ctx) {
     return publicRow(rec, views);
   }));
 
-  return adminJson({ items, nextCursor, indexing });
+  return adminJson({ items, nextCursor, indexing, scannedPages: pages });
 }
 
 /* ---------- 导出（JSON / CSV） ----------
@@ -1874,6 +1897,7 @@ async function adminStats(env, ctx) {
     encryptedUnreviewed,
     latestCreated: latestCreated || null,
     latestAccessed: last,
+    viewsApproximate: true,
     indexing,
   });
 }
@@ -2046,7 +2070,7 @@ function managePage(id) {
   <button class="ghost" id="back">回到首页</button>
   <p class="msg" id="msg" role="status"></p>
 </div>
-<script src="/js/manage.js?v=34"></script>
+<script src="/js/manage.js?v=35"></script>
 </body></html>`;
   return new Response(html, {
     headers: {

@@ -1356,6 +1356,135 @@ async function testRound2Hardening() {
   ok(lp.includes('retryAfter'), '登录页提示等待秒数');
 }
 
+async function testRound3Polish() {
+  const env = await adminEnv();
+
+  // 照片格式只接受 PNG / JPEG / WebP，GIF / BMP / AVIF 在入库前就拒绝
+  for (const mime of ['gif', 'bmp', 'avif']) {
+    const p = 'data:image/' + mime + ';base64,' + PHOTO120.split(',')[1];
+    const bad = await call(env, '/api/letters', {
+      method: 'POST', body: { payload: letterPayload({ p }), enc: 0, expires: '30d', theme: 'leaves' },
+    });
+    await eq(bad.status, 400, `照片格式 ${mime} 应被拒绝`);
+    await eq((await bad.json()).error, 'bad_payload', `照片格式 ${mime} 错误码`);
+  }
+
+  // 加密载荷白名单：信封里夹带的明文/未知字段、请求外层的额外字段，都不会落库
+  const encRes = await call(env, '/api/letters', {
+    method: 'POST',
+    body: {
+      payload: sealedEnvelope({ to: '注入', m: '注入正文', extra: 1 }),
+      enc: 1, expires: '7d', theme: 'wave', to: '外层注入',
+    },
+  });
+  await eq(encRes.status, 200, '带额外字段的加密信封仍可创建');
+  const eid = (await encRes.json()).id;
+  const storedEnc = JSON.parse(gunzipSync(Buffer.from(new Uint8Array(env.LETTERS.map.get('letter:' + eid).value))).toString('utf8'));
+  await eq(Object.keys(storedEnc).sort().join(','), 'd,enc,i,s,v', '加密载荷只保存白名单字段');
+  ok(!('to' in storedEnc) && !('m' in storedEnc) && !('extra' in storedEnc), '加密载荷不保存额外或明文字段');
+  const encBrief = JSON.parse(await env.LETTERS.get('meta:' + eid));
+  ok(encBrief.x === 1 && !('to' in encBrief) && !('f' in encBrief) && !('s' in encBrief), '加密信摘要不含明文姓名/正文');
+
+  // 名称规范化：服务端 trim 并折叠连续空白，与前端同一口径
+  const envN = await adminEnv();
+  const { cookie: nc } = await loginAdmin(envN);
+  const NH = adminHeaders(nc);
+  const named = await create(envN, { to: '  小   满  ', from: ' 阿  树 ', m: '你好' });
+  await eq(named.res.status, 200, '带多余空白的姓名应通过');
+  const nid = named.data.id;
+  const brief = JSON.parse(await envN.LETTERS.get('meta:' + nid));
+  await eq(brief.to, '小 满', '摘要里的收件人空白折叠');
+  await eq(brief.f, '阿 树', '摘要里的署名空白折叠');
+  const storedNamed = JSON.parse(gunzipSync(Buffer.from(new Uint8Array(envN.LETTERS.map.get('letter:' + nid).value))).toString('utf8'));
+  await eq(storedNamed.to, '小 满', '存储载荷里的收件人空白折叠');
+  await eq(storedNamed.from, '阿 树', '存储载荷里的署名空白折叠');
+  const nd = await (await call(envN, '/admin/api/letters/' + nid, { headers: NH })).json();
+  await eq(nd.to, '小 满', '后台详情里的收件人已规范化');
+  await eq(nd.from, '阿 树', '后台详情里的署名已规范化');
+
+  // 统计口径：接口显式标记打开次数为近似值，后台页面与管理页均有说明
+  const st = await (await call(envN, '/admin/api/stats', { headers: NH })).json();
+  await eq(st.viewsApproximate, true, '统计接口标记 viewsApproximate=true');
+  const adminHtml = await (await call(envN, '/admin', { headers: NH })).text();
+  ok(adminHtml.includes('不作为精确审计依据'), '后台页面说明打开次数不作为精确审计依据');
+  ok(adminHtml.includes('查看次数（近似）') && adminHtml.includes('查看次数（近似值）'), '后台表头与详情标注打开次数为近似值');
+  const manageHtml = await (await call(envN, '/m/' + nid)).text();
+  ok(manageHtml.includes('近似值'), '管理页继续标注打开次数为近似值');
+
+  // 同一 isolate 内并发上报：只看一次的信只能成功一次，不会一起放行
+  const envO = await adminEnv();
+  const once = await create(envO, {}, { maxViews: 1 });
+  const oid = once.data.id;
+  const burst = await Promise.all([1, 2, 3].map(() => call(envO, '/api/letters/' + oid + '/opened', { method: 'POST' })));
+  const codes = burst.map(r => r.status).sort((a, b) => a - b);
+  ok(codes.filter(x => x === 200).length === 1 && codes.filter(x => x === 410).length === 2,
+    '并发打开上报不突破只看一次', JSON.stringify(codes));
+  await eq(Number(await envO.LETTERS.get('views:' + oid)) || 0, 1, '并发上报后打开次数仍为 1');
+
+  // 稀疏筛选 + 分页：匹配项排在 60 条索引的后段，扫描上限足够时一页能捞到
+  const envP = await adminEnv();
+  for (let i = 0; i < 60; i++) {
+    await create(envP, { to: '分页' + i, from: '测试', m: '第 ' + i + ' 封' }, { theme: 'leaves' });
+  }
+  const { cookie: pc } = await loginAdmin(envP);
+  const PH = adminHeaders(pc);
+  const idxKeys = [...envP.LETTERS.map.keys()].filter(k => k.startsWith('admin:idx:')).sort();
+  const lateKey = idxKeys[58];
+  const lateId = lateKey.split(':').pop();
+  const lateEntry = envP.LETTERS.map.get(lateKey);
+  await envP.LETTERS.put(lateKey, '', { metadata: { ...lateEntry.metadata, t: 'maple' } });
+  const lateRec = JSON.parse(await envP.LETTERS.get('admin:meta:' + lateId));
+  await envP.LETTERS.put('admin:meta:' + lateId, JSON.stringify({ ...lateRec, theme: 'maple' }));
+  const sparse = await (await call(envP, '/admin/api/letters?theme=maple&limit=5', { headers: PH })).json();
+  ok(sparse.items.length === 1 && sparse.items[0].id === lateId, '稀疏筛选能扫过 10 段以上索引找到记录');
+  ok(sparse.scannedPages >= 11, '稀疏筛选确实扫描了超过 10 段索引', String(sparse.scannedPages));
+
+  // 筛选后的游标分页不重不漏
+  const envQ = await adminEnv();
+  for (let i = 0; i < 24; i++) {
+    await create(envQ, { to: '筛选' + i, from: '测试', m: '内容' + i }, { theme: 'leaves' });
+  }
+  const { cookie: qc } = await loginAdmin(envQ);
+  const QH = adminHeaders(qc);
+  const qKeys = [...envQ.LETTERS.map.keys()].filter(k => k.startsWith('admin:idx:')).sort();
+  const want = [];
+  for (const pos of [1, 7, 13, 23]) {
+    const k = qKeys[pos];
+    const id = k.split(':').pop();
+    want.push(id);
+    const ent = envQ.LETTERS.map.get(k);
+    await envQ.LETTERS.put(k, '', { metadata: { ...ent.metadata, t: 'wave' } });
+    const rec = JSON.parse(await envQ.LETTERS.get('admin:meta:' + id));
+    await envQ.LETTERS.put('admin:meta:' + id, JSON.stringify({ ...rec, theme: 'wave' }));
+  }
+  const got = [];
+  let cur = null, guard = 0;
+  do {
+    const p = await (await call(envQ, '/admin/api/letters?theme=wave&limit=2' + (cur ? '&cursor=' + encodeURIComponent(cur) : ''), { headers: QH })).json();
+    for (const it of p.items) got.push(it.id);
+    cur = p.nextCursor;
+    guard++;
+  } while (cur && guard < 20);
+  await eq(got.length, want.length, '筛选分页遍历数量与目标一致');
+  await eq(new Set(got).size, want.length, '筛选分页无重复');
+  ok(want.every(id => got.includes(id)), '筛选分页未漏掉任何匹配记录');
+
+  // 后台撤回流程：列表状态、公开读取与审计同步
+  const envR = await adminEnv();
+  const rl = await create(envR, { to: '撤回', from: '管理员', m: '请撤回这封' });
+  const { cookie: rc } = await loginAdmin(envR);
+  const RH = adminHeaders(rc);
+  const revoked = await call(envR, '/admin/api/letters/' + rl.data.id + '/revoke', { method: 'POST', body: {}, headers: RH });
+  await eq(revoked.status, 200, '后台撤回接口成功');
+  const pub = await call(envR, '/api/letters/' + rl.data.id);
+  await eq(pub.status, 410, '后台撤回后公开读取 410');
+  await eq((await pub.json()).error, 'revoked', '后台撤回后错误码 revoked');
+  const listR = await (await call(envR, '/admin/api/letters?status=revoked', { headers: RH })).json();
+  ok(listR.items.some(x => x.id === rl.data.id && x.revoked), '后台撤回后列表状态为 revoked');
+  const auditR = await (await call(envR, '/admin/api/audit?letterId=' + rl.data.id, { headers: RH })).json();
+  ok(auditR.items.some(x => x.action === 'letter_revoked_by_admin'), '后台撤回写入审计');
+}
+
 /* ---------- 跑 ---------- */
 const suites = [
   ['有效期白名单', testExpires],
@@ -1379,6 +1508,7 @@ const suites = [
   ['后台审核筛选与备注模式', testAdminReviewedFilterAndNoteModes],
   ['预览隐私与打开上报限流', testPreviewPrivacyAndOpenLimit],
   ['第二轮加固：方法限制/请求体上限/状态筛选/登录限流', testRound2Hardening],
+  ['第三轮打磨：照片白名单/加密字段/名称规范化/并发打开/稀疏分页/后台撤回', testRound3Polish],
 ];
 
 for (const [name, fn] of suites) {

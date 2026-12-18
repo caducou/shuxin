@@ -102,6 +102,7 @@ export function adminPage(nonce) {
   .panel-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px}
   .panel-head h2{margin:0}
   .idx-note{margin:0 0 10px;padding:8px 10px;border-radius:8px;background:#fdf6e6;color:#7a5a14;font-size:12px}
+  .stats-note{margin:-6px 0 16px;font-size:11px;line-height:1.65;color:rgba(35,38,43,.6)}
   .filters{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px 10px}
   .filters label{display:flex;flex-direction:column;gap:4px;font-size:11px;color:rgba(35,38,43,.58)}
   .filters input,.filters select,.panel textarea,.panel select{height:34px;padding:0 8px;border:1px solid rgba(35,38,43,.16);border-radius:8px;background:#fafbfc;min-width:0}
@@ -164,6 +165,7 @@ export function adminPage(nonce) {
 </header>
 <main>
   <section class="stats" id="stats" aria-label="总览"></section>
+  <p class="stats-note">信件数量按列表索引统计；打开次数由阅读端显示后上报，KV 读改写不保证原子，<b>为近似值</b>，仅用于“只看一次”等次数限制，不作为精确审计依据。</p>
 
   <section class="panel" aria-label="筛选">
     <h2>筛选与搜索</h2>
@@ -273,7 +275,7 @@ export function adminPage(nonce) {
         <thead><tr>
           <th><input type="checkbox" id="checkAll" aria-label="选择本页"></th>
           <th>ID</th><th>创建时间</th><th>过期时间</th><th>加密</th><th>主题</th>
-          <th>收件人</th><th>署名</th><th>摘要</th><th>查看次数</th><th>状态</th>
+          <th>收件人</th><th>署名</th><th>摘要</th><th>查看次数（近似）</th><th>状态</th>
           <th>风险</th><th>审核</th><th>后台备注</th><th>操作</th>
         </tr></thead>
         <tbody id="rows"></tbody>
@@ -565,7 +567,8 @@ export function adminPage(nonce) {
       renderRows(items);
       $('#prevBtn').disabled = state.stack.length <= 1;
       $('#nextBtn').disabled = !state.nextCursor;
-      $('#pageInfo').textContent = '第 ' + state.stack.length + ' 页 · 本页 ' + (d.items || []).length + ' 条';
+      $('#pageInfo').textContent = '第 ' + state.stack.length + ' 页 · 本页 ' + (d.items || []).length + ' 条' +
+        (d.scannedPages > 1 ? ' · 筛选扫描 ' + d.scannedPages + ' 段索引' : '');
       say('listMsg', '');
     }).catch(function(e){ if (seq === state.listSeq) say('listMsg', '列表加载失败：' + errLabel(e), true); });
   }
@@ -720,7 +723,7 @@ export function adminPage(nonce) {
     grid.appendChild(kv('主题', THEME[d.theme] || d.theme));
     grid.appendChild(kv('收件人', d.encrypted ? '（已加密，服务端不可见）' : (d.to || '—')));
     grid.appendChild(kv('署名', d.encrypted ? '（已加密，服务端不可见）' : (d.from || '—')));
-    grid.appendChild(kv('查看次数', String(d.viewCount || 0) + (d.maxViews ? ' / ' + d.maxViews : ' / 不限')));
+    grid.appendChild(kv('查看次数（近似值）', String(d.viewCount || 0) + (d.maxViews ? ' / ' + d.maxViews : ' / 不限')));
     grid.appendChild(kv('风险等级', RISK[d.risk] || d.risk || '无'));
     grid.appendChild(kv('后台备注', d.adminNote || '—'));
     grid.appendChild(kv('风险标记时间', d.flaggedAt ? fmt(d.flaggedAt) : '—'));
@@ -735,7 +738,7 @@ export function adminPage(nonce) {
     if (d.encrypted) {
       var lock = el('div', 'locked-box');
       lock.appendChild(el('b', '', '信件已加密，服务端无法查看正文'));
-      lock.appendChild(el('div', '', '后台只展示元数据与密文存在状态，不提供解密入口。'));
+      lock.appendChild(el('div', '', '后台只展示元数据与密文存在状态，不提供解密入口，也不设后门。如需内容审核，只能依据举报/申诉或要求写信人配合，无法读取密文。'));
       lock.appendChild(el('div', 'muted', '密文存在：' + (d.hasCiphertext ? '是' : '否')));
       box.appendChild(lock);
     } else {
