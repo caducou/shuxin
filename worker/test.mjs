@@ -319,7 +319,8 @@ async function testManageAndRevoke() {
   await eq(info.maxViews, null, '默认不限次数');
 
   const getManage = await call(env, '/api/letters/' + id + '/manage?key=' + key);
-  await eq(getManage.status, 404, '管理接口不再接受 GET 带 key');
+  await eq(getManage.status, 405, '管理接口不再接受 GET 带 key');
+  await eq((await getManage.json()).error, 'method_not_allowed', '管理接口 GET 错误码');
 
   const revokeWrong = await call(env, '/api/letters/' + id + '/revoke', { method: 'POST', body: { key: 'nope' } });
   await eq(revokeWrong.status, 403, '撤回错误密钥应 403');
@@ -1290,6 +1291,71 @@ async function testPreviewPrivacyAndOpenLimit() {
   await eq(stats.revoked, 1, '统计撤回数不重复计入过期');
 }
 
+async function testRound2Hardening() {
+  const env = await adminEnv();
+
+  // 公开接口的方法限制：路径存在但方法不对时返回 405 + Allow，而不是含糊的 404
+  const getList = await call(env, '/api/letters');
+  await eq(getList.status, 405, 'GET /api/letters 应 405');
+  await eq((await getList.json()).error, 'method_not_allowed', 'GET /api/letters 错误码');
+  await eq(getList.headers.get('allow'), 'POST', '405 响应带 Allow');
+
+  const { data: letter } = await create(env);
+  const id = letter.id;
+  await eq((await call(env, '/api/letters/' + id, { method: 'POST', body: {} })).status, 405, 'POST 读取接口应 405');
+  await eq((await call(env, '/api/letters/' + id + '/opened')).status, 405, 'GET 打开上报应 405');
+  await eq((await call(env, '/api/letters/' + id + '/revoke')).status, 405, 'GET 撤回应 405');
+  await eq((await call(env, '/api/letters/' + id + '/manage')).status, 405, 'GET 管理接口应 405');
+
+  // 没有 Content-Length 的超大请求体：流式读取超限即拒绝，不整个读进内存
+  const bigBody = JSON.stringify({
+    payload: letterPayload(), enc: 0, expires: '30d', theme: 'leaves', pad: 'x'.repeat(500000),
+  });
+  const bigReq = new Request(BASE + '/api/letters', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: bigBody,
+  });
+  await eq(bigReq.headers.get('content-length'), null, '测试请求不带 Content-Length');
+  const bigRes = await worker.fetch(bigReq, env, ctx);
+  await eq(bigRes.status, 413, '无 Content-Length 的超大请求体应 413');
+  await eq((await bigRes.json()).error, 'too_large', '超大请求体错误码');
+  // 接近上限的正常请求仍然可以通过
+  const okBig = await call(env, '/api/letters', {
+    method: 'POST',
+    body: { payload: letterPayload(), enc: 0, expires: '30d', theme: 'leaves', pad: 'x'.repeat(200000) },
+  });
+  await eq(okBig.status, 200, '未超上限的请求仍可正常创建');
+
+  // 状态筛选与列表状态一致：次数用完的信属于 limit，不再混进 normal
+  const env2 = await adminEnv();
+  const { cookie } = await loginAdmin(env2);
+  const H = adminHeaders(cookie);
+  const once = await create(env2, {}, { maxViews: 1 });
+  await call(env2, '/api/letters/' + once.data.id + '/opened', { method: 'POST' });
+  const normal = await (await call(env2, '/admin/api/letters?status=normal', { headers: H })).json();
+  ok(!normal.items.some(x => x.id === once.data.id), '次数用完的信不出现在 status=normal');
+  const limited = await (await call(env2, '/admin/api/letters?status=limit', { headers: H })).json();
+  ok(limited.items.some(x => x.id === once.data.id && x.status === 'limit'), '次数用完的信出现在 status=limit');
+
+  // 导出并发读取后结果与筛选条件保持一致
+  const exp = await (await call(env2, '/admin/api/export?format=json&status=limit', { headers: H })).json();
+  ok(exp.items.some(x => x.id === once.data.id), '按状态导出包含次数用完的信');
+  ok(exp.items.every(x => x.status === 'limit'), '按状态导出只含 limit');
+
+  // 登录失败限流：响应体带 retryAfter，登录页的错误区带 role=alert 并会提示等待秒数
+  const env3 = await adminEnv();
+  const ip = { 'cf-connecting-ip': '198.51.100.7' };
+  for (let i = 0; i < 5; i++) await loginAdmin(env3, 'bad-' + i, ip);
+  const blocked = await loginAdmin(env3, 'bad-again', ip);
+  await eq(blocked.res.status, 429, '连续错 5 次登录应 429');
+  ok(Number(blocked.data.retryAfter) >= 1, '登录限流返回 retryAfter');
+  ok(Number(blocked.res.headers.get('retry-after')) >= 1, '登录限流返回 Retry-After 头');
+  const lp = await (await call(env3, '/admin')).text();
+  ok(lp.includes('role="alert"'), '登录页错误提示带 role=alert');
+  ok(lp.includes('retryAfter'), '登录页提示等待秒数');
+}
+
 /* ---------- 跑 ---------- */
 const suites = [
   ['有效期白名单', testExpires],
@@ -1312,6 +1378,7 @@ const suites = [
   ['后台 XSS 与泄露检查', testAdminXssAndLeak],
   ['后台审核筛选与备注模式', testAdminReviewedFilterAndNoteModes],
   ['预览隐私与打开上报限流', testPreviewPrivacyAndOpenLimit],
+  ['第二轮加固：方法限制/请求体上限/状态筛选/登录限流', testRound2Hardening],
 ];
 
 for (const [name, fn] of suites) {

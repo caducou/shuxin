@@ -65,7 +65,7 @@ body::after{
   position:absolute;z-index:6;pointer-events:none;
   top:max(12px,env(safe-area-inset-top));
   left:max(18px,env(safe-area-inset-left));
-  font-size:13px;line-height:1.4;
+  font-size:13px;font-weight:400;line-height:1.4;
   letter-spacing:.22em;text-indent:.22em;
   color:rgba(38,40,44,.42);
   transition:opacity var(--dur-normal) var(--ease-soft);
@@ -74,11 +74,11 @@ body::after{
   position:absolute;z-index:5;
   left:max(18px,env(safe-area-inset-left));
   bottom:max(10px,calc(env(safe-area-inset-bottom) + 8px));
-  font-size:11px;letter-spacing:.06em;color:rgba(38,40,44,.42);
+  font-size:11px;letter-spacing:.06em;color:rgba(38,40,44,.58);
   border-bottom:1px solid transparent;
   transition:color var(--dur-fast),border-color var(--dur-fast);
 }
-.privacy-link:hover{color:rgba(38,40,44,.72);border-bottom-color:rgba(38,40,44,.28)}
+.privacy-link:hover{color:rgba(38,40,44,.82);border-bottom-color:rgba(38,40,44,.35)}
 
 .quiet{
   display:grid;place-items:center;width:40px;height:40px;border-radius:50%;
@@ -213,7 +213,7 @@ body::after{
 .writing .counts{
   position:absolute;left:30px;bottom:16px;display:flex;gap:10px;
   font-size:9px;line-height:1;letter-spacing:.02em;
-  color:rgba(38,40,44,.58);white-space:nowrap;pointer-events:none;
+  color:rgba(38,40,44,.66);white-space:nowrap;pointer-events:none;
   text-shadow:0 1px 0 rgba(255,255,255,.6);
 }
 .writing .counts b{font-weight:400;font-variant-numeric:tabular-nums}
@@ -342,7 +342,7 @@ body::after{
 }
 .read-dock .read-note{
   flex-basis:100%;text-align:center;font-size:10.5px;line-height:1.6;
-  letter-spacing:.03em;color:rgba(38,40,44,.5);
+  letter-spacing:.03em;color:rgba(38,40,44,.64);
 }
 
 /* ---------- toast & modal ---------- */
@@ -372,7 +372,7 @@ body::after{
 .help h2{font-size:16px;font-weight:400;letter-spacing:.2em;margin-bottom:16px}
 .help ol{margin:0 0 16px 18px;font-size:12px;line-height:2;color:rgba(38,40,44,.8)}
 .help ol b{font-weight:400;color:var(--ink)}
-.help-foot{font-size:11px;line-height:1.8;color:rgba(38,40,44,.5);margin-bottom:18px}
+.help-foot{font-size:11px;line-height:1.8;color:rgba(38,40,44,.64);margin-bottom:18px}
 .help-foot a{border-bottom:1px solid rgba(38,40,44,.25)}
 .help .pill{width:100%;height:42px}
 
@@ -381,7 +381,8 @@ body::after{
 .app[data-phase="tree"] .wordmark{opacity:0}
 
 @media (max-width:360px){
-  .fronts{grid-template-columns:repeat(7,minmax(0,38px))}
+  .tools{padding:0 6px}
+  .fronts{grid-template-columns:repeat(7,minmax(0,38px));gap:4px}
   .pill{font-size:16px}
 }
 
@@ -398,7 +399,7 @@ body::after{
   /* 让入场动画一帧放完就直接停；否则无限循环的动画在 .01ms 下会空转 */
   *{animation-duration:.01ms!important;animation-delay:0s!important;animation-iteration-count:1!important;transition-duration:.01ms!important;transition-delay:0s!important}
   /* 这几处是纯装饰的循环动画，直接停掉，连一帧都不重绘 */
-  .card-box,.stage::before,.hint,.finish::after,.fronts .swatch{animation:none!important}
+  .card-box,.stage::before,.hint,.finish::after,.fronts .swatch,.pill[disabled]{animation:none!important}
 }
 
 /* ---------- motion states ---------- */
@@ -640,7 +641,7 @@ body::after{
   font:12px/1 var(--serif);letter-spacing:.03em;color:var(--ink);
   -webkit-user-select:text;user-select:text;
 }
-.pass-field input::placeholder{color:rgba(38,40,44,.42)}
+.pass-field input::placeholder{color:rgba(38,40,44,.56)}
 .pass-field:focus-within{box-shadow:inset 0 0 0 1.5px rgba(38,40,44,.28),0 4px 14px rgba(30,34,40,.06)}
 .pass-eye{
   flex:none;padding:4px 2px 4px 6px;font-size:10.5px;line-height:1;
@@ -648,8 +649,8 @@ body::after{
   border-left:1px solid rgba(38,40,44,.12);
 }
 .pass-eye:hover,.pass-eye[aria-pressed="true"]{color:var(--ink)}
-.pass-hint{margin:-2px 0 0;padding:0 6px;width:100%;font-size:10.5px;line-height:1.65;color:rgba(38,40,44,.55);text-align:left}
-.link-meta{margin:-2px 0 0;padding:0 4px;font-size:10.5px;line-height:1.65;color:rgba(38,40,44,.55);text-align:center}
+.pass-hint{margin:-2px 0 0;padding:0 6px;width:100%;font-size:10.5px;line-height:1.65;color:rgba(38,40,44,.66);text-align:left}
+.link-meta{margin:-2px 0 0;padding:0 4px;font-size:10.5px;line-height:1.65;color:rgba(38,40,44,.66);text-align:center}
 .link-meta.warn{color:#a63b28}
 .share-opts .pill,.share-link .pill{height:42px}
 .share .pill:not(.strong){
@@ -676,7 +677,7 @@ body::after{
 .lock .lock-field{height:44px;margin:2px 0 2px}
 .lock .pill{width:100%;height:44px}
 .lock-note{font-size:12px;line-height:1.9;color:var(--ink-soft)}
-.lock-hint{font-size:10.5px;line-height:1.6;color:rgba(38,40,44,.55)}
+.lock-hint{font-size:10.5px;line-height:1.6;color:rgba(38,40,44,.66)}
 .lock-err{font-size:12px;color:#a63b28}
 .lock.shake{animation:lockShake var(--dur-normal) var(--ease)}
 @keyframes lockShake{

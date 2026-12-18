@@ -159,6 +159,34 @@ async function readJson(req) {
   try { return await req.json(); } catch { return null; }
 }
 
+/* 按字节上限读取请求体：即使没有 Content-Length（chunked 上传），
+   也不会把超大 JSON 整个读进内存再判断。超限时返回 { tooLarge: true }。 */
+async function readJsonCapped(req, maxBytes) {
+  if (!req.body) return { body: await readJson(req) };
+  try {
+    const reader = req.body.getReader();
+    const chunks = [];
+    let total = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        try { await reader.cancel(); } catch { }
+        return { tooLarge: true };
+      }
+      chunks.push(value);
+    }
+    const buf = new Uint8Array(total);
+    let off = 0;
+    for (const c of chunks) { buf.set(c, off); off += c.byteLength; }
+    return { body: JSON.parse(new TextDecoder().decode(buf)) };
+  } catch {
+    return { body: null };
+  }
+}
+
 function b64ToBytes(str) {
   const pad = str.length % 4 ? '='.repeat(4 - (str.length % 4)) : '';
   const bin = atob(str + pad);
@@ -540,9 +568,12 @@ async function syncAdminRevoked(env, id, letterMeta, keepExp) {
 /* ---------- 创建 ---------- */
 async function createLetter(req, env, ctx) {
   // 声明的请求体已经超过上限时不必解析 JSON，直接按过大处理
+  const bodyLimit = MAX_PAYLOAD + 16384;
   const declared = Number(req.headers.get('content-length'));
-  if (Number.isFinite(declared) && declared > MAX_PAYLOAD + 16384) return json({ error: 'too_large' }, 413);
-  const body = await readJson(req);
+  if (Number.isFinite(declared) && declared > bodyLimit) return json({ error: 'too_large' }, 413);
+  const capped = await readJsonCapped(req, bodyLimit);
+  if (capped.tooLarge) return json({ error: 'too_large' }, 413);
+  const body = capped.body;
   if (!body || typeof body.payload !== 'string' || !body.payload) return json({ error: 'bad_request' }, 400);
 
   // 先按字符数挡一次（UTF-8 的字节数只会更多），再按真实字节数算
@@ -970,10 +1001,11 @@ async function adminLogin(req, env) {
 
   if (rec && Number(rec.n) >= ADMIN_FAIL_LIMIT && now < Number(rec.until || 0)) {
     await audit(env, { action: 'admin_login_failed', result: 'rate_limited', detail: ipHash.slice(0, 8) });
+    const wait = Math.max(1, Number(rec.until) - now);
     return adminJson(
-      { error: 'rate_limited' },
+      { error: 'rate_limited', retryAfter: wait },
       429,
-      { 'retry-after': String(Math.max(1, Number(rec.until) - now)) }
+      { 'retry-after': String(wait) }
     );
   }
   if (now >= Number(rec && rec.until || 0)) rec = null;
@@ -1120,13 +1152,15 @@ async function adminEntryMatches(env, id, m, f, now) {
   if (f.since && !(Number(m.c) >= f.since)) return false;
   if (f.until && !(Number(m.c) <= f.until)) return false;
   if (f.status) {
-    if (f.status === 'limit') {
+    // 与列表/导出里的 letterStatus 保持同一优先级：撤回 > 过期 > 次数用完 > 正常
+    let st;
+    if (m.r) st = 'revoked';
+    else if (m.e && now > m.e) st = 'expired';
+    else if (m.m) {
       const v = Number(await env.LETTERS.get('views:' + id)) || 0;
-      if (!(m.m && v >= m.m)) return false;
-    } else {
-      const st = m.r ? 'revoked' : (m.e && now > m.e ? 'expired' : 'normal');
-      if (st !== f.status) return false;
-    }
+      st = v >= m.m ? 'limit' : 'normal';
+    } else st = 'normal';
+    if (st !== f.status) return false;
   }
   return true;
 }
@@ -1188,6 +1222,20 @@ async function adminListLetters(env, url, ctx) {
    单次最多 1000 条，超出会标 truncated。 */
 function toIso(sec) {
   return sec ? new Date(Number(sec) * 1000).toISOString() : null;
+}
+
+/* 限制并发的小工具：导出时逐条 await KV 太慢，并发太高又容易打满限制 */
+async function mapLimit(items, limit, fn) {
+  const out = new Array(items.length);
+  let i = 0;
+  const workers = Array.from({ length: Math.min(Math.max(1, limit), items.length) }, async () => {
+    while (i < items.length) {
+      const idx = i++;
+      out[idx] = await fn(items[idx], idx);
+    }
+  });
+  await Promise.all(workers);
+  return out;
 }
 
 function csvCell(v) {
@@ -1270,8 +1318,7 @@ async function adminExport(env, url, nonce) {
     cursorIn = res.cursor;
   }
 
-  const rows = [];
-  for (const { id, m } of entries) {
+  const rows = await mapLimit(entries, 10, async ({ id, m }) => {
     let rec = null;
     const raw = await env.LETTERS.get('admin:meta:' + id);
     if (raw) { try { rec = normalizeAdminMeta(JSON.parse(raw), id); } catch { } }
@@ -1279,7 +1326,7 @@ async function adminExport(env, url, nonce) {
     if (m.r) rec.revoked = true;
     const views = Number(await env.LETTERS.get('views:' + id)) || 0;
     const r = publicRow(rec, views);
-    rows.push({
+    return {
       id: r.id,
       createdAt: toIso(r.createdAt),
       expiresAt: toIso(r.expiresAt),
@@ -1298,8 +1345,8 @@ async function adminExport(env, url, nonce) {
       lastAccessAt: toIso(r.lastAccessAt),
       updatedAt: toIso(r.updatedAt),
       revoked: r.revoked,
-    });
-  }
+    };
+  });
 
   const exportAudited = await auditExport(env, format, rows.length, truncated, filterDesc);
   if (!exportAudited) return adminJson({ error: 'audit_failed' }, 500);
@@ -1999,7 +2046,7 @@ function managePage(id) {
   <button class="ghost" id="back">回到首页</button>
   <p class="msg" id="msg" role="status"></p>
 </div>
-<script src="/js/manage.js?v=33"></script>
+<script src="/js/manage.js?v=34"></script>
 </body></html>`;
   return new Response(html, {
     headers: {
@@ -2060,19 +2107,35 @@ export default {
     }
 
     /* ----- 公开接口 ----- */
-    if (p === '/api/letters' && req.method === 'POST') return createLetter(req, env, ctx);
+    const allowOnly = allow => json({ error: 'method_not_allowed' }, 405, { allow });
+    if (p === '/api/letters') {
+      if (req.method === 'POST') return createLetter(req, env, ctx);
+      return allowOnly('POST');
+    }
 
     let m = p.match(/^\/api\/letters\/([a-z0-9]{6,16})\/?$/);
-    if (m && req.method === 'GET') return readLetter(m[1], req, env, ctx);
+    if (m) {
+      if (req.method !== 'GET') return allowOnly('GET');
+      return readLetter(m[1], req, env, ctx);
+    }
 
     m = p.match(/^\/api\/letters\/([a-z0-9]{6,16})\/opened\/?$/);
-    if (m && req.method === 'POST') return openLetter(m[1], req, env);
+    if (m) {
+      if (req.method !== 'POST') return allowOnly('POST');
+      return openLetter(m[1], req, env);
+    }
 
     m = p.match(/^\/api\/letters\/([a-z0-9]{6,16})\/revoke\/?$/);
-    if (m && req.method === 'POST') return revokeLetter(m[1], req, env);
+    if (m) {
+      if (req.method !== 'POST') return allowOnly('POST');
+      return revokeLetter(m[1], req, env);
+    }
 
     m = p.match(/^\/api\/letters\/([a-z0-9]{6,16})\/manage\/?$/);
-    if (m && req.method === 'POST') return manageLetter(m[1], req, env);
+    if (m) {
+      if (req.method !== 'POST') return allowOnly('POST');
+      return manageLetter(m[1], req, env);
+    }
 
     m = p.match(/^\/s\/([a-z0-9]{6,16})\/?$/);
     if (m) {

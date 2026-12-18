@@ -4,6 +4,7 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <meta name="theme-color" content="#d9dbdd" />
+<meta name="color-scheme" content="light" />
 <title>见信如树</title>
 <meta name="description" content="写一封信，把它撕开、种下，长成一棵树，再把链接寄出去。" />
 <link rel="canonical" href="https://caducous.indevs.in/" />
@@ -30,12 +31,12 @@
 <link rel="apple-touch-icon" href="/icon-180.png" />
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%23d9dbdd'/%3E%3Cpath d='M16 27V13M16 17C16 17 9 16 8 9c6-1 8 5 8 5M16 20c0 0 7-1 8-8-6-1-8 5-8 5' stroke='%232f4a2c' stroke-width='2.5' fill='none'/%3E%3C/svg%3E" />
 <link rel="preload" href="/fonts/fusion-pixel-12-hans.woff2" as="font" type="font/woff2" crossorigin />
-<link rel="stylesheet" href="style.css?v=33" />
+<link rel="stylesheet" href="style.css?v=34" />
 </head>
 <body>
 <main class="app" id="app" data-mode="compose" data-phase="edit">
 
-  <p class="wordmark">见信如树</p>
+  <h1 class="wordmark">见信如树</h1>
   <a class="privacy-link" href="/privacy">隐私说明</a>
   <button class="quiet corner-about" id="aboutBtn" aria-label="怎么玩">
     <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.6 9.4a2.5 2.5 0 1 1 3.4 2.3c-.7.3-1 .8-1 1.6"/><circle cx="12" cy="17" r=".9" fill="currentColor" stroke="none"/></svg>
@@ -184,8 +185,14 @@
   <p class="boot-note" id="bootNote">网络可能断了一下，或者浏览器留着一份坏的脚本缓存。</p>
   <button class="pill strong" id="bootRetry">重新加载</button>
 </div>
-<script src="/js/boot.js?v=33"></script>
-<script nomodule src="/js/boot-legacy.js?v=33"></script>
-<script type="module" src="js/app.js?v=33"></script>
+<noscript>
+  <div class="boot-fail">
+    <p class="boot-title">需要启用 JavaScript</p>
+    <p class="boot-note">写信、生成链接和打开信件都在你的浏览器里完成，请在浏览器设置里允许 JavaScript 后刷新页面。</p>
+  </div>
+</noscript>
+<script src="/js/boot.js?v=34"></script>
+<script nomodule src="/js/boot-legacy.js?v=34"></script>
+<script type="module" src="js/app.js?v=34"></script>
 </body>
 </html>

@@ -86,6 +86,10 @@ ok(tests.includes('声明请求体过大直接 413'), 'worker/test.mjs 缺少请
 ok(tests.includes('统计已过期数'), 'worker/test.mjs 缺少统计过期数用例');
 ok(tests.includes('读取接口带 COOP'), 'worker/test.mjs 缺少读取接口安全头用例');
 ok(tests.includes('/s 只允许 GET/HEAD'), 'worker/test.mjs 缺少短链页方法限制用例');
+ok(tests.includes('GET /api/letters 应 405'), 'worker/test.mjs 缺少公开接口方法限制用例');
+ok(tests.includes('无 Content-Length 的超大请求体应 413'), 'worker/test.mjs 缺少流式请求体上限用例');
+ok(tests.includes('次数用完的信不出现在 status=normal'), 'worker/test.mjs 缺少状态筛选一致性用例');
+ok(tests.includes('登录限流返回 retryAfter'), 'worker/test.mjs 缺少登录限流 retryAfter 用例');
 
 // 前后端主题清单必须完全一致，后台标签/筛选文案与前端对齐
 const art = read('js/art.js');
@@ -127,6 +131,16 @@ ok(/id="lockErr" role="alert"/.test(html), '解锁错误提示缺少 role=alert'
 ok(/id="linkMeta" aria-live="polite"/.test(html), '长链接提示缺少 aria-live');
 ok(/id="fileInput" accept="image\/jpeg/.test(html), '文件选择应限制为支持的图片类型');
 ok(app.includes('function headerDims') && app.includes('tooBigDims'), '前端缺少上传前文件头尺寸检查');
+ok(app.includes("closest('textarea, input, select, button, a") && app.includes('!lockPanel.hidden'), '阅读端缺少点击正文不翻面/未解锁不打开的保护');
+ok(app.includes('fetchWithTimeout') && app.includes('reportOpened'), '前端短链读取/打开上报缺少超时保护');
+ok(app.includes('photoReq'), '前端照片上传缺少竞态保护');
+ok(/function show\(msg, force\)/.test(read('js/boot.js')), '启动兜底需要支持启动后的强制显示');
+ok(/<h1 class="wordmark">/.test(html), '首页主标题应为 h1');
+ok(/<noscript>/.test(html), '首页缺少无脚本提示');
+ok(worker.includes('readJsonCapped'), 'Worker 缺少流式请求体上限');
+ok(worker.includes('mapLimit') && worker.includes('adminExport'), 'Worker 导出缺少并发读取');
+ok(adminPageSrc.includes('setDetailActions') && adminPageSrc.includes('detailSeq'), '后台详情缺少请求竞态/操作锁定');
+ok(adminPageSrc.includes('role="alert"') && adminPageSrc.includes('retryAfter'), '登录页错误提示缺少 alert 或等待秒数');
 const manifest = JSON.parse(read('manifest.webmanifest'));
 ok(manifest.name === '见信如树' && manifest.start_url === '/' && manifest.id === '/', 'manifest 基础字段不完整');
 ok((manifest.icons || []).some(i => i.purpose === 'maskable'), 'manifest 缺少 maskable 图标');

@@ -4,8 +4,9 @@
   'use strict';
   var box = document.getElementById('bootFail');
   var note = document.getElementById('bootNote');
-  function show(msg) {
-    if (document.documentElement.dataset.booted === '1') return;
+  function show(msg, force) {
+    // 正常情况下启动成功后不再打扰；force 用于启动后真正出错时兜底（这时需要盖住空页面）
+    if (!force && document.documentElement.dataset.booted === '1') return;
     if (msg) note.textContent = msg;
     box.hidden = false;
   }

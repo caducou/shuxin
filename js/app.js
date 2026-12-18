@@ -1,5 +1,5 @@
-import { THEMES, CARD, byId, paintCover, paintSwatch, paintPaper, pixelatePhoto } from './art.js?v=33';
-import { Fx, clamp, lerp } from './tree.js?v=33';
+import { CARD, byId, paintCover, paintSwatch, paintPaper, pixelatePhoto } from './art.js?v=34';
+import { Fx, clamp, lerp } from './tree.js?v=34';
 
 const $ = s => document.querySelector(s);
 const app = $('#app');
@@ -223,7 +223,10 @@ function toWriting(focus = true) {
   setFlipped(true);
   layout();
   if (focus) {
-    setTimeout(() => {
+    clearTimeout(toWriting._focusTimer);
+    toWriting._focusTimer = setTimeout(() => {
+      // 这期间可能已经点了"写好了"回到封面，别再把焦点拉进输入框（手机上会弹键盘）
+      if (state.phase !== 'writing') return;
       const target = letter.value.trim() || toName.textContent.trim() ? letter : toName;
       target.focus({ preventScroll: true });
       placeCaretEnd(target);
@@ -232,6 +235,7 @@ function toWriting(focus = true) {
 }
 function toFront() {
   if (state.phase !== 'writing') return;
+  clearTimeout(toWriting._focusTimer);
   state.phase = 'edit';
   app.dataset.phase = 'edit';
   if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
@@ -247,6 +251,11 @@ function toFront() {
 $('#doneBtn').addEventListener('click', toFront);
 function placeCaretEnd(el) {
   try {
+    if (el === letter) {
+      const end = el.value.length;
+      el.setSelectionRange(end, end);
+      return;
+    }
     const r = document.createRange();
     r.selectNodeContents(el);
     r.collapse(false);
@@ -435,9 +444,11 @@ function insertPlainText(el, text) {
 });
 
 /* ---------- 主题 ---------- */
+let photoReq = 0;   // 上传/解码照片的序号：切主题、重写、重新选图时让旧任务作废
 document.querySelectorAll('.swatch[data-theme]').forEach(btn => {
   btn.addEventListener('click', () => {
     if (state.busy) return;
+    photoReq++;
     state.photo = null;
     state.theme = btn.dataset.theme;
     clearOwnPhoto();
@@ -518,7 +529,9 @@ $('#fileInput').addEventListener('change', async e => {
   const f = fl && fl[0];
   e.target.value = '';
   if (!f) return;
-  const type = (f.type || '').toLowerCase();
+  const rawType = (f.type || '').toLowerCase();
+  // 有些系统会给非标准的 image/jpg，归一成 image/jpeg 再判断
+  const type = rawType === 'image/jpg' ? 'image/jpeg' : rawType;
   const byExt = /\.(jpe?g|png|webp|gif|bmp|avif)$/i.test(f.name || '');
   if (type ? !UPLOAD_TYPES.has(type) : !byExt) {
     toast('只支持 JPG / PNG / WebP 等常见照片，换一张试试', true, 3000);
@@ -529,9 +542,11 @@ $('#fileInput').addEventListener('change', async e => {
     return;
   }
   // 解码前先从文件头读宽高，超大像素图直接拒绝，不进入解码
+  const reqId = ++photoReq;
   const mimeGuess = type || EXT_MIME[(String(f.name || '').toLowerCase().match(/\.([a-z0-9]+)$/) || [])[1]] || '';
   try {
     const head = await f.slice(0, 1024 * 1024).arrayBuffer();
+    if (reqId !== photoReq) return;
     const guess = headerDims(head, mimeGuess);
     if (guess && guess.w > 0 && guess.h > 0 && tooBigDims(guess.w, guess.h)) {
       toast('照片尺寸太大了（' + guess.w + '×' + guess.h + '），先缩小或裁切一下再试', true, 3400);
@@ -542,6 +557,8 @@ $('#fileInput').addEventListener('change', async e => {
   let src = null;
   try {
     src = await decodeUploadImage(f, url);
+    // 解码期间用户可能已经换了主题、重置或选了另一张图：丢弃这次结果
+    if (reqId !== photoReq) return;
     const w = src.width || src.naturalWidth || 0;
     const h = src.height || src.naturalHeight || 0;
     if (!w || !h) {
@@ -591,8 +608,15 @@ $('#breakBtn').addEventListener('click', () => {
 card.addEventListener('click', e => {
   // 拖拽松手后浏览器还会补一个 click，别让它误触"翻开写信"
   if (drag.justDragged) { drag.justDragged = false; return; }
-  if (state.busy || e.target.isContentEditable) return;
+  if (state.busy) return;
+  const t = e.target;
+  // 点在正文、输入框、按钮、链接这些可交互元素上时不翻面：
+  // 否则在阅读长信时点一下正文选字或滚动，卡片就会被翻回封面
+  if (t && t.isContentEditable) return;
+  if (t && t.closest && t.closest('textarea, input, select, button, a, [contenteditable="true"]')) return;
   if (state.mode === 'read') {
+    // 上锁的信还没解锁，点封面不应该把信纸翻出来
+    if (!lockPanel.hidden) return;
     if (!state.opened) { openLetter(); return; }
     setFlipped(!state.flipped);
     return;
@@ -824,6 +848,14 @@ async function decryptPayload(sealed, pass) {
   return new TextDecoder().decode(pt);
 }
 
+async function fetchWithTimeout(url, opts = {}, ms = 10000) {
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), ms);
+  try {
+    return await fetch(url, { ...opts, signal: ac.signal });
+  } finally { clearTimeout(timer); }
+}
+
 async function postJSON(url, body, ms = 8000) {
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), ms);
@@ -870,7 +902,7 @@ function showLink(url, manage, locked, fallback) {
   shareUrl.value = url;
   const mbtn = $('#manageBtn');
   mbtn.hidden = !manage;
-  if (manage) mbtn.dataset.url = manage;
+  if (manage) mbtn.dataset.url = manage; else delete mbtn.dataset.url;
   $('#revokeBtn').hidden = !(state.remote && state.remote.key);
   $('#revokeBtn').disabled = false;
   $('#copyBtn').disabled = false;
@@ -1074,6 +1106,9 @@ function backToEdit() {
   state.phase = 'edit';
   state.busy = false;
   state.flipped = false;
+  state.payload = null;
+  state.meta = null;
+  photoReq++;
   clearCardA11y();
   setFlipped(false);
   dock.classList.remove('gone');
@@ -1092,6 +1127,12 @@ $('#editBtn2').addEventListener('click', backToEdit);
 function resetCompose() {
   if (state.busy) return;
   clearTimeout(commit._hangTimer);
+  clearTimeout(toWriting._focusTimer);
+  photoReq++;
+  state.mode = 'compose';
+  app.dataset.mode = 'compose';
+  state.payload = null;
+  state.meta = null;
   fx.clear();
   letter.value = '';
   letter.readOnly = false;
@@ -1243,7 +1284,8 @@ async function bootShort(id) {
   sharePanel.hidden = true;
 
   let res;
-  try { res = await fetch('/api/letters/' + id, { cache: 'no-store' }); }
+  // 网络一直不回应时别让页面空转：12 秒后按离线提示，用户刷新即可重试
+  try { res = await fetchWithTimeout('/api/letters/' + id, { cache: 'no-store' }, 12000); }
   catch { return showGone('offline'); }
 
   if (!res.ok) {
@@ -1335,7 +1377,7 @@ async function bootReader(data) {
   card.classList.add('gone');
   card.style.opacity = '0';
 
-  if (typeof data.p === 'string' && data.p) {
+  if (typeof data.p === 'string' && data.p && data.p.length <= 400000 && /^data:image\//.test(data.p)) {
     const img = new Image();
     img.alt = '信里附上的照片';
     img.decoding = 'async';
@@ -1399,12 +1441,19 @@ async function reportOpened() {
   const id = shortId();
   if (!id) return;
   openedReported = true;
-  try { await fetch('/api/letters/' + id + '/opened', { method: 'POST', cache: 'no-store' }); }
-  catch { }
+  try {
+    const res = await fetchWithTimeout('/api/letters/' + id + '/opened', { method: 'POST', cache: 'no-store' }, 8000);
+    // 5xx 说明这次可能没记上，允许之后"再长一次"时补报；429/410 不再重试
+    if (res.status >= 500) openedReported = false;
+  } catch {
+    openedReported = false;
+  }
 }
 
 function openLetter() {
   if (state.opened) return;
+  // 上锁的信还没解锁、或者没有可用内容时，不要把空白信纸翻出来
+  if (!lockPanel.hidden || !state.payload) return;
   state.opened = true;
   syncCardA11y();
   hint.hidden = true;
@@ -1458,7 +1507,12 @@ function closeHelp() {
 }
 $('#aboutBtn').addEventListener('click', openHelp);
 $('#helpClose').addEventListener('click', closeHelp);
-helpDialog.addEventListener('click', e => { if (e.target === helpDialog) closeHelp(); });
+helpDialog.addEventListener('click', e => {
+  if (e.target !== helpDialog) return;
+  // 点在弹窗内边距（padding）上 target 也是 dialog，只有点在外面的遮罩上才关闭
+  const r = helpDialog.getBoundingClientRect();
+  if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) closeHelp();
+});
 helpDialog.addEventListener('close', () => {
   const back = helpReturnFocus;
   helpReturnFocus = null;
@@ -1499,6 +1553,8 @@ function bindPassToggle(input, btn) {
 }
 bindPassToggle($('#sharePass'), $('#sharePassEye'));
 bindPassToggle($('#lockPass'), $('#lockPassEye'));
+// 重新输入时先把"密码不对"收起来，别让旧错误一直挂着
+lockPass.addEventListener('input', () => { lockErr.hidden = true; });
 
 /* 指针倾斜 + 整卡拖拽：两个运动模型共用一条 UI RAF
    - 倾斜：目标值 pointermove 时更新，当前值每帧用 1-exp(-k·dt) 收敛；离开后目标回 0 自然衰减
@@ -1754,7 +1810,7 @@ function markBooted() {
   } catch (err) {
     // 任何意料之外的解析/渲染错误都不留白屏：已经显示过信件内容就退回“打不开”，否则显示启动兜底
     if (state.mode === 'read') showGone('bad_payload');
-    else if (window.__showBootFail) window.__showBootFail('页面出了点问题，刷新再试一次。');
+    else if (window.__showBootFail) window.__showBootFail('页面出了点问题，刷新再试一次。', true);
     else toast('页面出了点问题，刷新再试一次', true, 3200);
   }
 })();
