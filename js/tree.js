@@ -368,7 +368,7 @@ export class Fx {
     const R = rng(seed + 11);
     const w = this.w, h = this.h;
     const cx = w / 2;
-    const groundY = Math.round(Math.min(h * .80, h - 92));
+    const groundY = Math.round(Math.min(h * .68, h - 92));
     // 卡片占屏约 56%，高不超过屏高 36%，太小的话给个下限
     let cardW = Math.min(w * .56, h * .34, 280);
     cardW = Math.max(146, cardW);
@@ -376,7 +376,7 @@ export class Fx {
 
     const mw = Math.round(Math.min(w * .80, cardW * 1.30));
     const mh = Math.round(mw * .205);
-    const cy = Math.round(Math.min(h * .58, groundY - cardH * .44 - 22));
+    const cy = Math.round(Math.min(h * .52, groundY - cardH * .44 - 22));
     const slitW = Math.round(cardW * .98);
     const slitH = Math.max(7, Math.round(mh * .17));
     const slitY = cy - Math.round(mh * .20);
@@ -742,7 +742,7 @@ export class Fx {
     const by = heap ? heap.groundY + 2 : (baseY == null ? Math.min(this.h - 60, this.h * .9) : baseY);
     const GROW_DUR = 2.5;
     const H = heap
-      ? Math.min(this.h * .70, this.w * .95, 640)
+      ? Math.min(this.h * .56, this.w * .92, 600)
       : Math.min(this.h * .82, this.w * 1.25, 640);
     const segs = [];
     const leaves = [];
