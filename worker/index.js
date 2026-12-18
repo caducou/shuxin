@@ -7,7 +7,8 @@
 import { loginPage, adminPage } from './admin-page.js';
 
 const ID_ALPHABET = '23456789abcdefghijkmnpqrstuvwxyz';
-const EXPIRES = { '1d': 86400, '7d': 604800, '30d': 2592000, never: null };
+// 只允许 1 / 7 / 30 天；“永久”已下线，旧信里 e 为空的记录仍按无过期时间兼容读取
+const EXPIRES = { '1d': 86400, '7d': 604800, '30d': 2592000 };
 const THEMES = new Set(['leaves', 'petals', 'ginkgo', 'maple', 'snow', 'wave']);
 const MAX_PAYLOAD = 400000;      // UTF-8 字节数，约 400KB
 const MAX_VIEWS = 99;            // "最多打开 N 次"的上限
@@ -482,7 +483,7 @@ async function createLetter(req, env, ctx) {
   const bad = validatePayload(body.payload, enc);
   if (bad) return json({ error: bad }, 400);
 
-  // 有效期只认白名单：不认识的值直接拒绝，绝不静默变成"永久"
+  // 有效期只认白名单：不认识的值（包括已下线的 never）直接拒绝
   const expKey = body.expires === undefined ? '30d' : body.expires;
   if (typeof expKey !== 'string' || !Object.prototype.hasOwnProperty.call(EXPIRES, expKey)) {
     return json({ error: 'bad_expires' }, 400);
@@ -507,8 +508,7 @@ async function createLetter(req, env, ctx) {
   ctx.waitUntil(env.LETTERS.put(bucket, String(used + 1), { expirationTtl: 3600 * 2 }));
 
   const now = Math.floor(Date.now() / 1000);
-  const span = EXPIRES[expKey];
-  const expiresAt = span === null ? null : now + span;
+  const expiresAt = now + EXPIRES[expKey];
   const ownerKey = body.owner && /^[a-f0-9]{16,64}$/i.test(body.owner) ? body.owner : randomHex(24);
 
   const meta = {

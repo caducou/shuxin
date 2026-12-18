@@ -125,9 +125,21 @@ async function eq(actual, expected, name) {
 }
 
 /* ---------- 用例 ---------- */
+// 模拟“永久”下线前创建的旧信：letter metadata 与 meta 摘要里的 e 都是空
+async function makeLegacyNeverLetter(env, extra = {}) {
+  const created = await create(env, extra);
+  const id = created.data.id;
+  const got = await env.LETTERS.getWithMetadata('letter:' + id);
+  await env.LETTERS.put('letter:' + id, got.value, { metadata: { ...got.metadata, e: null } });
+  env.LETTERS.expiry.delete('letter:' + id);
+  const brief = await env.LETTERS.get('meta:' + id, 'json');
+  if (brief) await env.LETTERS.put('meta:' + id, JSON.stringify({ ...brief, e: null }));
+  return created;
+}
+
 async function testExpires() {
   const env = makeEnv();
-  for (const bad of ['2d', '', 'forever', 3600, null]) {
+  for (const bad of ['2d', '', 'forever', 'never', 3600, null]) {
     const { res, data } = await create(env, {}, { expires: bad });
     await eq(res.status, 400, `非法有效期 ${JSON.stringify(bad)} 应 400`);
     await eq(data && data.error, 'bad_expires', `非法有效期 ${JSON.stringify(bad)} 错误码`);
@@ -135,8 +147,13 @@ async function testExpires() {
   const { res, data } = await create(env, {}, { expires: '7d' });
   await eq(res.status, 200, '合法有效期 7d 应 200');
   ok(data.expiresAt > 0, '7d 应返回具体过期时间');
-  const never = await create(env, {}, { expires: 'never' });
-  await eq(never.data.expiresAt, null, 'never 的 expiresAt 应为 null');
+  await eq((await create(env, {}, { expires: '30d' })).res.status, 200, '合法有效期 30d 应 200');
+  await eq((await create(env, {}, { expires: '1d' })).res.status, 200, '合法有效期 1d 应 200');
+
+  // 旧永久信仍能正常读取（兼容历史数据）
+  const legacy = await makeLegacyNeverLetter(env);
+  const read = await call(env, '/api/letters/' + legacy.data.id);
+  await eq(read.status, 200, '旧永久信仍可读取');
 }
 
 async function testPayload() {
@@ -274,12 +291,13 @@ async function testManageAndRevoke() {
 
 async function testRevokeTTL() {
   const env = makeEnv();
-  const { data } = await create(env, {}, { expires: 'never' });
+  // 旧永久信（有效期字段为空）：创建时没有 TTL，撤回后补 30 天 TTL
+  const { data } = await makeLegacyNeverLetter(env);
   const before = env.LETTERS.expiry.get('letter:' + data.id);
-  ok(before === undefined, '永久信创建时没有 TTL');
+  ok(before === undefined, '旧永久信没有 TTL');
   await call(env, '/api/letters/' + data.id + '/revoke', { method: 'POST', body: { key: data.key } });
   const ttl = env.LETTERS.expiry.get('letter:' + data.id);
-  ok(ttl > Math.floor(Date.now() / 1000), '撤回后的永久信也应有 30 天 TTL');
+  ok(ttl > Math.floor(Date.now() / 1000), '撤回后的旧永久信也应有 30 天 TTL');
 }
 
 async function testOgAndAssets() {
@@ -569,10 +587,10 @@ async function testAdminRevokeFlagNoteAudit() {
   const ownerRead = await call(env, '/api/letters/' + id + '/opened', { method: 'POST' });
   await eq(ownerRead.status, 410, '撤回后打开上报也 410');
 
-  // 撤回永久信也有 TTL
-  const never = await create(env, {}, { expires: 'never' });
+  // 撤回旧永久信也有 TTL
+  const never = await makeLegacyNeverLetter(env);
   await call(env, '/admin/api/letters/' + never.data.id + '/revoke', { method: 'POST', body: {}, headers: H });
-  ok(env.LETTERS.expiry.get('letter:' + never.data.id) > Math.floor(Date.now() / 1000), '管理员撤回永久信也设 30 天 TTL');
+  ok(env.LETTERS.expiry.get('letter:' + never.data.id) > Math.floor(Date.now() / 1000), '管理员撤回旧永久信也设 30 天 TTL');
 
   // 审计日志：撤回、标记风险、添加备注都在
   const auditRes = await call(env, '/admin/api/audit?limit=100', { headers: H });
