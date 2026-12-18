@@ -63,8 +63,9 @@ Cloudflare KV
 
 | 方法 | 路径 | 作用 |
 | --- | --- | --- |
-| POST | `/api/letters` | `{ payload, enc, expires, theme, maxViews? }` → `{ id, url, manage, key }` |
+| POST | `/api/letters` | `{ payload, enc, expires, theme, maxViews?, turnstileToken? }` → `{ id, url, manage, key }`；站点启用 Turnstile 时必须带有效 token（也接受 `cf-turnstile-response` 请求头） |
 | GET | `/api/letters/:id` | 返回 gzip 正文，元数据在 `X-Letter-Meta` 头里；**不计数** |
+| GET | `/api/config` | 公开配置：`{ turnstile: { siteKey } }`；未启用 Turnstile 时 `{ turnstile: null }`（不暴露 secret），只允许 GET/HEAD |
 | POST | `/api/letters/:id/opened` | 前端把信真正展示出来后上报一次，返回 `{ views, maxViews }` |
 | POST | `/api/letters/:id/revoke` | `{ key }`，把信标记为已撤回 |
 | POST | `/api/letters/:id/manage` | `{ key }` → 创建时间、过期时间、打开次数、状态；密钥不放 URL |
@@ -89,9 +90,9 @@ Cloudflare KV
 | GET | `/admin/api/backfill` | 旧信补建进度：`{ indexing, done, scanned, updatedAt }` |
 | POST | `/admin/api/backfill` | 手动触发旧信补建（异步启动，立即返回 `{ started: true }`） |
 
-公开与后台接口对已知路径都做方法限制：方法不对时返回 JSON `405 { error: "method_not_allowed" }` 并带 `Allow` 头（`/api/letters` 只接受 POST，`/api/letters/:id` 只接受 GET，`opened / revoke / manage` 只接受 POST），路径不存在仍是 404；`/s/:id`、`/m/:id`、`/privacy` 只接受 GET/HEAD。
+公开与后台接口对已知路径都做方法限制：方法不对时返回 JSON `405 { error: "method_not_allowed" }` 并带 `Allow` 头（`/api/config` 只接受 GET/HEAD，`/api/letters` 只接受 POST，`/api/letters/:id` 只接受 GET，`opened / revoke / manage` 只接受 POST），路径不存在仍是 404；`/s/:id`、`/m/:id`、`/privacy` 只接受 GET/HEAD。
 
-创建时会校验：`expires` 必须在白名单里（`1d/7d/30d`；旧版 `never` 已拒绝），`payload` 必须是可解析的 JSON——普通信要有非空 `m` 且不超过 300 字，收件人 `to` / 署名 `from` 各不超过 14 字且不允许控制字符（换行、制表符等），主题在六种之内；照片必须是 `data:image/(png|jpeg|webp);base64,`，解码后不超过 160KB，且尺寸为前端的 120×160 像素画；加密信要有完整的 `s/i/d` base64url 信封，并严格校验 `v` 版本（缺省或 1）、盐 16 字节、IV 12 字节、密文至少 16 字节 GCM tag 且不超过 40 万字节。校验通过后按白名单重新序列化再写入 KV：普通信只保留 `v/t/to/from/m/p`，加密信只保留 `v/enc/s/i/d`，未知字段不会跟着进存储；普通信的 `to` / `from` 会在服务端统一 trim 并折叠连续空白，绕过前端直写也与前端口径一致。整个 `payload` 的 UTF-8 字节上限仍是 40 万字节。写入前会先探一下 `letter:<id>`，8 位随机 ID 撞了就重试（最多 5 次）。
+站点启用 Turnstile 时，创建接口会先把 token 发到 Cloudflare `siteverify` 校验（只接受 `action=create_letter` 的 token）；缺 token 返回 `403 turnstile_required`，校验不通过返回 `403 turnstile_failed`，上游不可达/超时返回 `503 turnstile_unavailable`（带 `Retry-After: 5`）；验证失败不占用创建限流额度。创建时会校验：`expires` 必须在白名单里（`1d/7d/30d`；旧版 `never` 已拒绝），`payload` 必须是可解析的 JSON——普通信要有非空 `m` 且不超过 300 字，收件人 `to` / 署名 `from` 各不超过 14 字且不允许控制字符（换行、制表符等），主题在六种之内；照片必须是 `data:image/(png|jpeg|webp);base64,`，解码后不超过 160KB，且尺寸为前端的 120×160 像素画；加密信要有完整的 `s/i/d` base64url 信封，并严格校验 `v` 版本（缺省或 1）、盐 16 字节、IV 12 字节、密文至少 16 字节 GCM tag 且不超过 40 万字节。校验通过后按白名单重新序列化再写入 KV：普通信只保留 `v/t/to/from/m/p`，加密信只保留 `v/enc/s/i/d`，未知字段不会跟着进存储；普通信的 `to` / `from` 会在服务端统一 trim 并折叠连续空白，绕过前端直写也与前端口径一致。整个 `payload` 的 UTF-8 字节上限仍是 40 万字节。写入前会先探一下 `letter:<id>`，8 位随机 ID 撞了就重试（最多 5 次）。
 
 读取时依次检查：是否存在 → 是否撤回 → 是否过期 → 是否超过次数。计数不放在 GET 里，而是等阅读页把信完整渲染出来（树长完、信挂上枝头）之后再 `POST /opened`，不依赖用户是否点开卡片；加密信要等密码正确、本地解密并渲染后才上报。因此聊天软件的预览抓取、刷新、加密信输错密码都不会消耗「只看一次」。`POST /opened` 额外按 IP 限流（每分钟最多 30 次，超了返回 429 与 `Retry-After`），避免脚本反复上报刷掉「只看一次」；同一 isolate 内的并发打开也会先占位（`pendingOpens`），避免同时读到旧次数后一起放行；创建接口的 429 同样带 `Retry-After`；请求体有 `Content-Length` 且超限时直接 413 `too_large`，即使没有 `Content-Length`（chunked），也会用流式读取按 40 万字节 + 16KB 的封顶截停，不会把超大 JSON 整个读进内存再判断。管理密钥比对改为固定时间比较（`timingSafeEqual`）。
 
@@ -221,12 +222,26 @@ npx wrangler kv namespace create LETTERS
 
 `caducous.indevs.in` 是独立 Zone（不是 `indevs.in` 的子记录），NS 指向 Cloudflare；自定义域由 Cloudflare 自动建 DNS 记录并签证书，不需要手工加 CNAME。
 
+
+### 生成链接前的人机验证（Cloudflare Turnstile）
+
+为了避免脚本批量创建信件，生成链接前会弹出一张「确认一下，是你本人在寄信」的小卡片：前端渲染 Cloudflare Turnstile（托管模式，`action=create_letter`），验证通过后拿到一次性 token，再带着 token 调用 `POST /api/letters`。服务端用 `siteverify` 校验通过后才写入 KV；取消弹层不会丢草稿，也可以重新点「生成链接」再验。
+
+配置方式：
+
+- 在 Cloudflare 控制台（Turnstile → 添加站点）或 API 创建 widget，域名填 `caducous.indevs.in`，模式选「托管」；
+- 把 sitekey 写到 `wrangler.toml` 的 `[vars] TURNSTILE_SITE_KEY`；
+- 把 secret 存成 Worker Secret：`npx wrangler secret put TURNSTILE_SECRET`；
+- **两项同时存在才会启用**；任一缺失（或本地没有配置）时 `/api/config` 返回 `{ turnstile: null }`，前端直接生成，服务端也跳过校验，方便本地开发与降级。
+
+前端细节：启动时预取 `/api/config`，点击「生成链接」后把验证卡片叠在分享面板上方（背景与分享面板设为 `inert`，Tab 锁在卡片内，Esc/取消后焦点回到「生成链接」）；组件加载失败、超时、过期或验证失败都会在卡片里给出原因和「重试」；验证失败时分享面板保留草稿并显示「重新验证」。验证通过后加密仍只在浏览器本地完成，token 与密文一起提交。CSP 已放行 `https://challenges.cloudflare.com`（`script-src` / `connect-src` / `frame-src`）。测试可用 Cloudflare 官方 dummy key（sitekey `1x00000000000000000000AA`、secret `1x0000000000000000000000000000000AA` 永远通过），本地联调时用 `wrangler dev --var TURNSTILE_SITE_KEY:... --var TURNSTILE_SECRET:...` 传入即可。
+
 ## 本地开发
 
 ```bash
 npm ci                 # 按 package-lock.json 安装（wrangler 版本固定为 4.42.0）
 npx wrangler dev       # http://127.0.0.1:8788，KV 用本地模拟，不需要登录
-npm test               # Worker 单测：有效期、payload/字段白名单/照片/信封校验、次数与元数据同步、撤回、OG/预览隐私、CSP/HSTS/COOP、接口方法限制、无 Content-Length 请求体上限、限流（创建/并发/打开上报）、后台认证/注销/PBKDF2/审核撤销/审计重试与失败/分页/批量备注超长/导出筛选审计/冷却/索引字段/清理/旧索引兜底/XSS/照片接口/补建/状态筛选一致性/登录限流 retryAfter、照片格式白名单、加密字段白名单、名称空白规范化、并发打开占位、稀疏筛选跨段扫描、筛选分页不重不漏、后台撤回流程、近似值标注
+npm test               # Worker 单测：有效期、payload/字段白名单/照片/信封校验、次数与元数据同步、撤回、OG/预览隐私、CSP/HSTS/COOP、接口方法限制、无 Content-Length 请求体上限、限流（创建/并发/打开上报）、后台认证/注销/PBKDF2/审核撤销/审计重试与失败/分页/批量备注超长/导出筛选审计/冷却/索引字段/清理/旧索引兜底/XSS/照片接口/补建/状态筛选一致性/登录限流 retryAfter、照片格式白名单、加密字段白名单、名称空白规范化、并发打开占位、稀疏筛选跨段扫描、筛选分页不重不漏、后台撤回流程、近似值标注、Turnstile 人机验证（配置接口、缺 token/伪造 token/action 不匹配/上游异常、失败不占创建额度、CSP 放行）
 npm run check          # 发版自检：版本号一致性、关键文件（含 package-lock.json）、前后端主题清单/文案一致、PWA manifest、SW 预缓存覆盖、安全头（含 COOP）、Wrangler 配置
 npm run admin:hash -- '你的管理员密码'   # 生成带盐 PBKDF2 哈希
 ```
@@ -248,6 +263,7 @@ npm run admin:hash -- '你的管理员密码'   # 生成带盐 PBKDF2 哈希
 - 交互与无障碍：首页主标题用 `<h1>`，并提供 `<noscript>` 提示（禁用 JavaScript 时说明页面需要在浏览器里运行）；小字（隐私链接、字数计数、提示文案、隐私说明页的表格头/页脚等）对比度提升；窄于 360px 的屏幕收紧封面缩略图间距避免溢出；减少动效时禁用的按钮不再闪烁。收信人/署名补 `aria-placeholder` 与 `aria-describedby`（字数上限对读屏可见）；帮助弹窗打开后焦点移入关闭按钮、Tab 焦点锁在弹窗内、关闭（含 Esc）后焦点回到触发按钮；分享密码与解锁密码输入框旁常驻「密码不可找回」提示，并提供显示/隐藏密码按钮；阅读端「再长一次」下方有小字说明不会重复计入打开次数；网络失败退回长链接时显示长链接字符数与截断风险提示；阅读端照片带 `alt` 与 `decoding="async"`。`resize` 与 `visualViewport.resize` 合并到同一帧布局，避免软键盘/横屏重复重绘。
 - 阅读端正文设为只读（`readOnly`），滚动长信时不会弹出键盘或误改文字；长信打开后焦点移到纸面便于键盘 PageDown 滚动。分享阶段自动把焦点移到「生成链接」，生成后移到「复制链接」；「再写一封」回到封面时焦点回到翻面按钮；解锁错误提示 `role="alert"`、分享提示与长链接提示 `aria-live="polite"`；密码框内按 Enter 直接生成链接，聚焦链接输入框自动全选；首页预加载像素字体（`<link rel="preload">`）并声明 `color-scheme: light`。
 - 几个容易卡死的边角都补了兜底：碎纸/长树动效抛错时恢复到可继续编辑的封面（`recoverFromCommit`），不会锁在 busy 状态；「再写一封」会清掉上一封的自定义照片缩略图、`card` 的透明/过渡/掉落状态；分享成功后点撤回如果网络异常会恢复按钮并提示；启动流程任何异常都会落到「打不开」或启动兜底（这个兜底现在能盖住已启动但后续出错的页面），不留白屏；长链接/密文里非字符串字段做了类型清洗，`#l=` 里超过 400KB 或非 `data:image/` 的照片字段会被忽略。
+- 生成链接前的人机验证小卡片：标题「确认一下，是你本人在寄信」，内嵌 Cloudflare Turnstile；它作为第二层模态叠在分享面板上方（分享面板与背景都 `inert`，Tab 锁在卡片内，Esc/取消关闭并把焦点还给「生成链接」）。加载/超时/过期/校验失败都有中文提示与「重试」；验证不过时分享面板保留草稿并提示「重新验证」，不创建设置次数限制的短链。
 - 分享面板与密码锁改为真正的模态层：带 `role="dialog"` / `aria-modal="true"`，打开时把背景节点设为 `inert`，Tab 在面板内循环，关闭/解锁后释放 `inert`；帮助弹窗仍用原生 `dialog`，点内边距不误关。
 - 照片格式前后端对齐：前端 `accept` 与校验只保留 JPG / PNG / WebP（去掉 GIF / BMP / AVIF 的尝试），错误提示与服务端白名单一致，减少无效格式上传。
 - 加密短链接生成失败时草稿仍留在当前页面，分享面板上用常驻提示区分网络、限流（显示等待秒数）、参数和体积问题，按钮变成「重试生成」，不会退回会丢失密码的长链接，也不让用户误以为内容丢了。
@@ -266,8 +282,8 @@ npm run admin:hash -- '你的管理员密码'   # 生成带盐 PBKDF2 哈希
 
 ## 发版注意
 
-- `_headers` 给 `/js/*`、`/style.css`、`/fonts/*` 设了 `immutable` 长缓存，靠 URL 上的 `?v=` 换版本。**改前端必须同步改版本号**：`index.html` 里的 `style.css?v=` / `app.js?v=` / `boot.js?v=` / `boot-legacy.js?v=`，`js/app.js` 里 import 的 `art.js?v=` / `tree.js?v=`，以及 `worker/index.js` 里管理页引用的 `manage.js?v=`；`npm run check` 会检查这些版本号是否一致。**每次更新静态资源时同步提升 `sw.js` 的 `CACHE`（`shuxin-vN`）**，否则图片/图标这类 cache-first 资源可能暂时拿到旧版本（当前 `shuxin-v20`）；新增的 `og.webp` 已加入 `PRECACHE` 与 `_headers` 的七天缓存。
-- 公开页面（首页、`/s/:id`、`/privacy`、`/m/:id`）都带限制型 CSP：`default-src 'self'`，脚本只允许同源与 Cloudflare Web Analytics 信标（启动兜底和管理页脚本都已拆成独立文件，**不再保留 `script-src 'unsafe-inline'`**；后台页面用 nonce CSP），样式、连接、字体、`data:`/`blob:` 图片也限制在同源与 CF 信标；同时带 HSTS、`nosniff`、`Referrer-Policy: no-referrer` 与 `Cross-Origin-Opener-Policy: same-origin`（`_headers` 与 Worker 兜底响应都已补上）。
+- `_headers` 给 `/js/*`、`/style.css`、`/fonts/*` 设了 `immutable` 长缓存，靠 URL 上的 `?v=` 换版本。**改前端必须同步改版本号**：`index.html` 里的 `style.css?v=` / `app.js?v=` / `boot.js?v=` / `boot-legacy.js?v=`，`js/app.js` 里 import 的 `art.js?v=` / `tree.js?v=`，以及 `worker/index.js` 里管理页引用的 `manage.js?v=`；`npm run check` 会检查这些版本号是否一致。**每次更新静态资源时同步提升 `sw.js` 的 `CACHE`（`shuxin-vN`）**，否则图片/图标这类 cache-first 资源可能暂时拿到旧版本（当前 `shuxin-v21`）；新增的 `og.webp` 已加入 `PRECACHE` 与 `_headers` 的七天缓存。
+- 公开页面（首页、`/s/:id`、`/privacy`、`/m/:id`）都带限制型 CSP：`default-src 'self'`，脚本只允许同源、Cloudflare Web Analytics 信标与 Turnstile（`https://challenges.cloudflare.com`，同时放行 `connect-src` 与 `frame-src`）（启动兜底和管理页脚本都已拆成独立文件，**不再保留 `script-src 'unsafe-inline'`**；后台页面用 nonce CSP），样式、连接、字体、`data:`/`blob:` 图片也限制在同源与 CF 信标；同时带 HSTS、`nosniff`、`Referrer-Policy: no-referrer` 与 `Cross-Origin-Opener-Policy: same-origin`（`_headers` 与 Worker 兜底响应都已补上）。
 - 所有页面与静态资源都带 `Strict-Transport-Security: max-age=31536000; includeSubDomains`（`_headers` 与 Worker 两条路径同步设置）。
 - 公开页去掉 `script-src 'unsafe-inline'` 后，Cloudflare 边缘自动注入的内联 JS 检测脚本（`/cdn-cgi/challenge-platform/scripts/jsd/main.js` 的加载器）会被 CSP 拦截，浏览器控制台会出现一条 CSP 报错，但不影响页面功能；若希望控制台完全干净，可在 Cloudflare Zone 关闭对应的 JS Detections / Bot Fight Mode，或按需恢复该豁免。
 - Service Worker 会跳过 `/api/`、`/s/`、`/admin`、`/m/`，不会把后台页面或接口响应写进缓存。

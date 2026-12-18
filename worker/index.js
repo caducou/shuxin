@@ -30,9 +30,10 @@ const HSTS = 'max-age=31536000; includeSubDomains';
 
 // 启动脚本已移到 js/boot.js，公开页不再需要 script-src 'unsafe-inline'
 const PUBLIC_CSP =
-  "default-src 'self'; script-src 'self' https://static.cloudflareinsights.com; " +
+  "default-src 'self'; script-src 'self' https://static.cloudflareinsights.com https://challenges.cloudflare.com; " +
   "style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; " +
-  "connect-src 'self' https://cloudflareinsights.com; manifest-src 'self'; " +
+  "connect-src 'self' https://cloudflareinsights.com https://challenges.cloudflare.com; " +
+  "frame-src https://challenges.cloudflare.com; manifest-src 'self'; " +
   "worker-src 'self'; media-src 'self' blob:; base-uri 'self'; form-action 'self'; frame-ancestors 'self'";
 
 /* 管理员后台 */
@@ -99,6 +100,51 @@ const adminJson = (obj, status = 200, extra = {}) => new Response(JSON.stringify
     ...extra,
   },
 });
+
+/* ---------- 人机验证（Cloudflare Turnstile）----------
+   站点同时在 Worker 变量/Secret 里配置 TURNSTILE_SITE_KEY 与 TURNSTILE_SECRET 时启用：
+   前端在生成链接前渲染 Turnstile 小卡片，创建接口用 siteverify 校验 token。
+   两者任一缺失就视为未启用（本地开发、测试与降级场景直接跳过）。 */
+const TURNSTILE_VERIFY_URL = 'https://challenges.cloudflare.com/turnstile/v0/siteverify';
+const TURNSTILE_ACTION = 'create_letter';
+
+function turnstileSettings(env) {
+  const siteKey = typeof env.TURNSTILE_SITE_KEY === 'string' ? env.TURNSTILE_SITE_KEY.trim() : '';
+  const secret = typeof env.TURNSTILE_SECRET === 'string' ? env.TURNSTILE_SECRET.trim() : '';
+  if (!siteKey || !secret) return null;
+  return { siteKey, secret };
+}
+
+async function verifyTurnstile(env, token, ip) {
+  const conf = turnstileSettings(env);
+  if (!conf) return { ok: true, skipped: true };
+  if (typeof token !== 'string' || !token.trim()) return { ok: false, error: 'turnstile_required' };
+  token = token.trim();
+  if (token.length > 4096) return { ok: false, error: 'turnstile_failed' };
+  const form = new FormData();
+  form.set('secret', conf.secret);
+  form.set('response', token);
+  if (ip && ip !== 'local') form.set('remoteip', ip);
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), 6000);
+  try {
+    const url = typeof env.TURNSTILE_VERIFY_URL === 'string' && env.TURNSTILE_VERIFY_URL
+      ? env.TURNSTILE_VERIFY_URL
+      : TURNSTILE_VERIFY_URL;
+    const res = await fetch(url, { method: 'POST', body: form, signal: ac.signal });
+    if (!res.ok) return { ok: false, error: 'turnstile_unavailable' };
+    let data = null;
+    try { data = await res.json(); } catch { return { ok: false, error: 'turnstile_failed' }; }
+    if (!data || data.success !== true) return { ok: false, error: 'turnstile_failed' };
+    // 只接受专门用于“创建信件”的 token，防止别处拿到的 token 混用
+    if (data.action && data.action !== TURNSTILE_ACTION) return { ok: false, error: 'turnstile_failed' };
+    return { ok: true };
+  } catch {
+    return { ok: false, error: 'turnstile_unavailable' };
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 function randomId(n = 8) {
   const a = crypto.getRandomValues(new Uint8Array(n));
@@ -618,6 +664,27 @@ async function createLetter(req, env, ctx) {
   const ip = req.headers.get('cf-connecting-ip') || 'local';
   const bucket = 'rl:' + ip + ':' + new Date().toISOString().slice(0, 13);
   const limit = Number(env.RATE_LIMIT) || RATE_LIMIT;
+  // 只读预检：明显超限的请求直接 429，省一次人机验证往返
+  const usedBefore = Number(await env.LETTERS.get(bucket)) || 0;
+  if (usedBefore + (pendingCreates.get(ip) || 0) >= limit) {
+    const retry = Math.max(1, 3600 - (Math.floor(Date.now() / 1000) % 3600));
+    return json({ error: 'rate_limited' }, 429, { 'retry-after': String(retry) });
+  }
+  // 人机验证：配置了 Turnstile 时必须先通过 siteverify，失败不占用创建额度。
+  // 注意验证放在限流“读-占位”之前：中间不能再插 await，否则同 isolate 的并发会一起读到旧值。
+  if (turnstileSettings(env)) {
+    const tsToken = typeof body.turnstileToken === 'string' && body.turnstileToken
+      ? body.turnstileToken
+      : (req.headers.get('cf-turnstile-response') || '');
+    const turnstile = await verifyTurnstile(env, tsToken, ip);
+    if (!turnstile.ok) {
+      if (turnstile.error === 'turnstile_unavailable') {
+        return json({ error: 'turnstile_unavailable' }, 503, { 'retry-after': '5' });
+      }
+      return json({ error: turnstile.error }, 403);
+    }
+  }
+  // 重新读一次额度后同步占位：从这里到 pendingCreates.set 之间不能有 await
   const used = Number(await env.LETTERS.get(bucket)) || 0;
   const pending = pendingCreates.get(ip) || 0;
   if (used + pending >= limit) {
@@ -2070,7 +2137,7 @@ function managePage(id) {
   <button class="ghost" id="back">回到首页</button>
   <p class="msg" id="msg" role="status"></p>
 </div>
-<script src="/js/manage.js?v=35"></script>
+<script src="/js/manage.js?v=36"></script>
 </body></html>`;
   return new Response(html, {
     headers: {
@@ -2132,6 +2199,11 @@ export default {
 
     /* ----- 公开接口 ----- */
     const allowOnly = allow => json({ error: 'method_not_allowed' }, 405, { allow });
+    if (p === '/api/config') {
+      if (req.method !== 'GET' && req.method !== 'HEAD') return allowOnly('GET, HEAD');
+      const conf = turnstileSettings(env);
+      return json({ turnstile: conf ? { siteKey: conf.siteKey } : null });
+    }
     if (p === '/api/letters') {
       if (req.method === 'POST') return createLetter(req, env, ctx);
       return allowOnly('POST');

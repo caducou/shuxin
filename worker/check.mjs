@@ -134,7 +134,7 @@ ok(!/accept="[^"]*(gif|bmp|avif)/i.test(html), '文件选择 accept 不应包含
 ok(!/UPLOAD_TYPES\s*=\s*new Set\(\[[^\]]*(gif|bmp|avif)/i.test(app), '前端 UPLOAD_TYPES 不应包含 GIF/BMP/AVIF');
 ok(/id="sharePanel" role="dialog" aria-modal="true"/.test(html), '分享面板缺少对话框语义');
 ok(/id="lockPanel" role="dialog" aria-modal="true"/.test(html), '密码锁缺少对话框语义');
-ok(app.includes('function openModal') && app.includes('function trapTab') && app.includes('inert = true'), '分享面板/密码锁缺少焦点圈定与背景 inert');
+ok(app.includes('function openModal') && app.includes('function trapTab') && app.includes('function syncModalInert') && app.includes('.inert = !!top'), '分享面板/密码锁/验证卡片缺少焦点圈定与背景 inert');
 ok(app.includes('function headerDims') && app.includes('tooBigDims'), '前端缺少上传前文件头尺寸检查');
 ok(app.includes("closest('textarea, input, select, button, a") && app.includes('!lockPanel.hidden'), '阅读端缺少点击正文不翻面/未解锁不打开的保护');
 ok(app.includes('fetchWithTimeout') && app.includes('reportOpened'), '前端短链读取/打开上报缺少超时保护');
@@ -162,6 +162,19 @@ ok(tests.includes('稀疏筛选能扫过 10 段以上索引找到记录'), 'work
 ok(tests.includes('筛选分页未漏掉任何匹配记录'), 'worker/test.mjs 缺少筛选分页不重不漏用例');
 ok(tests.includes('后台撤回后列表状态为 revoked'), 'worker/test.mjs 缺少后台撤回流程用例');
 ok(tests.includes('统计接口标记 viewsApproximate=true'), 'worker/test.mjs 缺少统计近似标记用例');
+ok(/id="verifyPanel" role="dialog" aria-modal="true"/.test(html), '人机验证弹层缺少对话框语义');
+ok(html.includes('是你本人在寄信') && html.includes('id="turnstileSlot"') && html.includes('id="verifyCancelBtn"'), '首页缺少人机验证小卡片结构');
+ok(app.includes('https://challenges.cloudflare.com/turnstile/v0/api.js') && app.includes("fetchWithTimeout('/api/config'"), '前端缺少 Turnstile 脚本加载或配置预取');
+ok(app.includes('function openVerify') && app.includes('turnstileToken') && app.includes('keepBelow: true'), '前端缺少先验证后生成流程');
+ok(worker.includes('function turnstileSettings') && worker.includes('async function verifyTurnstile') && worker.includes('TURNSTILE_SITE_KEY'), 'Worker 缺少 Turnstile 校验');
+ok(worker.includes("p === '/api/config'") && worker.includes('turnstile_required') && worker.includes('turnstile_unavailable'), 'Worker 缺少配置接口或 Turnstile 错误码');
+ok(/Content-Security-Policy:[^\n]*https:\/\/challenges\.cloudflare\.com/.test(headers) && /frame-src https:\/\/challenges\.cloudflare\.com/.test(headers), '_headers 的 CSP 未放行 Turnstile');
+ok(worker.includes('frame-src https://challenges.cloudflare.com') && worker.includes("connect-src 'self' https://cloudflareinsights.com https://challenges.cloudflare.com"), 'Worker 兜底 CSP 未放行 Turnstile');
+ok(/^TURNSTILE_SITE_KEY\s*=\s*"0x4AAAAA/m.test(read('wrangler.toml')), 'wrangler.toml 缺少 TURNSTILE_SITE_KEY');
+ok(!/^\s*TURNSTILE_SECRET\s*=/m.test(read('wrangler.toml')), 'TURNSTILE_SECRET 不应明文写入 wrangler.toml');
+ok(tests.includes('缺 Turnstile token 应 403') && tests.includes('action 不匹配应 403') && tests.includes('验证失败的 token 应 403') && tests.includes('siteverify 上游错误应 503'), 'worker/test.mjs 缺少 Turnstile 用例');
+ok(tests.includes('失败时调用一次 siteverify') && tests.includes('验证失败没有消耗创建额度'), 'worker/test.mjs 缺少 Turnstile 校验调用或额度用例');
+ok(read('privacy.html').includes('Cloudflare Turnstile'), '隐私政策缺少 Turnstile 说明');
 const manifest = JSON.parse(read('manifest.webmanifest'));
 ok(manifest.name === '见信如树' && manifest.start_url === '/' && manifest.id === '/', 'manifest 基础字段不完整');
 ok((manifest.icons || []).some(i => i.purpose === 'maskable'), 'manifest 缺少 maskable 图标');

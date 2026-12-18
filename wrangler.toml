@@ -23,3 +23,7 @@ custom_domain = true
 #   npx wrangler secret put ADMIN_SESSION_SECRET
 [vars]
 RATE_LIMIT = "15"
+# 生成链接前的人机验证（Cloudflare Turnstile）：公开 sitekey 可以写在这里；
+# 对应的 Secret 用 wrangler secret put TURNSTILE_SECRET 管理，不要提交到仓库。
+# 两项同时存在时启用，任一缺失自动跳过（本地开发/测试不受影响）。
+TURNSTILE_SITE_KEY = "0x4AAAAAAG2vNWtBer_f28Me"

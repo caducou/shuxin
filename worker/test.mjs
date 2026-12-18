@@ -5,6 +5,7 @@
 
 import worker from './index.js';
 import { gunzipSync } from 'node:zlib';
+import { readFileSync } from 'node:fs';
 
 /* ---------- 内存 KV ---------- */
 class MemKV {
@@ -1485,6 +1486,141 @@ async function testRound3Polish() {
   ok(auditR.items.some(x => x.action === 'letter_revoked_by_admin'), '后台撤回写入审计');
 }
 
+async function testRound4Turnstile() {
+  const calls = [];
+  let nextVerify = { status: 200, body: { success: true, action: 'create_letter' } };
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    const u = String(url);
+    if (u.startsWith('https://challenges.cloudflare.com/turnstile/v0/siteverify')) {
+      const form = init && init.body;
+      calls.push({
+        method: init && init.method,
+        secret: form && typeof form.get === 'function' ? form.get('secret') : null,
+        response: form && typeof form.get === 'function' ? form.get('response') : null,
+        remoteip: form && typeof form.get === 'function' ? form.get('remoteip') : null,
+      });
+      if (nextVerify.throw) throw new Error('network down');
+      return new Response(JSON.stringify(nextVerify.body), {
+        status: nextVerify.status || 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    throw new Error('unexpected fetch: ' + u);
+  };
+  try {
+    // 未配置时不启用：配置接口返回 null，创建无需 token
+    const envOff = makeEnv();
+    const offCfg = await (await call(envOff, '/api/config')).json();
+    await eq(offCfg.turnstile, null, '未配置 Turnstile 时 /api/config 返回 null');
+    await eq((await create(envOff)).res.status, 200, '未配置 Turnstile 时创建直接通过');
+    await eq(calls.length, 0, '未配置 Turnstile 时不请求 siteverify');
+
+    // 配置后：/api/config 只暴露 siteKey；站点 key/secret 必须成对才启用
+    const env = makeEnv({ TURNSTILE_SITE_KEY: 'site-key-test', TURNSTILE_SECRET: 'secret-test', RATE_LIMIT: '1' });
+    const cfgRes = await call(env, '/api/config');
+    await eq(cfgRes.status, 200, '/api/config 应 200');
+    const cfg = await cfgRes.json();
+    await eq(cfg.turnstile && cfg.turnstile.siteKey, 'site-key-test', '/api/config 返回 siteKey');
+    ok(!('secret' in (cfg.turnstile || {})), '/api/config 不泄露 secret');
+    const postCfg = await call(env, '/api/config', { method: 'POST' });
+    await eq(postCfg.status, 405, 'POST /api/config 应 405');
+    await eq(postCfg.headers.get('allow'), 'GET, HEAD', '/api/config 允许方法头');
+    const onlyKey = makeEnv({ TURNSTILE_SITE_KEY: 'site-key-test' });
+    await eq((await (await call(onlyKey, '/api/config')).json()).turnstile, null, '只有 siteKey 没有 secret 时不启用');
+    await eq((await create(onlyKey)).res.status, 200, '只有 siteKey 时创建跳过验证');
+
+    // 缺 token → 403 turnstile_required，不调用 siteverify、不消耗创建额度
+    const missing = await call(env, '/api/letters', {
+      method: 'POST', body: { payload: letterPayload(), enc: 0, expires: '30d', theme: 'leaves' },
+    });
+    await eq(missing.status, 403, '缺 Turnstile token 应 403');
+    await eq((await missing.json()).error, 'turnstile_required', '缺 token 错误码');
+    await eq(calls.length, 0, '缺 token 不调用 siteverify');
+
+    // 验证失败的 token → 403 turnstile_failed；失败不占用限流额度
+    nextVerify = { status: 200, body: { success: false, 'error-codes': ['invalid-input-response'] } };
+    const failed = await call(env, '/api/letters', {
+      method: 'POST', body: { payload: letterPayload(), enc: 0, expires: '30d', theme: 'leaves', turnstileToken: 'bad-token' },
+    });
+    await eq(failed.status, 403, '验证失败的 token 应 403');
+    await eq((await failed.json()).error, 'turnstile_failed', '验证失败错误码');
+    await eq(calls.length, 1, '失败时调用一次 siteverify');
+    await eq(calls[0].secret, 'secret-test', 'siteverify 携带 secret');
+    await eq(calls[0].response, 'bad-token', 'siteverify 携带 response');
+    ok(calls[0].remoteip == null, 'local 环境不带 remoteip');
+
+    // 两次失败后（limit=1）仍能创建成功：验证失败没有消耗创建额度
+    nextVerify = { status: 200, body: { success: true, action: 'create_letter' } };
+    const valid = await call(env, '/api/letters', {
+      method: 'POST', body: { payload: letterPayload(), enc: 0, expires: '30d', theme: 'leaves', turnstileToken: 'good-token' },
+    });
+    await eq(valid.status, 200, '有效 token 应创建成功');
+    ok(!!(await valid.clone().json()).id, '有效 token 返回信件 id');
+    await eq(calls.length, 2, '有效 token 再调用一次 siteverify');
+    await eq(calls[1].response, 'good-token', '第二次校验携带新 token');
+
+    // 请求头回退（cf-turnstile-response）并携带真实 IP；action 不匹配要拒绝；上游异常 503
+    const env2 = makeEnv({ TURNSTILE_SITE_KEY: 'site-key-test', TURNSTILE_SECRET: 'secret-test', RATE_LIMIT: '500' });
+    const viaHeader = await call(env2, '/api/letters', {
+      method: 'POST',
+      headers: { 'cf-turnstile-response': 'hdr-token', 'cf-connecting-ip': '203.0.113.9' },
+      body: { payload: letterPayload(), enc: 0, expires: '30d', theme: 'leaves' },
+    });
+    await eq(viaHeader.status, 200, 'cf-turnstile-response 请求头中的 token 也可通过');
+    const last = calls[calls.length - 1];
+    await eq(last.response, 'hdr-token', '请求头 token 传给 siteverify');
+    await eq(last.remoteip, '203.0.113.9', '非 local 环境携带 remoteip');
+
+    nextVerify = { status: 200, body: { success: true, action: 'other_action' } };
+    const wrongAction = await call(env2, '/api/letters', {
+      method: 'POST', body: { payload: letterPayload(), enc: 0, expires: '30d', theme: 'leaves', turnstileToken: 'tok' },
+    });
+    await eq(wrongAction.status, 403, 'action 不匹配应 403');
+    await eq((await wrongAction.json()).error, 'turnstile_failed', 'action 不匹配错误码');
+
+    nextVerify = { status: 502, body: { success: false } };
+    const upstream5xx = await call(env2, '/api/letters', {
+      method: 'POST', body: { payload: letterPayload(), enc: 0, expires: '30d', theme: 'leaves', turnstileToken: 'tok' },
+    });
+    await eq(upstream5xx.status, 503, 'siteverify 上游错误应 503');
+    await eq((await upstream5xx.json()).error, 'turnstile_unavailable', '上游错误码');
+    await eq(upstream5xx.headers.get('retry-after'), '5', '上游错误带 retry-after');
+
+    nextVerify = { throw: true };
+    const networkErr = await call(env2, '/api/letters', {
+      method: 'POST', body: { payload: letterPayload(), enc: 0, expires: '30d', theme: 'leaves', turnstileToken: 'tok' },
+    });
+    await eq(networkErr.status, 503, 'siteverify 网络异常应 503');
+    await eq((await networkErr.json()).error, 'turnstile_unavailable', '网络异常错误码');
+
+    // 加密信同样需要验证
+    nextVerify = { status: 200, body: { success: true, action: 'create_letter' } };
+    const encNoToken = await call(env2, '/api/letters', {
+      method: 'POST', body: { payload: sealedEnvelope(), enc: 1, expires: '7d', theme: 'wave' },
+    });
+    await eq(encNoToken.status, 403, '加密信缺 token 同样 403');
+    await eq((await encNoToken.json()).error, 'turnstile_required', '加密信缺 token 错误码');
+    const encOk = await call(env2, '/api/letters', {
+      method: 'POST', body: { payload: sealedEnvelope(), enc: 1, expires: '7d', theme: 'wave', turnstileToken: 'enc-token' },
+    });
+    await eq(encOk.status, 200, '加密信带有效 token 应通过');
+
+    // 前端与页面接线：配置预取、验证弹层、CSP 放行 Turnstile
+    const appSrc = readFileSync(new URL('../js/app.js', import.meta.url), 'utf8');
+    const homeHtml = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+    ok(appSrc.includes('https://challenges.cloudflare.com/turnstile/v0/api.js'), '前端缺少 Turnstile 脚本地址');
+    ok(appSrc.includes("fetchWithTimeout('/api/config'") && appSrc.includes('openVerify(') && appSrc.includes('turnstileToken'), '前端缺少配置预取或验证流程');
+    ok(homeHtml.includes('id="verifyPanel" role="dialog" aria-modal="true"'), '首页缺少人机验证弹层语义');
+    ok(homeHtml.includes('是你本人在寄信'), '首页缺少人机验证标题文案');
+    const home = await call(env2, '/');
+    const csp = home.headers.get('content-security-policy') || '';
+    ok(csp.includes('https://challenges.cloudflare.com'), 'CSP 未放行 Cloudflare Turnstile');
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+}
+
 /* ---------- 跑 ---------- */
 const suites = [
   ['有效期白名单', testExpires],
@@ -1509,6 +1645,7 @@ const suites = [
   ['预览隐私与打开上报限流', testPreviewPrivacyAndOpenLimit],
   ['第二轮加固：方法限制/请求体上限/状态筛选/登录限流', testRound2Hardening],
   ['第三轮打磨：照片白名单/加密字段/名称规范化/并发打开/稀疏分页/后台撤回', testRound3Polish],
+  ['第四轮：Turnstile 人机验证（配置/校验/失败不计额/CSP）', testRound4Turnstile],
 ];
 
 for (const [name, fn] of suites) {

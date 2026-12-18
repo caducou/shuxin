@@ -1,5 +1,5 @@
-import { CARD, byId, paintCover, paintSwatch, paintPaper, pixelatePhoto } from './art.js?v=35';
-import { Fx, clamp, lerp } from './tree.js?v=35';
+import { CARD, byId, paintCover, paintSwatch, paintPaper, pixelatePhoto } from './art.js?v=36';
+import { Fx, clamp, lerp } from './tree.js?v=36';
 
 const $ = s => document.querySelector(s);
 const app = $('#app');
@@ -17,6 +17,11 @@ const shareLink = $('#shareLink');
 const lockPanel = $('#lockPanel');
 const lockPass = $('#lockPass');
 const lockErr = $('#lockErr');
+const verifyPanel = $('#verifyPanel');
+const turnstileSlot = $('#turnstileSlot');
+const verifyErr = $('#verifyErr');
+const verifyCancelBtn = $('#verifyCancelBtn');
+const verifyRetryBtn = $('#verifyRetryBtn');
 const shareUrl = $('#shareUrl');
 const shareNote = $('#shareNote');
 const dock = $('#dock');
@@ -86,15 +91,28 @@ function replay(el) {
   el.classList.add('enter');
 }
 
-/* ---------- 模态面板：分享面板 / 密码锁 ----------
-   这两块是覆盖在页面上的模态层：打开时把背景设为 inert，Tab 只在面板里循环，
-   关闭时把焦点还给打开前的控件，避免读屏和键盘用户跑到被遮住的背景控件上。 */
-const modalBgs = () => [...app.children].filter(el => el !== sharePanel && el !== lockPanel && el !== toastEl && el !== $('#help'));
-let activeModal = null;
-let modalReturnFocus = null;
+/* ---------- 模态面板：分享面板 / 密码锁 / 人机验证 ----------
+   覆盖在页面上的模态层：打开时把背景设为 inert，Tab 只在最上层里循环，
+   关闭时把焦点还给打开前的控件，避免读屏和键盘用户跑到被遮住的背景控件上。
+   人机验证卡片可以叠在分享面板之上（keepBelow），取消后回到分享面板。 */
+const modalPanels = new Set([sharePanel, lockPanel, verifyPanel]);
+let modalStack = []; // { panel, returnFocus }
 
+function activeModal() {
+  return modalStack.length ? modalStack[modalStack.length - 1].panel : null;
+}
+function syncModalInert() {
+  const top = activeModal();
+  [...app.children].forEach(el => {
+    if (el === toastEl || el.id === 'help') { try { el.inert = false; } catch { } return; }
+    try {
+      if (modalPanels.has(el)) el.inert = !!top && el !== top;
+      else el.inert = !!top;
+    } catch { }
+  });
+}
 function modalFocusables(panel) {
-  return [...panel.querySelectorAll('button, a[href], input, select, textarea, [tabindex]')]
+  return [...panel.querySelectorAll('button, a[href], input, select, textarea, [tabindex], iframe')]
     .filter(el => !el.disabled && el.tabIndex >= 0 && !el.hidden && el.getClientRects().length > 0 && !el.closest('[hidden]'));
 }
 function trapTab(panel, e) {
@@ -109,34 +127,196 @@ function trapTab(panel, e) {
     e.preventDefault(); first.focus();
   }
 }
-function openModal(panel, focusTarget, delay = 60) {
-  if (activeModal !== panel) {
-    if (activeModal) closeModal(activeModal, false);
-    const ae = document.activeElement;
-    modalReturnFocus = ae && ae !== document.body && typeof ae.focus === 'function' ? ae : null;
-    activeModal = panel;
-    modalBgs().forEach(el => { try { el.inert = true; } catch { } });
+function openModal(panel, focusTarget, delay = 60, opts = {}) {
+  if (activeModal() !== panel) {
+    // 默认同一时间只留一层；人机验证例外，要叠在分享面板上方（keepBelow）
+    if (!opts.keepBelow) {
+      while (modalStack.length && activeModal() !== panel) closeModal(activeModal(), false);
+    }
+    if (!modalStack.some(x => x.panel === panel)) {
+      const ae = document.activeElement;
+      const inside = ae && panel.contains(ae);
+      modalStack.push({
+        panel,
+        returnFocus: !inside && ae && ae !== document.body && typeof ae.focus === 'function' ? ae : null,
+      });
+    }
   }
+  syncModalInert();
   if (focusTarget) {
     setTimeout(() => {
       const t = typeof focusTarget === 'string' ? $(focusTarget) : focusTarget;
-      try { if (t && !t.disabled && !t.hidden) t.focus({ preventScroll: true }); } catch { }
+      try { if (t && !t.disabled && !t.hidden && !t.closest('[inert]')) t.focus({ preventScroll: true }); } catch { }
     }, delay);
   }
 }
 function closeModal(panel, restore = false) {
-  if (panel) panel.hidden = true;
-  if (activeModal !== panel) return;
-  activeModal = null;
-  modalBgs().forEach(el => { try { el.inert = false; } catch { } });
-  const back = modalReturnFocus;
-  modalReturnFocus = null;
-  if (restore && back && back.isConnected && typeof back.focus === 'function' && back.getClientRects().length) {
+  if (!panel) return;
+  panel.hidden = true;
+  const idx = modalStack.findIndex(x => x.panel === panel);
+  if (idx < 0) return;
+  const removed = modalStack.splice(idx);
+  for (const entry of removed) {
+    if (entry.panel !== panel) entry.panel.hidden = true;
+    if (entry.panel === verifyPanel) teardownTurnstile();
+  }
+  syncModalInert();
+  const entry = removed[0];
+  const back = entry && entry.returnFocus;
+  if (restore && back && back.isConnected && typeof back.focus === 'function' &&
+    back.getClientRects().length && !back.closest('[inert]')) {
     try { back.focus({ preventScroll: true }); } catch { }
   }
 }
 sharePanel.addEventListener('keydown', e => trapTab(sharePanel, e));
 lockPanel.addEventListener('keydown', e => trapTab(lockPanel, e));
+verifyPanel.addEventListener('keydown', e => {
+  if (e.key === 'Escape') { e.preventDefault(); cancelVerify(); return; }
+  trapTab(verifyPanel, e);
+});
+
+/* ---------- 人机验证（Cloudflare Turnstile）----------
+   生成链接前先弹一张小卡片确认是不是机器人；token 由服务端用 siteverify 校验，
+   没通过不会创建信件。站点未配置 Turnstile 时 /api/config 返回 null，流程直接跳过。 */
+const TURNSTILE_SRC = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit&hl=zh-cn';
+let siteKey = '';
+let configLoaded = false;
+let configLoading = null;
+let tsLoading = null;
+let tsWidget = null;
+let verifyPass = '';
+let verifySeq = 0;
+let verifyDone = false;
+
+function loadConfig() {
+  if (configLoaded) return Promise.resolve(siteKey);
+  if (configLoading) return configLoading;
+  configLoading = fetchWithTimeout('/api/config', { cache: 'no-store' }, 6000)
+    .then(async r => {
+      if (!r.ok) throw new Error('config_failed');
+      const d = await r.json();
+      siteKey = d && d.turnstile && typeof d.turnstile.siteKey === 'string' ? d.turnstile.siteKey : '';
+      configLoaded = true;
+      return siteKey;
+    })
+    .catch(() => siteKey)
+    .finally(() => { configLoading = null; });
+  return configLoading;
+}
+function loadTurnstile() {
+  if (window.turnstile && typeof window.turnstile.render === 'function') return Promise.resolve(window.turnstile);
+  if (tsLoading) return tsLoading;
+  tsLoading = new Promise((resolve, reject) => {
+    let done = false;
+    const finish = ok => {
+      if (done) return;
+      done = true;
+      if (ok && window.turnstile) resolve(window.turnstile);
+      else { tsLoading = null; reject(new Error('turnstile_load_failed')); }
+    };
+    const s = document.createElement('script');
+    s.src = TURNSTILE_SRC;
+    s.async = true;
+    s.onload = () => finish(true);
+    s.onerror = () => finish(false);
+    document.head.appendChild(s);
+    setTimeout(() => finish(false), 10000);
+  });
+  return tsLoading;
+}
+function teardownTurnstile() {
+  const w = tsWidget;
+  tsWidget = null;
+  if (w !== null && window.turnstile) {
+    // 延迟移除：避免在 Turnstile 自己的回调栈里拆节点
+    setTimeout(() => { try { window.turnstile.remove(w); } catch { } }, 0);
+  }
+  setTimeout(() => {
+    try { if (tsWidget === null) turnstileSlot.textContent = ''; } catch { }
+  }, 0);
+}
+function setVerifyError(msg) {
+  verifyErr.hidden = !msg;
+  verifyErr.textContent = msg || '';
+  verifyRetryBtn.hidden = !msg;
+}
+function cancelVerify() {
+  if (verifyPanel.hidden) return;
+  verifySeq++;
+  verifyDone = true;
+  const btn = $('#makeLinkBtn');
+  if (btn) { btn.disabled = false; btn.textContent = '生成链接'; }
+  closeModal(verifyPanel, true);
+}
+function renderVerifyWidget() {
+  const key = siteKey;
+  if (!key || verifyPanel.hidden) return;
+  const myRender = ++verifySeq;
+  verifyDone = false;
+  setVerifyError('');
+  turnstileSlot.textContent = '正在加载验证…';
+  loadTurnstile().then(ts => {
+    if (verifyPanel.hidden || myRender !== verifySeq) return;
+    turnstileSlot.textContent = '';
+    try {
+      tsWidget = ts.render(turnstileSlot, {
+        sitekey: key,
+        action: 'create_letter',
+        language: 'zh-cn',
+        theme: 'light',
+        appearance: 'always',
+        callback: token => {
+          if (verifyDone || verifyPanel.hidden || myRender !== verifySeq) return;
+          verifyDone = true;
+          verifySeq++;
+          const pass = verifyPass;
+          closeModal(verifyPanel, false);
+          generateLink(pass, token);
+        },
+        'error-callback': () => {
+          if (myRender !== verifySeq) return;
+          setVerifyError('人机验证出了点问题，请点「重试」再试一次。');
+        },
+        'expired-callback': () => {
+          if (myRender !== verifySeq) return;
+          setVerifyError('验证已过期，请点「重试」重新验证。');
+        },
+        'timeout-callback': () => {
+          if (myRender !== verifySeq) return;
+          setVerifyError('验证超时了，请点「重试」重新验证。');
+        },
+      });
+    } catch {
+      turnstileSlot.textContent = '';
+      setVerifyError('验证组件没能启动，请点「重试」再试一次。');
+    }
+  }).catch(() => {
+    if (verifyPanel.hidden || myRender !== verifySeq) return;
+    turnstileSlot.textContent = '';
+    setVerifyError('验证组件没加载出来，检查网络后再点「重试」。');
+  });
+}
+function openVerify(key, pass) {
+  if (!verifyPanel.hidden) return;
+  siteKey = key;
+  verifyPass = pass;
+  verifyDone = false;
+  $('#makeLinkBtn').disabled = true;
+  verifyPanel.hidden = false;
+  setVerifyError('');
+  verifyRetryBtn.hidden = true;
+  openModal(verifyPanel, verifyCancelBtn, 40, { keepBelow: true });
+  renderVerifyWidget();
+}
+verifyCancelBtn.addEventListener('click', cancelVerify);
+verifyRetryBtn.addEventListener('click', () => {
+  setVerifyError('');
+  verifyDone = false;
+  if (tsWidget !== null && window.turnstile) {
+    try { window.turnstile.reset(tsWidget); return; } catch { }
+  }
+  renderVerifyWidget();
+});
 
 /* 姓名和前后端同一口径：去掉首尾空白，连续空白折叠成一个空格 */
 function normalizeName(v) {
@@ -980,16 +1160,15 @@ function showLink(url, manage, locked, fallback) {
   setTimeout(() => { try { $('#copyBtn').focus({ preventScroll: true }); } catch { } }, 40);
 }
 
-$('#makeLinkBtn').addEventListener('click', async () => {
-  if (state.busy) return;
+async function generateLink(pass, token) {
   const btn = $('#makeLinkBtn');
-  const pass = $('#sharePass').value.trim();
   btn.disabled = true;
   btn.textContent = pass ? '正在加密…' : '正在生成…';
   shareNote.classList.remove('bad');
   try {
     let body;
     const extra = state.maxViews ? { maxViews: state.maxViews } : {};
+    if (token) extra.turnstileToken = token;
     if (pass) {
       if (!window.crypto || !crypto.subtle) {
         const e = new Error('no_crypto'); e.code = 'no_crypto'; throw e;
@@ -1020,6 +1199,15 @@ $('#makeLinkBtn').addEventListener('click', async () => {
       btn.disabled = false;
       btn.textContent = label;
     };
+    if (code === 'turnstile_required' || code === 'turnstile_failed') {
+      failInline('人机验证没通过或已经过期；草稿还在，点「重新验证」再生成。', '重新验证');
+      if (!configLoaded) loadConfig();
+      return;
+    }
+    if (code === 'turnstile_unavailable') {
+      failInline('人机验证服务暂时连不上；草稿还在，稍后点「重试生成」。');
+      return;
+    }
     if (pass) {
       // 加密只能配短链：退成长链接就等于把密码丢了。
       // 草稿仍留在当前页面，按失败原因给出明确说明，点「重试生成」即可，不需要重写。
@@ -1058,6 +1246,24 @@ $('#makeLinkBtn').addEventListener('click', async () => {
     state.remote = null;
     showLink(makeLink(), null, false, true);
   }
+}
+
+let startPending = false;
+$('#makeLinkBtn').addEventListener('click', async () => {
+  if (state.busy || startPending || !verifyPanel.hidden) return;
+  const btn = $('#makeLinkBtn');
+  if (btn.disabled) return;
+  startPending = true;
+  let key = '';
+  try { key = await loadConfig(); } finally { startPending = false; }
+  if (state.busy || !verifyPanel.hidden) return;
+  shareNote.classList.remove('bad');
+  if (key) {
+    openVerify(key, $('#sharePass').value.trim());
+    return;
+  }
+  // 站点没配 Turnstile（或配置没取到）：直接创建；若服务端启用了验证会返回 403 并提示重新验证
+  await generateLink($('#sharePass').value.trim(), '');
 });
 
 $('#copyBtn').addEventListener('click', async () => {
@@ -1849,6 +2055,8 @@ function markBooted() {
   if (box) box.hidden = true;
   try { sessionStorage.removeItem('shuxin-boot-retry'); } catch { }
 }
+
+loadConfig();
 
 (async function boot() {
   // 二次打开走本地缓存，字体（几百 KB）不用再下一次
