@@ -230,7 +230,7 @@ npm run admin:hash -- '你的管理员密码'   # 生成带盐 PBKDF2 哈希
 ## 发版注意
 
 - `_headers` 给 `/js/*`、`/style.css`、`/fonts/*` 设了 `immutable` 长缓存，靠 URL 上的 `?v=` 换版本。**改前端必须同步改版本号**：`index.html` 里的 `style.css?v=` / `app.js?v=`，以及 `js/app.js` 里 import 的 `art.js?v=` / `tree.js?v=`；`npm run check` 会检查这些版本号是否一致。
-- 公开页面（首页、`/s/:id`、`/privacy`、`/m/:id`）都带限制型 CSP：`default-src 'self'`，只允许同源脚本/样式/连接/字体与 `data:`/`blob:` 图片，禁止外部脚本与外部连接（因内联启动脚本和后台无脚本需求，仍保留 `'unsafe-inline'`；后台页面则用 nonce CSP）。
+- 公开页面（首页、`/s/:id`、`/privacy`、`/m/:id`）都带限制型 CSP：`default-src 'self'`，只允许同源脚本/样式/连接/字体、`data:`/`blob:` 图片，以及 Cloudflare 自动注入的 Web Analytics 信标（`static.cloudflareinsights.com` / `cloudflareinsights.com`）；禁止其他外部脚本与连接（因内联启动脚本，保留 `'unsafe-inline'`；后台页面则用 nonce CSP）。
 - Service Worker 会跳过 `/api/`、`/s/`、`/admin`、`/m/`，不会把后台页面或接口响应写进缓存。
 - 页面兜底：脚本 6 秒没起来会自动重载一次（每个会话一次），再失败就显示「没加载出来」和重试按钮，不会留一张白纸。
 
