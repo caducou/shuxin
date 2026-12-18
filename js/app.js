@@ -1,5 +1,5 @@
-import { CARD, byId, paintCover, paintSwatch, paintPaper, pixelatePhoto } from './art.js?v=36';
-import { Fx, clamp, lerp } from './tree.js?v=36';
+import { CARD, byId, paintCover, paintSwatch, paintPaper, pixelatePhoto } from './art.js?v=37';
+import { Fx, clamp, lerp } from './tree.js?v=37';
 
 const $ = s => document.querySelector(s);
 const app = $('#app');
@@ -18,7 +18,9 @@ const lockPanel = $('#lockPanel');
 const lockPass = $('#lockPass');
 const lockErr = $('#lockErr');
 const verifyPanel = $('#verifyPanel');
+const verifyTitle = $('#verifyTitle');
 const turnstileSlot = $('#turnstileSlot');
+const verifyOk = $('#verifyOk');
 const verifyErr = $('#verifyErr');
 const verifyCancelBtn = $('#verifyCancelBtn');
 const verifyRetryBtn = $('#verifyRetryBtn');
@@ -187,6 +189,11 @@ let tsWidget = null;
 let verifyPass = '';
 let verifySeq = 0;
 let verifyDone = false;
+let verifyCommitTimer = 0;
+// 验证通过后先让用户看到“验证通过”的反馈，短暂停留再生成链接；
+// 托管模式下 Turnstile 会无感通过，如果立刻关卡片，看起来就像没验证直接生成了。
+const VERIFY_OK_HOLD = 650;
+const VERIFY_TITLE = '确认一下，是你本人在寄信';
 
 function loadConfig() {
   if (configLoaded) return Promise.resolve(siteKey);
@@ -240,10 +247,31 @@ function setVerifyError(msg) {
   verifyErr.textContent = msg || '';
   verifyRetryBtn.hidden = !msg;
 }
+function resetVerifyView() {
+  clearTimeout(verifyCommitTimer);
+  verifyCommitTimer = 0;
+  verifyTitle.textContent = VERIFY_TITLE;
+  verifyOk.hidden = true;
+  verifyCancelBtn.hidden = false;
+  verifyRetryBtn.hidden = true;
+  verifyErr.hidden = true;
+  verifyErr.textContent = '';
+}
+function setVerifySuccess() {
+  setVerifyError('');
+  verifyTitle.textContent = '验证通过';
+  verifyOk.hidden = false;
+  verifyRetryBtn.hidden = true;
+  verifyCancelBtn.hidden = true;
+  // 按钮隐藏后焦点会掉到 body，Esc 就传不到面板上；把焦点落在对话框容器本身
+  try { verifyPanel.focus({ preventScroll: true }); } catch { }
+}
 function cancelVerify() {
   if (verifyPanel.hidden) return;
   verifySeq++;
   verifyDone = true;
+  clearTimeout(verifyCommitTimer);
+  verifyCommitTimer = 0;
   const btn = $('#makeLinkBtn');
   if (btn) { btn.disabled = false; btn.textContent = '生成链接'; }
   closeModal(verifyPanel, true);
@@ -253,7 +281,7 @@ function renderVerifyWidget() {
   if (!key || verifyPanel.hidden) return;
   const myRender = ++verifySeq;
   verifyDone = false;
-  setVerifyError('');
+  resetVerifyView();
   turnstileSlot.textContent = '正在加载验证…';
   loadTurnstile().then(ts => {
     if (verifyPanel.hidden || myRender !== verifySeq) return;
@@ -270,8 +298,16 @@ function renderVerifyWidget() {
           verifyDone = true;
           verifySeq++;
           const pass = verifyPass;
-          closeModal(verifyPanel, false);
-          generateLink(pass, token);
+          const myDone = verifySeq;
+          setVerifySuccess();
+          clearTimeout(verifyCommitTimer);
+          verifyCommitTimer = setTimeout(() => {
+            verifyCommitTimer = 0;
+            // 停留期间用户取消（verifySeq 会再自增）或面板已关，就不再生成
+            if (verifyPanel.hidden || myDone !== verifySeq) return;
+            closeModal(verifyPanel, false);
+            generateLink(pass, token);
+          }, VERIFY_OK_HOLD);
         },
         'error-callback': () => {
           if (myRender !== verifySeq) return;
@@ -301,16 +337,15 @@ function openVerify(key, pass) {
   siteKey = key;
   verifyPass = pass;
   verifyDone = false;
+  resetVerifyView();
   $('#makeLinkBtn').disabled = true;
   verifyPanel.hidden = false;
-  setVerifyError('');
-  verifyRetryBtn.hidden = true;
   openModal(verifyPanel, verifyCancelBtn, 40, { keepBelow: true });
   renderVerifyWidget();
 }
 verifyCancelBtn.addEventListener('click', cancelVerify);
 verifyRetryBtn.addEventListener('click', () => {
-  setVerifyError('');
+  resetVerifyView();
   verifyDone = false;
   if (tsWidget !== null && window.turnstile) {
     try { window.turnstile.reset(tsWidget); return; } catch { }

@@ -390,6 +390,7 @@ body::after{
   animation:fadeIn var(--dur-fast) var(--ease-out) both;
 }
 .verify[hidden]{display:none}
+.verify:focus{outline:none}
 .verify-card{
   width:min(360px,calc(100vw - 24px));
   display:flex;flex-direction:column;align-items:center;gap:14px;
@@ -403,6 +404,15 @@ body::after{
   width:100%;min-height:65px;display:flex;align-items:center;justify-content:center;
   font-size:11px;letter-spacing:.06em;color:var(--ink-soft);
   overflow:hidden;
+}
+.verify-ok{
+  display:flex;align-items:center;justify-content:center;gap:7px;
+  font-size:12px;line-height:1.6;letter-spacing:.08em;color:#2e6b47;
+}
+.verify-ok-tick{
+  flex:none;width:12px;height:6px;margin-top:-3px;
+  border-left:2px solid #2e6b47;border-bottom:2px solid #2e6b47;
+  transform:rotate(-45deg);
 }
 .verify-err{font-size:11px;line-height:1.7;color:#a63b28;text-align:center;max-width:280px}
 .verify-err[hidden]{display:none}
