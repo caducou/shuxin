@@ -12,34 +12,48 @@ const ok = (cond, msg) => { if (!cond) fails.push(msg); };
 const html = read('index.html');
 const app = read('js/app.js');
 const sw = read('sw.js');
+const worker = read('worker/index.js');
+const headers = read('_headers');
 
 const cssVer = (html.match(/style\.css\?v=(\d+)/) || [])[1];
 const appVer = (html.match(/js\/app\.js\?v=(\d+)/) || [])[1];
+const bootVer = (html.match(/js\/boot\.js\?v=(\d+)/) || [])[1];
+const legacyVer = (html.match(/js\/boot-legacy\.js\?v=(\d+)/) || [])[1];
 const artVer = (app.match(/art\.js\?v=(\d+)/) || [])[1];
 const treeVer = (app.match(/tree\.js\?v=(\d+)/) || [])[1];
+const manageVer = (worker.match(/js\/manage\.js\?v=(\d+)/) || [])[1];
 const swVer = (sw.match(/const CACHE = 'shuxin-v(\d+)'/) || [])[1];
 
 ok(cssVer, 'index.html 缺少 style.css?v=');
 ok(appVer, 'index.html 缺少 js/app.js?v=');
+ok(bootVer, 'index.html 缺少 js/boot.js?v=');
+ok(legacyVer, 'index.html 缺少 js/boot-legacy.js?v=');
 ok(artVer, 'js/app.js 缺少 art.js?v=');
 ok(treeVer, 'js/app.js 缺少 tree.js?v=');
-ok(cssVer && appVer && cssVer === appVer && cssVer === artVer && cssVer === treeVer,
-  `前端版本号不一致：style=${cssVer} app=${appVer} art=${artVer} tree=${treeVer}`);
+ok(manageVer, 'worker/index.js 缺少 js/manage.js?v=');
+ok(cssVer && appVer && cssVer === appVer && cssVer === artVer && cssVer === treeVer &&
+  cssVer === bootVer && cssVer === legacyVer && cssVer === manageVer,
+  `前端版本号不一致：style=${cssVer} app=${appVer} boot=${bootVer} legacy=${legacyVer} art=${artVer} tree=${treeVer} manage=${manageVer}`);
 ok(swVer, 'sw.js 缺少 CACHE 版本号');
 console.log(`前端版本 v${appVer}，SW 缓存 shuxin-v${swVer}`);
 
 for (const f of [
   'index.html', 'style.css', 'privacy.html', 'manifest.webmanifest',
-  'og.png', 'sw.js', '_headers', 'js/app.js', 'js/art.js', 'js/tree.js',
-  'fonts/fusion-pixel-12-hans.woff2', 'icon-180.png', 'icon-192.png', 'icon-512.png',
-  'worker/index.js', 'worker/admin-page.js', 'wrangler.toml',
+  'og.png', 'sw.js', '_headers',
+  'js/app.js', 'js/art.js', 'js/tree.js', 'js/boot.js', 'js/boot-legacy.js', 'js/manage.js',
+  'fonts/fusion-pixel-12-hans.woff2', 'icon-180.png', 'icon-192.png', 'icon-512.png', 'icon-maskable-512.png',
+  'worker/index.js', 'worker/admin-page.js', 'worker/test.mjs', 'worker/check.mjs', 'worker/hash-admin-password.mjs',
+  'wrangler.toml', '.github/workflows/ci.yml',
 ]) {
   ok(existsSync(join(root, f)), `缺少文件：${f}`);
 }
 
 ok(/href="\/privacy"/.test(html), '首页缺少隐私说明入口');
+ok(!/script-src[^;]*unsafe-inline/.test(headers), '_headers 的 script-src 仍含 unsafe-inline');
+ok(/Strict-Transport-Security:/i.test(headers), '_headers 缺少 HSTS');
 const manifest = JSON.parse(read('manifest.webmanifest'));
-ok(manifest.name === '见信如树' && manifest.start_url === '/', 'manifest 基础字段不完整');
+ok(manifest.name === '见信如树' && manifest.start_url === '/' && manifest.id === '/', 'manifest 基础字段不完整');
+ok((manifest.icons || []).some(i => i.purpose === 'maskable'), 'manifest 缺少 maskable 图标');
 for (const icon of manifest.icons || []) {
   ok(existsSync(join(root, icon.src.replace(/^\//, ''))), `manifest 图标不存在：${icon.src}`);
 }

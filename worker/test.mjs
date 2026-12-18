@@ -105,6 +105,17 @@ const letterPayload = extra => JSON.stringify({
   v: 1, t: 'leaves', to: '小满', from: '阿树', m: '海边的夕阳落在你肩上。', p: '', ...extra,
 });
 
+const b64u = u8 => Buffer.from(u8).toString('base64url');
+function sealedEnvelope(extra = {}) {
+  return JSON.stringify({
+    v: 1, enc: 1,
+    s: b64u(new Uint8Array(16).fill(1)),
+    i: b64u(new Uint8Array(12).fill(2)),
+    d: b64u(new Uint8Array(48).fill(3)),
+    ...extra,
+  });
+}
+
 async function create(env, extra = {}, over = {}) {
   const res = await call(env, '/api/letters', {
     method: 'POST',
@@ -167,6 +178,9 @@ async function testPayload() {
     ['照片 base64 非法', JSON.stringify({ m: 'hi', p: 'data:image/png;base64,@@@' }), 400],
     ['收件人超长', JSON.stringify({ m: 'hi', to: '名'.repeat(15) }), 400],
     ['署名超长', JSON.stringify({ m: 'hi', from: '名'.repeat(15) }), 400],
+    ['收件人含换行', JSON.stringify({ m: 'hi', to: '小\n满' }), 400],
+    ['署名含制表符', JSON.stringify({ m: 'hi', from: '阿\t树' }), 400],
+    ['收件人含控制字符', JSON.stringify({ m: 'hi', to: 'x\u0000y' }), 400],
     ['正文超长', JSON.stringify({ m: '字'.repeat(301) }), 400],
     ['照片尺寸不对（1×1）', JSON.stringify({ m: 'hi', p: PHOTO1 }), 400],
     ['照片体积超限', JSON.stringify({ m: 'hi', p: 'data:image/png;base64,' + 'A'.repeat(300000) }), 400],
@@ -198,7 +212,7 @@ async function testPayload() {
 
 async function testEncryptedPayload() {
   const env = makeEnv();
-  const sealed = JSON.stringify({ v: 1, enc: 1, s: 'salt', i: 'iv', d: 'cipher' });
+  const sealed = sealedEnvelope();
   const good = await call(env, '/api/letters', {
     method: 'POST', body: { payload: sealed, enc: 1, expires: '1d', theme: 'petals' },
   });
@@ -208,10 +222,21 @@ async function testEncryptedPayload() {
   ok(stored && !stored.metadata.s, '加密信不应留正文摘要');
   await eq(stored.metadata.x, 1, '加密标记应为 1');
 
-  const bad = await call(env, '/api/letters', {
-    method: 'POST', body: { payload: JSON.stringify({ enc: 1, s: 'a' }), enc: 1, expires: '1d', theme: 'petals' },
-  });
-  await eq(bad.status, 400, '缺字段的加密信封应 400');
+  const badPayloads = [
+    ['缺字段', JSON.stringify({ enc: 1, s: b64u(new Uint8Array(16)) })],
+    ['版本非法', sealedEnvelope({ v: 2 })],
+    ['盐长度不对', sealedEnvelope({ s: b64u(new Uint8Array(8)) })],
+    ['IV 长度不对', sealedEnvelope({ i: b64u(new Uint8Array(16)) })],
+    ['密文过短', sealedEnvelope({ d: b64u(new Uint8Array(8)) })],
+    ['字符集非法', sealedEnvelope({ d: 'not+base64/url' })],
+    ['不是合法 base64url', sealedEnvelope({ s: 'abc' })],
+  ];
+  for (const [name, payload] of badPayloads) {
+    const bad = await call(env, '/api/letters', {
+      method: 'POST', body: { payload, enc: 1, expires: '1d', theme: 'petals' },
+    });
+    await eq(bad.status, 400, `加密信封校验：${name} 应 400`);
+  }
 
   const mismatch = await call(env, '/api/letters', {
     method: 'POST', body: { payload: letterPayload(), enc: 1, expires: '1d', theme: 'petals' },
@@ -317,7 +342,7 @@ async function testOgAndAssets() {
   ok(legacy.includes('阿树写给你的信'), '旧信应回退 KV metadata');
 
   // 加密信的 OG 不能泄露正文
-  const sealed = JSON.stringify({ v: 1, enc: 1, s: 'a', i: 'b', d: 'c' });
+  const sealed = sealedEnvelope();
   const encRes = await call(env, '/api/letters', {
     method: 'POST', body: { payload: sealed, enc: 1, expires: '1d', theme: 'snow' },
   });
@@ -332,12 +357,25 @@ async function testOgAndAssets() {
   await eq(asset.headers.get('referrer-policy'), 'no-referrer', '静态资源补 referrer-policy');
   ok((asset.headers.get('content-security-policy') || '').includes("default-src 'self'"), '静态资源带限制型 CSP');
   ok((page.headers.get('content-security-policy') || '').includes("default-src 'self'"), '/s 页带限制型 CSP');
+  const pageCsp = page.headers.get('content-security-policy') || '';
+  ok(/script-src 'self' https:\/\/static\.cloudflareinsights\.com/.test(pageCsp), '公开页 script-src 只允许同源与 CF 信标');
+  ok(!/script-src[^;]*unsafe-inline/.test(pageCsp), '公开页 script-src 不含 unsafe-inline');
+  await eq(page.headers.get('strict-transport-security'), 'max-age=31536000; includeSubDomains', '/s 页带 HSTS');
+  await eq(asset.headers.get('strict-transport-security'), 'max-age=31536000; includeSubDomains', '静态资源带 HSTS');
+
+  // 管理页脚本外置：页面里不再有内联脚本
+  const mp = await call(env, '/m/' + data.id);
+  const mpHtml = await mp.text();
+  ok(mpHtml.includes('/js/manage.js?v='), '/m 页引用外置管理脚本');
+  ok(!/<script>(?![^<]*src=)/.test(mpHtml), '/m 页不含内联脚本');
+  await eq(mp.headers.get('strict-transport-security'), 'max-age=31536000; includeSubDomains', '/m 页带 HSTS');
 
   // 隐私说明路由
   const privacy = await call(env, '/privacy');
   await eq(privacy.status, 200, '/privacy 应可访问');
   await eq(privacy.headers.get('content-type'), 'text/html; charset=utf-8', '/privacy 返回 HTML');
   ok((privacy.headers.get('content-security-policy') || '').includes("default-src 'self'"), '/privacy 带 CSP');
+  await eq(privacy.headers.get('strict-transport-security'), 'max-age=31536000; includeSubDomains', '/privacy 带 HSTS');
 }
 
 async function testRateLimit() {
@@ -401,6 +439,9 @@ async function testAdminAuth() {
     ['/admin/api/letters/' + id + '/revoke', 'POST'],
     ['/admin/api/letters/' + id + '/flag', 'POST'],
     ['/admin/api/letters/' + id + '/note', 'POST'],
+    ['/admin/api/letters/' + id + '/purge', 'POST'],
+    ['/admin/api/batch', 'POST'],
+    ['/admin/api/export', 'GET'],
   ]) {
     const res = await call(env, path, { method, body: method === 'POST' ? { risk: 'high' } : undefined });
     await eq(res.status, 401, `未登录 ${method} ${path} 应 401`);
@@ -479,7 +520,7 @@ async function testAdminLoginRateLimit() {
 async function testAdminLettersAndDetail() {
   const env = await adminEnv();
   const plain = await create(env, { to: '小满', from: '阿树', m: '海边的夕阳落在你肩上。', p: PHOTO120 });
-  const sealed = JSON.stringify({ v: 1, enc: 1, s: 'salt', i: 'iv', d: 'SECRET_CIPHERTEXT' });
+  const sealed = sealedEnvelope();
   const encRes = await call(env, '/api/letters', {
     method: 'POST', body: { payload: sealed, enc: 1, expires: '1d', theme: 'snow' },
   });
@@ -496,7 +537,7 @@ async function testAdminLettersAndDetail() {
   const encRow = list.items.find(x => x.id === encId);
   ok(plainRow && plainRow.to === '小满' && plainRow.from === '阿树' && plainRow.snippet.includes('海边的夕阳'), '未加密信件列表带收件人/署名/摘要');
   ok(encRow && encRow.encrypted && encRow.to === '' && encRow.from === '' && encRow.snippet === '', '加密信件列表不泄露收件人/署名/摘要');
-  ok(!JSON.stringify(list).includes('SECRET_CIPHERTEXT'), '列表不含密文正文');
+  ok(!JSON.stringify(list).includes(JSON.parse(sealed).d), '列表不含密文正文');
 
   // 未加密详情含正文，但照片不内嵌在详情 JSON 里，改由独立接口按需加载
   const d1Res = await call(env, '/admin/api/letters/' + plain.data.id, { headers: H });
@@ -624,7 +665,7 @@ async function testAdminFiltersAndStats() {
   const env = await adminEnv();
   const a = await create(env, { to: '小满', from: '阿树', m: '夕阳' }, { theme: 'maple' });
   const b = await create(env, { to: '阿橙', from: '阿树', m: '初雪' }, { theme: 'snow' });
-  const sealed = JSON.stringify({ v: 1, enc: 1, s: 'a', i: 'b', d: 'c' });
+  const sealed = sealedEnvelope();
   const encId = (await (await call(env, '/api/letters', {
     method: 'POST', body: { payload: sealed, enc: 1, expires: '7d', theme: 'wave' },
   })).json()).id;
@@ -747,6 +788,110 @@ async function testAdminLegacyAndPagination() {
   }
 }
 
+async function testAdminBatchAndExport() {
+  const env = await adminEnv();
+  const a = await create(env, { to: '小满,阿树', from: '阿树', m: '批量一' });
+  const b = await create(env, { to: '阿橙', from: '阿树', m: '批量二' });
+  const c = await create(env, { to: '=1+1', from: '阿树', m: '批量三' }, { theme: 'snow' });
+  const { cookie } = await loginAdmin(env);
+  const H = adminHeaders(cookie);
+  const ids = [a.data.id, b.data.id];
+
+  // 批量标记风险 + 逐条审计 + 汇总审计
+  const flag = await call(env, '/admin/api/batch', { method: 'POST', headers: H, body: { action: 'flag', risk: 'high', ids } });
+  await eq(flag.status, 200, '批量标记风险应 200');
+  const fdata = await flag.json();
+  await eq(fdata.okCount, 2, '批量标记风险成功 2 封');
+  await eq(fdata.failCount, 0, '批量标记风险失败 0 封');
+  ok(JSON.parse(await env.LETTERS.get('admin:meta:' + a.data.id)).risk === 'high', '批量标记风险写入 admin:meta');
+  const flaggedAudits = (await (await call(env, '/admin/api/audit?action=letter_flagged&limit=100', { headers: H })).json()).items;
+  ok(flaggedAudits.some(x => x.letterId === a.data.id) && flaggedAudits.some(x => x.letterId === b.data.id), '批量操作逐条写审计');
+  const batchAudit = (await (await call(env, '/admin/api/audit?action=batch_completed', { headers: H })).json()).items;
+  ok(batchAudit.length >= 1 && batchAudit[0].detail.includes('ok=2'), '批量操作写汇总审计');
+
+  // 批量追加备注（保留原备注）
+  await call(env, '/admin/api/letters/' + a.data.id + '/note', { method: 'POST', headers: H, body: { note: '原备注' } });
+  const noteRes = await call(env, '/admin/api/batch', { method: 'POST', headers: H, body: { action: 'note', note: '批量备注', ids } });
+  await eq((await noteRes.json()).okCount, 2, '批量备注成功 2 封');
+  const aMeta = JSON.parse(await env.LETTERS.get('admin:meta:' + a.data.id));
+  ok(aMeta.adminNote.includes('原备注') && aMeta.adminNote.includes('批量备注'), '批量备注追加不覆盖原备注');
+  const bMeta = JSON.parse(await env.LETTERS.get('admin:meta:' + b.data.id));
+  await eq(bMeta.adminNote, '批量备注', '无原备注时直接写入');
+
+  // 批量审核
+  const rv = await call(env, '/admin/api/batch', { method: 'POST', headers: H, body: { action: 'review', ids } });
+  await eq((await rv.json()).okCount, 2, '批量审核成功 2 封');
+  ok(JSON.parse(await env.LETTERS.get('admin:meta:' + a.data.id)).reviewedAt > 0, '批量审核写入 reviewedAt');
+
+  // 批量撤回
+  const rev = await call(env, '/admin/api/batch', { method: 'POST', headers: H, body: { action: 'revoke', ids } });
+  await eq((await rev.json()).okCount, 2, '批量撤回成功 2 封');
+  await eq((await call(env, '/api/letters/' + a.data.id)).status, 410, '批量撤回后短链 410');
+
+  // 混合不存在 ID：成功/失败分别统计，结果逐项返回
+  const mixed = await call(env, '/admin/api/batch', { method: 'POST', headers: H, body: { action: 'flag', risk: 'low', ids: [c.data.id, 'zzzzzzzz'] } });
+  const md = await mixed.json();
+  await eq(md.okCount, 1, '混合批量操作成功 1 封');
+  await eq(md.failCount, 1, '混合批量操作失败 1 封');
+  ok(md.results.some(x => x.id === 'zzzzzzzz' && !x.ok && x.error === 'not_found'), '批量结果逐项返回失败原因');
+
+  // 参数校验
+  for (const [name, body] of [
+    ['未知动作', { action: 'delete_all', ids }],
+    ['空 ids', { action: 'flag', risk: 'high', ids: [] }],
+    ['非法 id', { action: 'flag', risk: 'high', ids: ['../bad'] }],
+    ['超过 100 封', { action: 'flag', risk: 'high', ids: Array.from({ length: 101 }, (_, i) => 'id' + String(i).padStart(6, '0')) }],
+    ['非法风险', { action: 'flag', risk: 'urgent', ids }],
+    ['空备注', { action: 'note', note: '   ', ids }],
+  ]) {
+    const res = await call(env, '/admin/api/batch', { method: 'POST', headers: H, body });
+    await eq(res.status, 400, `批量参数校验：${name} 应 400`);
+  }
+
+  // 导出 JSON：只含元数据字段，不带正文/照片
+  const expJ = await call(env, '/admin/api/export?format=json', { headers: H });
+  await eq(expJ.status, 200, '导出 JSON 应 200');
+  ok((expJ.headers.get('content-disposition') || '').includes('attachment'), '导出带 attachment');
+  const expData = await expJ.json();
+  ok(expData.count === 3 && expData.items.length === 3, '导出 JSON 含 3 封信');
+  ok(expData.items.every(x => !('body' in x) && !('photo' in x) && !('photoUrl' in x)), '导出只含元数据，不含正文与照片');
+  const exportAudits = (await (await call(env, '/admin/api/audit?action=data_exported', { headers: H })).json()).items;
+  ok(exportAudits.length >= 1, '导出写审计日志');
+
+  // 导出 CSV：筛选生效、带 BOM、防公式注入
+  const expC = await call(env, '/admin/api/export?format=csv&theme=snow', { headers: H });
+  await eq(expC.status, 200, '导出 CSV 应 200');
+  ok((expC.headers.get('content-type') || '').includes('text/csv'), '导出 CSV content-type');
+  const csvBuf = new Uint8Array(await expC.arrayBuffer());
+  ok(csvBuf[0] === 0xef && csvBuf[1] === 0xbb && csvBuf[2] === 0xbf, 'CSV 带 UTF-8 BOM');
+  const csv = new TextDecoder().decode(csvBuf);
+  ok(csv.includes('id,createdAt'), 'CSV 含表头');
+  ok(csv.includes(c.data.id), 'CSV 按筛选导出目标信');
+  ok(!csv.includes(a.data.id), 'CSV 筛选掉其他主题');
+  ok(csv.includes("'=1+1"), 'CSV 防公式注入字段带前缀');
+  await eq((await call(env, '/admin/api/export?format=xml', { headers: H })).status, 400, '导出格式非法应 400');
+
+  // 单封物理清理
+  const single = await create(env, { to: '待清理', from: '阿树', m: '清理测试' });
+  const pr = await call(env, '/admin/api/letters/' + single.data.id + '/purge', { method: 'POST', headers: H, body: {} });
+  await eq(pr.status, 200, '单封物理清理应 200');
+  ok(!(await env.LETTERS.get('letter:' + single.data.id)), '物理清理删除 letter');
+  ok(!(await env.LETTERS.get('admin:meta:' + single.data.id)), '物理清理删除 admin:meta');
+  ok(!(await env.LETTERS.get('meta:' + single.data.id)), '物理清理删除 meta');
+  ok(!(await env.LETTERS.get('views:' + single.data.id)), '物理清理删除 views');
+  ok(![...env.LETTERS.map.keys()].some(k => k.startsWith('admin:idx:') && k.endsWith(':' + single.data.id)), '物理清理删除索引 key');
+  await eq((await call(env, '/api/letters/' + single.data.id)).status, 404, '物理清理后短链 404');
+  const purgeAudit = (await (await call(env, '/admin/api/audit?letterId=' + single.data.id, { headers: H })).json()).items;
+  ok(purgeAudit.some(x => x.action === 'letter_purged'), '物理清理写审计');
+  await eq((await call(env, '/admin/api/letters/' + single.data.id + '/purge', { method: 'POST', headers: H, body: {} })).status, 404, '重复清理返回 404');
+
+  // 批量物理清理
+  const bp = await call(env, '/admin/api/batch', { method: 'POST', headers: H, body: { action: 'purge', ids: [c.data.id] } });
+  await eq((await bp.json()).okCount, 1, '批量物理清理成功 1 封');
+  ok(!(await env.LETTERS.get('letter:' + c.data.id)), '批量物理清理删除 letter');
+  ok(![...env.LETTERS.map.keys()].some(k => k.startsWith('admin:idx:') && k.endsWith(':' + c.data.id)), '批量物理清理删除索引 key');
+}
+
 async function testAdminXssAndLeak() {
   const env = await adminEnv();
   const evil = '<img src=x onerror=alert(1)>';
@@ -795,6 +940,7 @@ const suites = [
   ['后台列表与详情', testAdminLettersAndDetail],
   ['后台撤回/风险/备注/审计', testAdminRevokeFlagNoteAudit],
   ['后台筛选与统计', testAdminFiltersAndStats],
+  ['后台批量操作与导出', testAdminBatchAndExport],
   ['旧信兼容与分页', testAdminLegacyAndPagination],
   ['后台 XSS 与泄露检查', testAdminXssAndLeak],
 ];

@@ -1,5 +1,5 @@
-import { THEMES, CARD, byId, paintCover, paintSwatch, paintPaper, pixelatePhoto } from './art.js?v=26';
-import { Fx } from './tree.js?v=26';
+import { THEMES, CARD, byId, paintCover, paintSwatch, paintPaper, pixelatePhoto } from './art.js?v=27';
+import { Fx } from './tree.js?v=27';
 
 const $ = s => document.querySelector(s);
 const app = $('#app');

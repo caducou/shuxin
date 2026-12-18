@@ -2,18 +2,21 @@
    页面和脚本走 network-first（保证一改就能看到），
    字体和图片走 cache-first（它们最大、也最少变）。 */
 
-const CACHE = 'shuxin-v11';
+const CACHE = 'shuxin-v12';
 const PRECACHE = [
   './',
   './index.html',
+  './privacy.html',
   './style.css',
   './js/app.js',
   './js/art.js',
   './js/tree.js',
+  './js/boot.js',
   './fonts/fusion-pixel-12-hans.woff2',
   './og.png',
   './manifest.webmanifest',
   './icon-192.png',
+  './icon-512.png',
 ];
 
 self.addEventListener('install', e => {

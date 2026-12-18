@@ -78,13 +78,16 @@ Cloudflare KV
 | POST | `/admin/api/letters/:id/note` | `{ note }` 添加后台备注（普通用户不可见） |
 | POST | `/admin/api/letters/:id/review` | `{ reviewed?: boolean }` 标记已审核 |
 | POST | `/admin/api/letters/:id/revoke` | 管理员撤回，普通短链立即返回 `revoked` |
+| POST | `/admin/api/letters/:id/purge` | 管理员物理清理：删除正文/密文、照片、打开次数、后台记录与列表索引，只留审计 |
+| POST | `/admin/api/batch` | 批量操作 `{ action: flag\|note\|review\|revoke\|purge, ids, risk?, note?, reviewed? }`，单次最多 100 封，逐条执行并逐条写审计 |
+| GET | `/admin/api/export` | 按列表筛选条件导出元数据：`format=json\|csv`，最多 1000 条，不导出正文/照片/密文 |
 | GET | `/admin/api/audit` | 审计日志：`letterId / action / cursor / limit` |
 | GET | `/admin/api/backfill` | 旧信补建进度：`{ indexing, done, scanned, updatedAt }` |
 | POST | `/admin/api/backfill` | 手动触发旧信补建（异步启动，立即返回 `{ started: true }`） |
 
-创建时会校验：`expires` 必须在白名单里（`1d/7d/30d`；旧版 `never` 已拒绝），`payload` 必须是可解析的 JSON——普通信要有非空 `m` 且不超过 300 字，收件人 `to` / 署名 `from` 各不超过 14 字，主题在六种之内；照片必须是 `data:image/(png|jpeg|webp);base64,`，解码后不超过 160KB，且尺寸为前端的 120×160 像素画；加密信要有完整的 `s/i/d` base64url 信封。整个 `payload` 的 UTF-8 字节上限仍是 40 万字节。
+创建时会校验：`expires` 必须在白名单里（`1d/7d/30d`；旧版 `never` 已拒绝），`payload` 必须是可解析的 JSON——普通信要有非空 `m` 且不超过 300 字，收件人 `to` / 署名 `from` 各不超过 14 字且不允许控制字符（换行、制表符等），主题在六种之内；照片必须是 `data:image/(png|jpeg|webp);base64,`，解码后不超过 160KB，且尺寸为前端的 120×160 像素画；加密信要有完整的 `s/i/d` base64url 信封，并严格校验 `v` 版本（缺省或 1）、盐 16 字节、IV 12 字节、密文至少 16 字节 GCM tag 且不超过 40 万字节。整个 `payload` 的 UTF-8 字节上限仍是 40 万字节。写入前会先探一下 `letter:<id>`，8 位随机 ID 撞了就重试（最多 5 次）。
 
-读取时依次检查：是否存在 → 是否撤回 → 是否过期 → 是否超过次数。计数不放在 GET 里，而是等前端把信展示出来再 `POST /opened`——聊天软件的预览抓取、刷新、加密信输错密码都不会消耗「只看一次」。
+读取时依次检查：是否存在 → 是否撤回 → 是否过期 → 是否超过次数。计数不放在 GET 里，而是等阅读页把信完整渲染出来（树长完、信挂上枝头）之后再 `POST /opened`，不依赖用户是否点开卡片；加密信要等密码正确、本地解密并渲染后才上报。因此聊天软件的预览抓取、刷新、加密信输错密码都不会消耗「只看一次」。
 
 ### 密码
 
@@ -114,6 +117,7 @@ Cloudflare KV
 
 - 未加密信件保存正文、收件人、署名、照片和元数据，管理员后台可以查看；加密信件只保存密文信封，后台无法查看或解密。
 - 保留期限：1/7/30 天（旧永久信不再新增，已有记录继续兼容）；过期或撤回后再保留 30 天清理；审计日志 180 天；管理员会话 1 小时。
+- 管理员可批量标记风险/备注/审核/撤回、按筛选导出元数据（不含正文与照片），以及执行物理清理；清理后信件与后台记录立即删除，但对应审计日志保留 180 天。
 - 管理员访问范围、审计记录字段、撤回方式（分享面板 / 管理链接 / 管理员撤回）。
 - 密码信件的保护边界（密码不出浏览器、忘记无法恢复、拿到链接和密码的人仍可查看）以及长链接 `#l=` 与短链预览的差别。
 
@@ -160,7 +164,11 @@ npx wrangler secret put ADMIN_SESSION_SECRET     # 可选；不设时由密码�
 - 加密信件：后台只显示「信件已加密，服务端无法查看正文」与密文存在状态，**不提供解密入口**，也不会把密文当正文返回。
 - 未加密信件的照片不放进详情 JSON：详情只返回 `hasPhoto` 与 `photoUrl`，前端按需请求 `GET /admin/api/letters/:id/photo`，避免大 base64 把详情接口和页面拖重。
 - 管理员撤回会同时更新 `letter:<id>` 的 `r=1`，所以原 `POST /api/letters/:id/revoke` 与公开 `GET /api/letters/:id` 的过期/撤回/次数逻辑都保持不变。
-- 审计动作包括 `admin_login_success`、`admin_login_failed`、`admin_logout`、`letter_viewed`、`letter_reviewed`、`letter_flagged`、`letter_revoked_by_admin`、`note_added`、`risk_changed`，记录操作人、信件 ID、时间、结果与摘要，保留 180 天。摘要字段同时写入 KV metadata，列表读取不再对每条记录单独 GET；旧日志没有完整 metadata 时自动回退读 value。
+- 后台支持勾选当前页批量标记风险、追加备注（追加在原备注后，不覆盖）、标记已审核、撤回、物理清理；批量操作逐条执行并逐条写审计，再补一条 `batch_completed` 汇总（操作范围数量与成功/失败数），结果逐项返回。
+- 后台可按当前列表筛选导出 JSON / CSV 元数据（收件人、署名、摘要、次数、风险、备注等，不含正文、照片、密文）；单次最多 1000 条、超出标 `truncated`，CSV 带 UTF-8 BOM 并对 `= + - @` 开头字段加前缀防公式注入；导出动作写审计。
+- 物理清理（单封或批量）会删除 `letter / meta / views / admin:meta / admin:idx`，短链立即 404；审计日志保留 180 天，不会被清理。
+- 后台审计页支持按操作类型（登录成功/失败、查看、风险标记、备注、审核、撤回、物理清理、批量汇总、导出等）和信件 ID 组合筛选，与后端 `action` 参数对齐。
+- 审计动作包括 `admin_login_success`、`admin_login_failed`、`admin_logout`、`letter_viewed`、`letter_reviewed`、`letter_flagged`、`letter_revoked_by_admin`、`note_added`、`risk_changed`、`letter_purged`、`batch_completed`、`data_exported`，记录操作人、信件 ID、时间、结果与摘要，保留 180 天。摘要字段同时写入 KV metadata，列表读取不再对每条记录单独 GET；旧日志没有完整 metadata 时自动回退读 value。
 
 ## 部署
 
@@ -203,14 +211,14 @@ npx wrangler kv namespace create LETTERS
 ## 本地开发
 
 ```bash
-npm install
+npm ci                 # 按 package-lock.json 安装（wrangler 版本固定为 4.42.0）
 npx wrangler dev       # http://127.0.0.1:8788，KV 用本地模拟，不需要登录
-npm test               # Worker 单测：有效期、payload/字段/照片校验、次数与元数据同步、撤回、OG、CSP、限流、后台认证/注销/PBKDF2/审计/分页/XSS/照片接口/补建
-npm run check          # 发版自检：前端版本号一致性、关键文件、PWA manifest、Wrangler 配置
+npm test               # Worker 单测：有效期、payload/字段/照片/信封校验、次数与元数据同步、撤回、OG、CSP/HSTS、限流、后台认证/注销/PBKDF2/审计/分页/批量/导出/清理/XSS/照片接口/补建
+npm run check          # 发版自检：前端版本号一致性、关键文件、PWA manifest、安全头、Wrangler 配置
 npm run admin:hash -- '你的管理员密码'   # 生成带盐 PBKDF2 哈希
 ```
 
-单测不依赖 wrangler / miniflare：`worker/test.mjs` 里用一个内存 KV 直接调 Worker 的 `fetch`，改接口时先跑一遍。`.github/workflows/ci.yml` 会在 push / PR 时自动跑 `npm test`、`npm run check` 和 `wrangler deploy --dry-run`。
+单测不依赖 wrangler / miniflare：`worker/test.mjs` 里用一个内存 KV 直接调 Worker 的 `fetch`，改接口时先跑一遍。仓库提交了 `package-lock.json`，本地与 CI 用 `npm ci` 安装，安装结果可复现；升级 wrangler 时同步改 `package.json` 并重新生成锁文件。`.github/workflows/ci.yml` 会在 push / PR 时自动跑 `npm test`、`npm run check` 和 `wrangler deploy --dry-run`。
 
 只改前端时也可以 `python3 -m http.server 8787`，这时没有接口，分享会自动走长链接。
 
@@ -225,12 +233,14 @@ npm run admin:hash -- '你的管理员密码'   # 生成带盐 PBKDF2 哈希
 - 收信人或署名留空时，阅读端显示「亲爱的朋友」，也不画那根孤零零的破折号。
 - 减少动效：撕纸和生长不播动画、树静态画一帧，装饰性的循环动画用 `animation:none` 停掉。
 - 空闲不烧 CPU：没有树的时候不跑 `requestAnimationFrame`，切到后台直接停；树长完后树干烘焙、叶片按颜色合批、30fps 重绘。
-- 首页有 PWA `manifest.webmanifest` 与 180/192/512 像素树图标；隐私说明在 `/privacy`，首页左下角和帮助弹窗都有入口。
+- 首页有 PWA `manifest.webmanifest`（含 `id: "/"`）与 180/192/512 像素树图标，以及 512 的 `maskable` 适配图；隐私说明在 `/privacy`，首页左下角和帮助弹窗都有入口。
+- 打开次数语义：阅读页完整渲染（树长完）后上报，不等用户点开卡片；加密信在密码正确、本地解密渲染后才上报。
 
 ## 发版注意
 
-- `_headers` 给 `/js/*`、`/style.css`、`/fonts/*` 设了 `immutable` 长缓存，靠 URL 上的 `?v=` 换版本。**改前端必须同步改版本号**：`index.html` 里的 `style.css?v=` / `app.js?v=`，以及 `js/app.js` 里 import 的 `art.js?v=` / `tree.js?v=`；`npm run check` 会检查这些版本号是否一致。
-- 公开页面（首页、`/s/:id`、`/privacy`、`/m/:id`）都带限制型 CSP：`default-src 'self'`，只允许同源脚本/样式/连接/字体、`data:`/`blob:` 图片，以及 Cloudflare 自动注入的 Web Analytics 信标（`static.cloudflareinsights.com` / `cloudflareinsights.com`）；禁止其他外部脚本与连接（因内联启动脚本，保留 `'unsafe-inline'`；后台页面则用 nonce CSP）。
+- `_headers` 给 `/js/*`、`/style.css`、`/fonts/*` 设了 `immutable` 长缓存，靠 URL 上的 `?v=` 换版本。**改前端必须同步改版本号**：`index.html` 里的 `style.css?v=` / `app.js?v=` / `boot.js?v=` / `boot-legacy.js?v=`，`js/app.js` 里 import 的 `art.js?v=` / `tree.js?v=`，以及 `worker/index.js` 里管理页引用的 `manage.js?v=`；`npm run check` 会检查这些版本号是否一致。
+- 公开页面（首页、`/s/:id`、`/privacy`、`/m/:id`）都带限制型 CSP：`default-src 'self'`，脚本只允许同源与 Cloudflare Web Analytics 信标（启动兜底和管理页脚本都已拆成独立文件，**不再保留 `script-src 'unsafe-inline'`**；后台页面用 nonce CSP），样式、连接、字体、`data:`/`blob:` 图片也限制在同源与 CF 信标。
+- 所有页面与静态资源都带 `Strict-Transport-Security: max-age=31536000; includeSubDomains`（`_headers` 与 Worker 两条路径同步设置）。
 - Service Worker 会跳过 `/api/`、`/s/`、`/admin`、`/m/`，不会把后台页面或接口响应写进缓存。
 - 页面兜底：脚本 6 秒没起来会自动重载一次（每个会话一次），再失败就显示「没加载出来」和重试按钮，不会留一张白纸。
 
@@ -244,7 +254,7 @@ npm run admin:hash -- '你的管理员密码'   # 生成带盐 PBKDF2 哈希
 - 像素字体没有子集化：正文是用户自己写的，生僻字和生僻姓氏都可能出现，切字集会掉字；要做得先定一份足够大的字表加按需回退。
 - 后台列表/总览依赖 KV `list` 分页扫描：信件量到数万级后单次筛选会变慢，届时再评估迁移到 D1 或 Durable Object；旧信补建也依赖 `list()` 分片扫描。
 - 后台单管理员、无角色区分；退出登录会写 KV 注销名单，正常即时生效，但 KV 跨地域传播极端情况下可能有秒级延迟；会话最长 1 小时自然过期。更换 `ADMIN_SESSION_SECRET` 可立即让所有旧会话失效。
-- 普通用户只能撤回，不能物理删除；管理员也没有批量删除入口，撤回后的记录等 30 天 TTL 清理。后续量大了可以再做批量归档/删除（并记审计）。
+- 普通用户只能撤回，不能物理删除；管理员可以单封或批量物理清理（会记审计）。撤回后的记录仍按 30 天 TTL 自动清理。
 - 限流基于 KV 计数，只挡基础脚本；公开传播后可叠加 Cloudflare WAF 速率规则。单管理员够用，暂不做多角色权限。
-- 短链 OG 图仍是通用图；要按信件出图需要 R2 或独立缩略图 key，并保持加密信只显示通用锁图。
+- 导出最多 1000 条且一次扫描最多 50 页索引，更大量级需要分批筛选导出或迁移 D1。
 - 严格「只看一次」仍受 KV 非原子计数限制（README 与隐私页都说明是近似值）；如果需要绝对原子，需要换 Durable Object。

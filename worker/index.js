@@ -20,9 +20,13 @@ const PHOTO_H = 160;
 const RATE_LIMIT = 15;           // 同一 IP 每小时最多创建 15 封
 const KEEP_AFTER_EXPIRY = 30 * 86400;
 const BACKFILL_BUDGET_MS = 15000; // 旧信补索引单次运行时间预算，超过就停，等下次请求接着跑
+const MAX_BATCH = 100;           // 单次批量操作上限
+const EXPORT_MAX = 1000;         // 一次最多导出多少封
+const HSTS = 'max-age=31536000; includeSubDomains';
 
+// 启动脚本已移到 js/boot.js，公开页不再需要 script-src 'unsafe-inline'
 const PUBLIC_CSP =
-  "default-src 'self'; script-src 'self' 'unsafe-inline' https://static.cloudflareinsights.com; " +
+  "default-src 'self'; script-src 'self' https://static.cloudflareinsights.com; " +
   "style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; " +
   "connect-src 'self' https://cloudflareinsights.com; manifest-src 'self'; " +
   "worker-src 'self'; media-src 'self' blob:; base-uri 'self'; form-action 'self'; frame-ancestors 'self'";
@@ -43,6 +47,7 @@ const json = (obj, status = 200, extra = {}) => new Response(JSON.stringify(obj)
     'content-type': 'application/json; charset=utf-8',
     'cache-control': 'no-store',
     'x-content-type-options': 'nosniff',
+    'strict-transport-security': HSTS,
     ...extra,
   },
 });
@@ -53,6 +58,7 @@ const ADMIN_HEADERS = {
   'referrer-policy': 'no-referrer',
   'x-content-type-options': 'nosniff',
   'x-frame-options': 'DENY',
+  'strict-transport-security': HSTS,
 };
 
 const adminJson = (obj, status = 200, extra = {}) => new Response(JSON.stringify(obj), {
@@ -216,22 +222,39 @@ function validatePayload(payload, enc) {
 
   if (enc) {
     if (data.enc !== 1) return 'bad_payload';
+    if (data.v !== undefined && data.v !== 1) return 'bad_payload';
     if (typeof data.s !== 'string' || typeof data.i !== 'string' || typeof data.d !== 'string') return 'bad_payload';
     if (!data.s || !data.i || !data.d) return 'bad_payload';
     if (data.s.length > 128 || data.i.length > 128 || data.d.length > MAX_PAYLOAD) return 'bad_payload';
     if (!/^[A-Za-z0-9_-]+$/.test(data.s) || !/^[A-Za-z0-9_-]+$/.test(data.i) || !/^[A-Za-z0-9_-]+$/.test(data.d)) {
       return 'bad_payload';
     }
+    // 再解码校验一遍：盐 16 字节、IV 12 字节、密文至少含 16 字节 GCM tag 且不超过 payload 上限
+    let sBytes, iBytes, dBytes;
+    try {
+      sBytes = b64uToBytes(data.s);
+      iBytes = b64uToBytes(data.i);
+      dBytes = b64uToBytes(data.d);
+    } catch {
+      return 'bad_payload';
+    }
+    if (sBytes.length !== 16 || iBytes.length !== 12) return 'bad_payload';
+    if (dBytes.length < 16 || dBytes.length > MAX_PAYLOAD) return 'bad_payload';
     return null;
   }
 
   if (typeof data.m !== 'string' || !data.m.trim()) return 'bad_payload';
   if (data.m.length > MAX_BODY) return 'bad_payload';
   if (data.t !== undefined && (typeof data.t !== 'string' || !THEMES.has(data.t))) return 'bad_payload';
-  if (data.to !== undefined && (typeof data.to !== 'string' || data.to.length > MAX_NAME)) return 'bad_payload';
-  if (data.from !== undefined && (typeof data.from !== 'string' || data.from.length > MAX_NAME)) return 'bad_payload';
+  if (data.to !== undefined && !validName(data.to)) return 'bad_payload';
+  if (data.from !== undefined && !validName(data.from)) return 'bad_payload';
   if (data.p && !validatePhoto(data.p)) return 'bad_payload';
   return null;
+}
+
+/* 收件人 / 署名只允许普通文本：不接收换行、制表符等控制字符 */
+function validName(v) {
+  return typeof v === 'string' && v.length <= MAX_NAME && !/[\u0000-\u001f\u007f]/.test(v);
 }
 
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -534,7 +557,13 @@ async function createLetter(req, env, ctx) {
     } catch { }
   }
 
-  const id = randomId(8);
+  // 8 位随机 ID 碰撞概率极低，写入前还是探一下，撞了就重试
+  let id = '';
+  for (let i = 0; i < 5; i++) {
+    const cand = randomId(8);
+    if (!(await env.LETTERS.get('letter:' + cand))) { id = cand; break; }
+  }
+  if (!id) return json({ error: 'internal' }, 500);
   const value = await gzip(body.payload);
   const keep = expiresAt ? { expiration: expiresAt + KEEP_AFTER_EXPIRY } : {};
   const brief = { c: now, e: expiresAt, x: enc, t: theme, to: meta.to, f: meta.f, s: meta.s };
@@ -914,20 +943,52 @@ function publicRow(rec, views) {
   };
 }
 
+/* 列表、导出共用同一套筛选参数，保证“导出当前筛选结果”与页面所见一致 */
+function parseAdminFilter(sp) {
+  const enc = sp.get('encrypted') != null ? sp.get('encrypted') : (sp.get('enc') || '');
+  return {
+    q: (sp.get('q') || '').trim().toLowerCase().slice(0, 64),
+    to: (sp.get('to') || '').trim().toLowerCase().slice(0, 32),
+    from: (sp.get('from') || '').trim().toLowerCase().slice(0, 32),
+    theme: (sp.get('theme') || '').trim(),
+    enc: String(enc || ''),
+    status: (sp.get('status') || '').trim(),
+    risk: (sp.get('risk') || '').trim(),
+    since: Number(sp.get('since')) || 0,
+    until: Number(sp.get('until')) || 0,
+  };
+}
+
+async function adminEntryMatches(env, id, m, f, now) {
+  if (f.theme && m.t !== f.theme) return false;
+  if (f.enc !== '' && String(m.x || 0) !== f.enc) return false;
+  if (f.risk && (m.risk || 'none') !== f.risk) return false;
+  if (f.to && !String(m.to || '').toLowerCase().includes(f.to)) return false;
+  if (f.from && !String(m.f || '').toLowerCase().includes(f.from)) return false;
+  if (f.q) {
+    const hay = [id, m.to, m.f, m.s].join(' ').toLowerCase();
+    if (!hay.includes(f.q)) return false;
+  }
+  if (f.since && !(Number(m.c) >= f.since)) return false;
+  if (f.until && !(Number(m.c) <= f.until)) return false;
+  if (f.status) {
+    if (f.status === 'limit') {
+      const v = Number(await env.LETTERS.get('views:' + id)) || 0;
+      if (!(m.m && v >= m.m)) return false;
+    } else {
+      const st = m.r ? 'revoked' : (m.e && now > m.e ? 'expired' : 'normal');
+      if (st !== f.status) return false;
+    }
+  }
+  return true;
+}
+
 async function adminListLetters(env, url, ctx) {
   const indexing = await ensureAdminBoot(env, ctx);
   const sp = url.searchParams;
   const limitRaw = Number(sp.get('limit'));
   const limit = Math.min(100, Math.max(1, Number.isFinite(limitRaw) && limitRaw > 0 ? Math.floor(limitRaw) : 20));
-  const q = (sp.get('q') || '').trim().toLowerCase().slice(0, 64);
-  const fTo = (sp.get('to') || '').trim().toLowerCase().slice(0, 32);
-  const fFrom = (sp.get('from') || '').trim().toLowerCase().slice(0, 32);
-  const fTheme = (sp.get('theme') || '').trim();
-  const fEnc = sp.get('encrypted') != null ? sp.get('encrypted') : (sp.get('enc') || '');
-  const fStatus = (sp.get('status') || '').trim();
-  const fRisk = (sp.get('risk') || '').trim();
-  const since = Number(sp.get('since')) || 0;
-  const until = Number(sp.get('until')) || 0;
+  const f = parseAdminFilter(sp);
   const now = Math.floor(Date.now() / 1000);
 
   let cursorIn = sp.get('cursor') || undefined;
@@ -947,26 +1008,7 @@ async function adminListLetters(env, url, ctx) {
       const m = k.metadata || {};
       const id = m.i || k.name.split(':').pop();
       if (!id) continue;
-      if (fTheme && m.t !== fTheme) continue;
-      if (fEnc !== '' && String(m.x || 0) !== String(fEnc)) continue;
-      if (fRisk && (m.risk || 'none') !== fRisk) continue;
-      if (fTo && !String(m.to || '').toLowerCase().includes(fTo)) continue;
-      if (fFrom && !String(m.f || '').toLowerCase().includes(fFrom)) continue;
-      if (q) {
-        const hay = [id, m.to, m.f, m.s].join(' ').toLowerCase();
-        if (!hay.includes(q)) continue;
-      }
-      if (since && !(Number(m.c) >= since)) continue;
-      if (until && !(Number(m.c) <= until)) continue;
-      if (fStatus) {
-        if (fStatus === 'limit') {
-          const v = Number(await env.LETTERS.get('views:' + id)) || 0;
-          if (!(m.m && v >= m.m)) continue;
-        } else {
-          const st = m.r ? 'revoked' : (m.e && now > m.e ? 'expired' : 'normal');
-          if (st !== fStatus) continue;
-        }
-      }
+      if (!(await adminEntryMatches(env, id, m, f, now))) continue;
       collected.push({ id, m });
     }
     if (res.list_complete) { nextCursor = null; break; }
@@ -991,6 +1033,111 @@ async function adminListLetters(env, url, ctx) {
   }));
 
   return adminJson({ items, nextCursor, indexing });
+}
+
+/* ---------- 导出（JSON / CSV） ----------
+   只导出元数据与后台字段，不导出正文、照片和密文；筛选条件与列表一致。
+   单次最多 1000 条，超出会标 truncated。 */
+function toIso(sec) {
+  return sec ? new Date(Number(sec) * 1000).toISOString() : null;
+}
+
+function csvCell(v) {
+  let s = v == null ? '' : String(v);
+  // 防止 Excel 把用户内容当公式执行
+  if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;
+  return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+}
+
+async function adminExport(env, url) {
+  const sp = url.searchParams;
+  const format = (sp.get('format') || 'json').toLowerCase();
+  if (format !== 'json' && format !== 'csv') return adminJson({ error: 'bad_format' }, 400);
+  const f = parseAdminFilter(sp);
+  const now = Math.floor(Date.now() / 1000);
+
+  let cursorIn;
+  let pages = 0;
+  let truncated = false;
+  const entries = [];
+  while (entries.length < EXPORT_MAX && pages < 50) {
+    const res = await env.LETTERS.list({ prefix: 'admin:idx:', limit: 1000, cursor: cursorIn });
+    pages++;
+    const keys = (res && res.keys) || [];
+    for (const k of keys) {
+      if (entries.length >= EXPORT_MAX) { truncated = true; break; }
+      const m = k.metadata || {};
+      const id = m.i || k.name.split(':').pop();
+      if (!id) continue;
+      if (!(await adminEntryMatches(env, id, m, f, now))) continue;
+      entries.push({ id, m });
+    }
+    if (entries.length >= EXPORT_MAX) { if (!res.list_complete) truncated = true; break; }
+    if (!res || res.list_complete || !res.cursor) break;
+    cursorIn = res.cursor;
+  }
+
+  const rows = [];
+  for (const { id, m } of entries) {
+    let rec = null;
+    const raw = await env.LETTERS.get('admin:meta:' + id);
+    if (raw) { try { rec = normalizeAdminMeta(JSON.parse(raw), id); } catch { } }
+    if (!rec) rec = defaultAdminMeta(id, m, null);
+    if (m.r) rec.revoked = true;
+    const views = Number(await env.LETTERS.get('views:' + id)) || 0;
+    const r = publicRow(rec, views);
+    rows.push({
+      id: r.id,
+      createdAt: toIso(r.createdAt),
+      expiresAt: toIso(r.expiresAt),
+      status: r.status,
+      encrypted: r.encrypted,
+      theme: r.theme,
+      to: r.to,
+      from: r.from,
+      snippet: r.snippet,
+      viewCount: r.viewCount,
+      maxViews: r.maxViews,
+      risk: r.risk,
+      adminNote: r.adminNote,
+      flaggedAt: toIso(r.flaggedAt),
+      reviewedAt: toIso(r.reviewedAt),
+      lastAccessAt: toIso(r.lastAccessAt),
+      updatedAt: toIso(r.updatedAt),
+      revoked: r.revoked,
+    });
+  }
+
+  await audit(env, {
+    action: 'data_exported',
+    result: 'ok',
+    detail: 'format=' + format + ' count=' + rows.length + (truncated ? ' truncated=1' : ''),
+  });
+
+  const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+  if (format === 'json') {
+    const body = JSON.stringify({ exportedAt: new Date().toISOString(), count: rows.length, truncated, items: rows }, null, 2);
+    return new Response(body, {
+      status: 200,
+      headers: {
+        ...ADMIN_HEADERS,
+        'content-type': 'application/json; charset=utf-8',
+        'content-disposition': 'attachment; filename="shuxin-letters-' + stamp + '.json"',
+      },
+    });
+  }
+  const cols = ['id', 'createdAt', 'expiresAt', 'status', 'encrypted', 'theme', 'to', 'from', 'snippet',
+    'viewCount', 'maxViews', 'risk', 'adminNote', 'flaggedAt', 'reviewedAt', 'lastAccessAt', 'updatedAt', 'revoked'];
+  const lines = [cols.join(',')];
+  for (const row of rows) lines.push(cols.map(c => csvCell(row[c])).join(','));
+  return new Response('\ufeff' + lines.join('\r\n') + '\r\n', {
+    status: 200,
+    headers: {
+      ...ADMIN_HEADERS,
+      'content-type': 'text/csv; charset=utf-8',
+      'content-disposition': 'attachment; filename="shuxin-letters-' + stamp + '.csv"',
+    },
+  });
 }
 
 async function adminGetLetter(id, env) {
@@ -1172,6 +1319,157 @@ async function adminRevokeLetter(id, env) {
   return adminJson({ ok: true, id });
 }
 
+/* 物理清理：连同后台记录、打开次数、列表索引一起删掉，只留审计日志 */
+async function purgeLetterRecord(env, id, detail) {
+  const got = await env.LETTERS.getWithMetadata('letter:' + id, 'arrayBuffer');
+  const recRaw = await env.LETTERS.get('admin:meta:' + id);
+  if (!got.value && !recRaw) return false;
+  let createdAt = got.metadata && got.metadata.c;
+  if (!createdAt && recRaw) {
+    try { createdAt = Number(JSON.parse(recRaw).createdAt) || 0; } catch { }
+  }
+  const keys = ['letter:' + id, 'meta:' + id, 'views:' + id, 'admin:meta:' + id];
+  if (createdAt) keys.push(indexKey(createdAt, id));
+  await Promise.all(keys.map(k => env.LETTERS.delete(k).catch(() => { })));
+  await audit(env, { letterId: id, action: 'letter_purged', result: 'ok', detail });
+  return true;
+}
+
+async function adminPurgeLetter(id, env) {
+  const ok = await purgeLetterRecord(env, id, 'single');
+  if (!ok) return adminJson({ error: 'not_found' }, 404);
+  return adminJson({ ok: true, id });
+}
+
+/* 批量操作：逐条执行、逐条写审计，最后再补一条 batch_completed 汇总。
+   单次最多 100 封，任何一条失败都不影响其他条，结果逐项返回。 */
+const BATCH_ACTIONS = new Set(['flag', 'note', 'review', 'revoke', 'purge']);
+
+async function adminBatch(req, env) {
+  const body = await readJson(req);
+  if (!body || typeof body !== 'object') return adminJson({ error: 'bad_request' }, 400);
+  const action = body.action;
+  if (typeof action !== 'string' || !BATCH_ACTIONS.has(action)) return adminJson({ error: 'bad_action' }, 400);
+  if (!Array.isArray(body.ids)) return adminJson({ error: 'bad_ids' }, 400);
+  const ids = [...new Set(body.ids.map(x => (typeof x === 'string' ? x.trim() : '')))].filter(Boolean);
+  if (!ids.length || ids.length > MAX_BATCH) return adminJson({ error: 'bad_ids' }, 400);
+  if (ids.some(id => !/^[a-z0-9]{6,16}$/.test(id))) return adminJson({ error: 'bad_ids' }, 400);
+
+  let risk = null;
+  let note = '';
+  let reviewed = true;
+  if (action === 'flag') {
+    risk = body.risk;
+    if (typeof risk !== 'string' || !RISK_LEVELS.has(risk)) return adminJson({ error: 'bad_risk' }, 400);
+  } else if (action === 'note') {
+    if (typeof body.note !== 'string' || !body.note.trim() || body.note.length > MAX_NOTE) {
+      return adminJson({ error: 'bad_note' }, 400);
+    }
+    note = body.note.trim();
+  } else if (action === 'review') {
+    reviewed = body.reviewed !== false;
+  }
+
+  const batchId = randomHex(4);
+  const now = Math.floor(Date.now() / 1000);
+  const results = [];
+
+  for (let index = 0; index < ids.length; index++) {
+    const id = ids[index];
+    const tag = 'batch=' + batchId + ' ' + (index + 1) + '/' + ids.length;
+    try {
+      if (action === 'purge') {
+        const done = await purgeLetterRecord(env, id, tag);
+        results.push(done ? { id, ok: true } : { id, ok: false, error: 'not_found' });
+        continue;
+      }
+      const got = await env.LETTERS.getWithMetadata('letter:' + id, 'arrayBuffer');
+      if (!got.value || !got.metadata) {
+        if (action === 'revoke') {
+          await audit(env, { letterId: id, action: 'letter_revoked_by_admin', result: 'not_found', detail: tag });
+        }
+        results.push({ id, ok: false, error: 'not_found' });
+        continue;
+      }
+      const rec = await getAdminMeta(env, id, got.metadata);
+      if (!rec) {
+        results.push({ id, ok: false, error: 'not_found' });
+        continue;
+      }
+      if (action === 'flag') {
+        const prev = rec.risk || 'none';
+        const next = {
+          ...rec, id,
+          revoked: rec.revoked || !!got.metadata.r,
+          risk,
+          flaggedAt: risk === 'none' ? null : (rec.flaggedAt || now),
+          updatedAt: now,
+        };
+        await saveAdminMeta(env, id, next, keepFor(next));
+        await audit(env, {
+          letterId: id,
+          action: risk === 'none' ? 'risk_changed' : 'letter_flagged',
+          result: 'ok',
+          detail: tag + ' ' + prev + '->' + risk,
+        });
+      } else if (action === 'note') {
+        const prev = rec.adminNote || '';
+        const merged = (prev ? prev + '\n' + note : note).slice(0, MAX_NOTE);
+        const next = {
+          ...rec, id,
+          revoked: rec.revoked || !!got.metadata.r,
+          adminNote: merged,
+          updatedAt: now,
+        };
+        await saveAdminMeta(env, id, next, keepFor(next));
+        await audit(env, { letterId: id, action: 'note_added', result: 'ok', detail: tag + ' ' + note.slice(0, 96) });
+      } else if (action === 'review') {
+        const next = {
+          ...rec, id,
+          revoked: rec.revoked || !!got.metadata.r,
+          reviewedAt: reviewed ? now : null,
+          updatedAt: now,
+        };
+        await saveAdminMeta(env, id, next, keepFor(next));
+        await audit(env, {
+          letterId: id,
+          action: 'letter_reviewed',
+          result: 'ok',
+          detail: tag + ' ' + (reviewed ? 'reviewed' : 'unreviewed'),
+        });
+      } else {
+        const keepExp = (got.metadata.e || now) + KEEP_AFTER_EXPIRY;
+        if (!got.metadata.r) {
+          await env.LETTERS.put('letter:' + id, got.value, {
+            metadata: { ...got.metadata, r: 1 },
+            expiration: keepExp,
+          });
+        }
+        const next = { ...rec, id, revoked: true, updatedAt: now };
+        await saveAdminMeta(env, id, next, { expiration: keepExp });
+        await audit(env, {
+          letterId: id,
+          action: 'letter_revoked_by_admin',
+          result: 'ok',
+          detail: tag + ' ' + (got.metadata.x ? 'encrypted' : 'plain'),
+        });
+      }
+      results.push({ id, ok: true });
+    } catch {
+      results.push({ id, ok: false, error: 'internal' });
+    }
+  }
+
+  const okCount = results.filter(r => r.ok).length;
+  const failCount = results.length - okCount;
+  await audit(env, {
+    action: 'batch_completed',
+    result: failCount ? 'partial' : 'ok',
+    detail: action + ' ok=' + okCount + ' fail=' + failCount + ' total=' + results.length + ' batch=' + batchId,
+  });
+  return adminJson({ ok: true, action, batchId, okCount, failCount, results });
+}
+
 async function adminAuditList(env, url) {
   const sp = url.searchParams;
   const limitRaw = Number(sp.get('limit'));
@@ -1275,6 +1573,8 @@ async function handleAdminApi(req, env, url, ctx) {
   if (p === '/admin/api/stats' && req.method === 'GET') return adminStats(env, ctx);
   if (p === '/admin/api/letters' && req.method === 'GET') return adminListLetters(env, url, ctx);
   if (p === '/admin/api/audit' && req.method === 'GET') return adminAuditList(env, url);
+  if (p === '/admin/api/export' && req.method === 'GET') return adminExport(env, url);
+  if (p === '/admin/api/batch' && req.method === 'POST') return adminBatch(req, env);
   if (p === '/admin/api/backfill' && req.method === 'GET') {
     return adminJson(await backfillStatus(env));
   }
@@ -1312,6 +1612,11 @@ async function handleAdminApi(req, env, url, ctx) {
   if (m) {
     if (req.method !== 'POST') return adminJson({ error: 'method_not_allowed' }, 405);
     return adminRevokeLetter(m[1], env);
+  }
+  m = p.match(/^\/admin\/api\/letters\/([a-z0-9]{6,16})\/purge\/?$/);
+  if (m) {
+    if (req.method !== 'POST') return adminJson({ error: 'method_not_allowed' }, 405);
+    return adminPurgeLetter(m[1], env);
   }
 
   return adminJson({ error: 'not_found' }, 404);
@@ -1360,6 +1665,7 @@ async function letterPage(id, url, env, req) {
       'x-frame-options': 'SAMEORIGIN',
       'permissions-policy': 'camera=(), microphone=(), geolocation=()',
       'x-robots-tag': 'noindex, nofollow',
+      'strict-transport-security': HSTS,
       'content-security-policy': PUBLIC_CSP,
     },
   });
@@ -1400,35 +1706,8 @@ function managePage(id) {
   <button class="ghost" id="back">回到首页</button>
   <p class="msg" id="msg"></p>
 </div>
-<script>
-const id = location.pathname.split('/').filter(Boolean).pop();
-const key = decodeURIComponent(location.hash.replace(/^#k=/, ''));
-const $ = s => document.querySelector(s);
-const fmt = t => t ? new Date(t * 1000).toLocaleString('zh-CN') : '永久';
-async function load() {
-  // 密钥放在 body 里，不放进 URL：query 会进访问日志和 Referer
-  const r = await fetch('/api/letters/' + id + '/manage', {
-    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ key })
-  });
-  const d = await r.json().catch(() => ({}));
-  if (!r.ok) { $('#msg').textContent = d.error === 'forbidden' ? '管理密钥不对，打不开。' : '这封信已经找不到了。'; $('#revoke').disabled = true; return; }
-  $('#c').textContent = fmt(d.createdAt);
-  $('#s').textContent = d.revoked ? '已撤回' : '正常';
-  $('#e').textContent = fmt(d.expiresAt);
-  $('#v').textContent = d.views + (d.maxViews ? ' / ' + d.maxViews : '');
-  $('#revoke').disabled = !!d.revoked;
-}
-$('#revoke').onclick = async () => {
-  if (!confirm('撤回后，这个链接就打不开了。确定吗？')) return;
-  const r = await fetch('/api/letters/' + id + '/revoke', {
-    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ key })
-  });
-  $('#msg').textContent = r.ok ? '已撤回，链接现在打不开了。' : '撤回失败，请稍后再试。';
-  if (r.ok) { $('#s').textContent = '已撤回'; $('#revoke').disabled = true; }
-};
-$('#back').onclick = () => location.href = '/';
-load();
-</script></body></html>`;
+<script src="/js/manage.js?v=27"></script>
+</body></html>`;
   return new Response(html, {
     headers: {
       'content-type': 'text/html; charset=utf-8',
@@ -1438,6 +1717,7 @@ load();
       'x-content-type-options': 'nosniff',
       'x-frame-options': 'SAMEORIGIN',
       'permissions-policy': 'camera=(), microphone=(), geolocation=()',
+      'strict-transport-security': HSTS,
       'content-security-policy': PUBLIC_CSP,
     },
   });
@@ -1480,6 +1760,7 @@ export default {
       h.set('x-content-type-options', 'nosniff');
       h.set('x-frame-options', 'SAMEORIGIN');
       h.set('permissions-policy', 'camera=(), microphone=(), geolocation=()');
+      h.set('strict-transport-security', HSTS);
       return new Response(res.body, { status: res.status, headers: h });
     }
 
@@ -1513,6 +1794,7 @@ export default {
     h.set('x-content-type-options', 'nosniff');
     h.set('x-frame-options', 'SAMEORIGIN');
     h.set('permissions-policy', 'camera=(), microphone=(), geolocation=()');
+    h.set('strict-transport-security', HSTS);
     h.set('content-security-policy', PUBLIC_CSP);
     return new Response(res.body, { status: res.status, statusText: res.statusText, headers: h });
   },

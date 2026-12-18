@@ -123,6 +123,8 @@ export function adminPage(nonce) {
   .badge.medium{background:#fdf1dd;color:#8c5a12}
   .badge.high{background:#f8e2df;color:#a42c21}
   .pager{display:flex;gap:10px;align-items:center;justify-content:flex-end;margin-top:10px;font-size:12px;color:rgba(35,38,43,.6)}
+  .batch-bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:0 0 10px}
+  .batch-bar select,.batch-bar input[type=text]{height:30px;padding:0 8px;border:1px solid rgba(35,38,43,.16);border-radius:8px;background:#fafbfc;font-size:12px;min-width:0}
   .detail{margin-top:14px}
   .detail-head{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:10px}
   .detail-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:8px 18px;margin-bottom:12px}
@@ -222,9 +224,28 @@ export function adminPage(nonce) {
       <button class="btn ghost sm" id="backfillBtn" type="button">补建旧信索引</button>
     </div>
     <p class="idx-note" id="idxNotice" hidden>旧信索引正在后台生成，列表可能暂时不完整；完成后会自动刷新。</p>
+    <div class="batch-bar" id="batchBar">
+      <span class="muted" id="selInfo">已选 0 封</span>
+      <select id="batchAction" aria-label="批量操作">
+        <option value="flag:high">标记为高风险</option>
+        <option value="flag:medium">标记为中风险</option>
+        <option value="flag:low">标记为低风险</option>
+        <option value="flag:none">清除风险标记</option>
+        <option value="note">追加后台备注</option>
+        <option value="review">标记已审核</option>
+        <option value="revoke">批量撤回</option>
+        <option value="purge">物理清理（不可恢复）</option>
+      </select>
+      <input id="batchNote" type="text" maxlength="1000" placeholder="批量追加的备注内容" hidden>
+      <button class="btn sm" id="batchApply" type="button">执行</button>
+      <button class="btn ghost sm" id="exportJson" type="button">导出 JSON</button>
+      <button class="btn ghost sm" id="exportCsv" type="button">导出 CSV</button>
+      <span class="msg" id="batchMsg" style="margin:0"></span>
+    </div>
     <div class="table-wrap">
       <table>
         <thead><tr>
+          <th><input type="checkbox" id="checkAll" aria-label="选择本页"></th>
           <th>ID</th><th>创建时间</th><th>过期时间</th><th>加密</th><th>主题</th>
           <th>收件人</th><th>署名</th><th>摘要</th><th>查看次数</th><th>状态</th>
           <th>风险</th><th>后台备注</th><th>操作</th>
@@ -266,6 +287,7 @@ export function adminPage(nonce) {
         <div class="row-actions" style="margin-top:0">
           <button class="btn sm" id="noteBtn" type="button">保存备注</button>
           <button class="btn danger sm" id="revokeBtn" type="button">管理员撤回</button>
+          <button class="btn danger sm" id="purgeBtn" type="button">物理清理</button>
         </div>
       </div>
     </div>
@@ -275,6 +297,21 @@ export function adminPage(nonce) {
     <h2>审计日志</h2>
     <div class="row-actions" style="margin:0 0 10px">
       <input id="auditFilter" placeholder="按信件 ID 过滤，留空看全部" style="height:32px;padding:0 8px;border:1px solid rgba(35,38,43,.16);border-radius:8px;background:#fafbfc;min-width:220px">
+      <select id="auditAction" aria-label="按操作类型过滤" style="height:32px;padding:0 8px;border:1px solid rgba(35,38,43,.16);border-radius:8px;background:#fafbfc">
+        <option value="">全部操作</option>
+        <option value="admin_login_success">管理员登录成功</option>
+        <option value="admin_login_failed">管理员登录失败</option>
+        <option value="admin_logout">管理员退出</option>
+        <option value="letter_viewed">查看信件</option>
+        <option value="letter_reviewed">标记已审核</option>
+        <option value="letter_flagged">标记风险</option>
+        <option value="risk_changed">调整风险</option>
+        <option value="note_added">添加备注</option>
+        <option value="letter_revoked_by_admin">管理员撤回</option>
+        <option value="letter_purged">物理清理</option>
+        <option value="batch_completed">批量操作汇总</option>
+        <option value="data_exported">导出数据</option>
+      </select>
       <button class="btn ghost sm" id="auditBtn" type="button">查询日志</button>
       <span class="msg" id="auditMsg" style="margin:0"></span>
     </div>
@@ -311,9 +348,12 @@ export function adminPage(nonce) {
     letter_flagged:'标记风险',
     letter_revoked_by_admin:'管理员撤回',
     note_added:'添加备注',
-    risk_changed:'调整风险'
+    risk_changed:'调整风险',
+    letter_purged:'物理清理',
+    batch_completed:'批量操作汇总',
+    data_exported:'导出数据'
   };
-  var state = { stack: [null], nextCursor: null, detail: null, detailId: null, indexing: false, idxTimer: 0 };
+  var state = { stack: [null], nextCursor: null, detail: null, detailId: null, indexing: false, idxTimer: 0, selected: new Set(), pageItems: [] };
 
   function api(path, opts){
     opts = opts || {};
@@ -427,19 +467,43 @@ export function adminPage(nonce) {
 
   function badge(text, cls){ return el('span', 'badge' + (cls ? ' ' + cls : ''), text); }
 
+  function updateSelInfo(){
+    var n = state.selected.size;
+    $('#selInfo').textContent = '已选 ' + n + ' 封';
+    var all = state.pageItems.length > 0 && state.pageItems.every(function(it){ return state.selected.has(it.id); });
+    var checkAll = $('#checkAll');
+    checkAll.checked = all;
+    checkAll.indeterminate = !all && state.pageItems.some(function(it){ return state.selected.has(it.id); });
+  }
+
   function renderRows(items){
     var body = $('#rows');
     body.textContent = '';
+    state.pageItems = items.slice();
     if (!items.length) {
       var tr = el('tr');
       var td = el('td', 'muted', '没有符合条件的信件');
-      td.colSpan = 13;
+      td.colSpan = 14;
       tr.appendChild(td);
       body.appendChild(tr);
+      updateSelInfo();
       return;
     }
     items.forEach(function(it){
       var tr = el('tr');
+      var ckTd = el('td');
+      var cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.className = 'row-check';
+      cb.dataset.id = it.id;
+      cb.checked = state.selected.has(it.id);
+      cb.setAttribute('aria-label', '选择 ' + it.id);
+      cb.addEventListener('change', function(){
+        if (cb.checked) state.selected.add(it.id); else state.selected.delete(it.id);
+        updateSelInfo();
+      });
+      ckTd.appendChild(cb);
+      tr.appendChild(ckTd);
       var idTd = el('td', 'mono');
       idTd.appendChild(el('span', '', it.id));
       tr.appendChild(idTd);
@@ -469,12 +533,14 @@ export function adminPage(nonce) {
       ops.appendChild(btn('撤回', function(){ revoke(it.id, it.revoked); }));
       ops.appendChild(btn('审计', function(){
         $('#auditFilter').value = it.id;
-        loadAudit(it.id);
+        $('#auditAction').value = '';
+        loadAudit(it.id, '');
         $('#auditList').scrollIntoView({ behavior: 'smooth', block: 'center' });
       }));
       tr.appendChild(ops);
       body.appendChild(tr);
     });
+    updateSelInfo();
   }
 
   function btn(text, fn){
@@ -502,7 +568,7 @@ export function adminPage(nonce) {
       state.detail = d;
       renderDetail(d);
       loadList(state.stack[state.stack.length - 1]);
-      loadAudit(id);
+      loadAudit(id, $('#auditAction').value);
     }).catch(function(e){
       $('#detailBody').textContent = '加载失败：' + e.message;
     });
@@ -617,10 +683,11 @@ export function adminPage(nonce) {
   $('#closeDetail').addEventListener('click', function(){ $('#detail').hidden = true; });
 
   /* ---------- 审计 ---------- */
-  function loadAudit(letterId){
+  function loadAudit(letterId, action){
     var p = new URLSearchParams();
     p.set('limit', '50');
     if (letterId) p.set('letterId', letterId);
+    if (action) p.set('action', action);
     return api('/admin/api/audit?' + p.toString()).then(function(d){
       var box = $('#auditList');
       box.textContent = '';
@@ -642,11 +709,108 @@ export function adminPage(nonce) {
     }).catch(function(e){ say('auditMsg', '审计日志加载失败：' + e.message, true); });
   }
 
-  $('#auditBtn').addEventListener('click', function(){ loadAudit($('#auditFilter').value.trim()); });
+  $('#auditBtn').addEventListener('click', function(){ loadAudit($('#auditFilter').value.trim(), $('#auditAction').value); });
+
+  /* ---------- 批量操作与导出 ---------- */
+  $('#checkAll').addEventListener('change', function(){
+    var on = this.checked;
+    state.pageItems.forEach(function(it){
+      if (on) state.selected.add(it.id); else state.selected.delete(it.id);
+    });
+    renderRows(state.pageItems);
+  });
+
+  $('#batchAction').addEventListener('change', function(){
+    $('#batchNote').hidden = $('#batchAction').value !== 'note';
+  });
+
+  $('#batchApply').addEventListener('click', function(){
+    var ids = Array.from(state.selected);
+    if (!ids.length) { say('batchMsg', '先勾选要操作的信件。', true); return; }
+    var sel = $('#batchAction');
+    var val = sel.value;
+    var parts = val.split(':');
+    var action = parts[0];
+    var label = sel.options[sel.selectedIndex].textContent;
+    var body = { action: action, ids: ids };
+    if (action === 'flag') body.risk = parts[1];
+    if (action === 'note') {
+      var note = $('#batchNote').value.trim();
+      if (!note) { say('batchMsg', '请填写要追加的备注。', true); return; }
+      body.note = note;
+    }
+    if (action === 'purge') {
+      if (!confirm('将对选中的 ' + ids.length + ' 封信做物理清理：正文、照片、密文、打开次数和后台记录都会被永久删除，无法恢复。确定继续吗？')) return;
+    } else if (action === 'revoke') {
+      if (!confirm('确定批量撤回选中的 ' + ids.length + ' 封信吗？普通短链将立即无法打开。')) return;
+    } else if (!confirm('确定对选中的 ' + ids.length + ' 封信执行「' + label + '」吗？')) {
+      return;
+    }
+    $('#batchApply').disabled = true;
+    say('batchMsg', '执行中…');
+    api('/admin/api/batch', { method: 'POST', body: body }).then(function(d){
+      state.selected.clear();
+      $('#detail').hidden = true;
+      state.detail = null;
+      state.detailId = null;
+      say('batchMsg', label + '：成功 ' + d.okCount + ' 封，失败 ' + d.failCount + ' 封');
+      return loadList(state.stack[state.stack.length - 1]).then(function(){
+        loadStats();
+        loadAudit('', $('#auditAction').value);
+      });
+    }).catch(function(e){
+      say('batchMsg', '批量操作失败：' + e.message, true);
+    }).then(function(){ $('#batchApply').disabled = false; });
+  });
+
+  function exportData(format){
+    var p = queryParams();
+    p.set('format', format);
+    say('batchMsg', '正在导出…');
+    fetch('/admin/api/export?' + p.toString(), { credentials: 'same-origin' }).then(function(r){
+      if (r.status === 401) { location.reload(); throw new Error('登录已失效'); }
+      if (!r.ok) {
+        return r.json().catch(function(){ return {}; }).then(function(d){ throw new Error(d.error || '导出失败'); });
+      }
+      var name = 'shuxin-letters.' + format;
+      var mm = /filename="([^"]+)"/.exec(r.headers.get('content-disposition') || '');
+      if (mm) name = mm[1];
+      return r.blob().then(function(blob){
+        var url = URL.createObjectURL(blob);
+        var a = document.createElement('a');
+        a.href = url;
+        a.download = name;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(function(){ URL.revokeObjectURL(url); }, 2000);
+        say('batchMsg', '已按当前筛选条件导出 ' + format.toUpperCase());
+      });
+    }).catch(function(e){ say('batchMsg', '导出失败：' + e.message, true); });
+  }
+  $('#exportJson').addEventListener('click', function(){ exportData('json'); });
+  $('#exportCsv').addEventListener('click', function(){ exportData('csv'); });
+
+  $('#purgeBtn').addEventListener('click', function(){
+    var id = state.detailId;
+    if (!id) return;
+    if (!confirm('物理清理会永久删除这封信的正文/密文、照片、打开次数和后台记录，无法恢复。确定继续吗？')) return;
+    api('/admin/api/letters/' + encodeURIComponent(id) + '/purge', { method: 'POST', body: {} })
+      .then(function(){
+        $('#detail').hidden = true;
+        state.detail = null;
+        state.detailId = null;
+        return loadList(state.stack[state.stack.length - 1]);
+      })
+      .then(function(){ loadStats(); return loadAudit('', $('#auditAction').value); })
+      .then(function(){ say('listMsg', '已完成物理清理。'); })
+      .catch(function(e){ say('detailMsg', '清理失败：' + e.message, true); });
+  });
 
   /* ---------- 筛选与分页 ---------- */
   function runSearch(){
     state.stack = [null];
+    state.selected.clear();
     loadList(null);
     loadStats();
   }
@@ -689,7 +853,7 @@ export function adminPage(nonce) {
 
   loadStats();
   loadList(null);
-  loadAudit('');
+  loadAudit('', '');
 })();
 </script></body></html>`;
 }
