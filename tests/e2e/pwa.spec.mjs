@@ -19,10 +19,10 @@ test('Service Worker 缓存首屏，离线回退缓存，缓存缺失时返回�
   await expect(page.locator('html')).toHaveAttribute('data-booted', '1');
   await expect(page.locator('#app')).toHaveAttribute('data-ready', '1');
   expect(await page.evaluate(() => !!navigator.serviceWorker.controller)).toBe(true);
-  expect(await page.evaluate(() => caches.keys())).toContain('shuxin-v37');
+  expect(await page.evaluate(() => caches.keys())).toContain('shuxin-v38');
   expect(await page.evaluate(async () => {
-    const c = await caches.open('shuxin-v37');
-    return !!(await c.match('./index.html')) && !!(await c.match('./js/app.js?v=52'));
+    const c = await caches.open('shuxin-v38');
+    return !!(await c.match('./index.html')) && !!(await c.match('./js/app.js?v=53'));
   })).toBe(true);
 
   // 离线时已缓存的首页仍能打开

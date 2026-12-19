@@ -33,7 +33,9 @@ export function loginPage(nonce) {
 <div class="wrap"><form class="card" id="f">
   <h1>监管后台</h1>
   <p class="sub">仅管理员可访问，登录状态一小时后失效。</p>
-  <label for="pw">管理员密码</label>
+  <label for="user">用户名（单管理员可留空）</label>
+  <input id="user" type="text" name="username" autocomplete="username" placeholder="多管理员时填写，如 admin" maxlength="32">
+  <label for="pw" style="margin-top:12px">管理员密码</label>
   <input id="pw" type="password" autocomplete="current-password" required autofocus>
   <button id="go" type="submit">登录</button>
   <p class="err" id="err" role="alert"></p>
@@ -42,6 +44,7 @@ export function loginPage(nonce) {
 (function(){
   'use strict';
   var f = document.getElementById('f');
+  var user = document.getElementById('user');
   var pw = document.getElementById('pw');
   var err = document.getElementById('err');
   var go = document.getElementById('go');
@@ -54,7 +57,7 @@ export function loginPage(nonce) {
       method: 'POST',
       credentials: 'same-origin',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ password: pw.value })
+      body: JSON.stringify({ username: user ? user.value : '', password: pw.value })
     }).then(function(r){
       return r.json().catch(function(){ return {}; }).then(function(d){
         if (r.ok && d.ok) { location.reload(); return; }
@@ -88,6 +91,15 @@ export function adminPage(nonce) {
        padding:12px 20px;background:rgba(255,255,255,.92);backdrop-filter:blur(8px);border-bottom:1px solid rgba(35,38,43,.08)}
   .brand{display:flex;align-items:baseline;gap:10px;font-weight:600;letter-spacing:.08em}
   .brand small{font-weight:400;color:rgba(35,38,43,.5);letter-spacing:0}
+  .who{font-size:12px;color:rgba(35,38,43,.65);margin-left:auto;margin-right:10px;white-space:nowrap}
+  body[data-role="viewer"] .mod-only,body[data-role="viewer"] .admin-only,
+  body[data-role="moderator"] .admin-only{display:none!important}
+  .admins-list{display:flex;flex-direction:column;gap:6px;margin-bottom:12px}
+  .admins-item{display:flex;align-items:center;gap:10px;padding:8px 10px;border:1px solid rgba(35,38,43,.08);border-radius:8px;background:#fafbfc;font-size:12px;flex-wrap:wrap}
+  .admins-item b{font-weight:600}
+  .admins-item .role{font-size:11px;padding:1px 7px;border-radius:999px;background:#eef1f4;color:#4b5560}
+  .admins-form{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+  .admins-form input,.admins-form select{height:34px;padding:0 8px;border:1px solid rgba(35,38,43,.16);border-radius:8px;background:#fafbfc;min-width:0}
   .top button{height:34px;padding:0 14px;border-radius:8px;border:1px solid rgba(35,38,43,.18);background:#fff}
   main{max-width:1280px;margin:0 auto;padding:18px 16px 0}
   .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin-bottom:16px}
@@ -179,6 +191,7 @@ export function adminPage(nonce) {
 </style></head><body>
 <header class="top">
   <div class="brand">见信如树 · 监管后台<small>仅管理员</small></div>
+  <span class="who" id="whoami" aria-live="polite"></span>
   <button id="logout" type="button">退出登录</button>
 </header>
 <main>
@@ -280,10 +293,10 @@ export function adminPage(nonce) {
   <section class="panel" aria-label="信件列表">
     <div class="panel-head">
       <h2>信件列表</h2>
-      <button class="btn ghost sm" id="backfillBtn" type="button">补建旧信索引</button>
+      <button class="btn ghost sm admin-only" id="backfillBtn" type="button">补建旧信索引</button>
     </div>
     <p class="idx-note" id="idxNotice" hidden>旧信索引正在后台生成，列表可能暂时不完整；完成后会自动刷新。</p>
-    <div class="batch-bar" id="batchBar">
+    <div class="batch-bar admin-only" id="batchBar">
       <span class="muted" id="selInfo">已选 0 封（当前页）</span>
       <span class="batch-scope" id="batchScope">批量操作仅作用当前页已勾选的信件</span>
       <span class="sel-ids" id="selIds" hidden></span>
@@ -332,7 +345,7 @@ export function adminPage(nonce) {
     <div id="detailBody"></div>
     <p class="msg" id="detailMsg" role="status"></p>
     <div class="detail-actions">
-      <div class="box">
+      <div class="box mod-only">
         <label class="muted" for="riskSel">风险等级</label>
         <select id="riskSel">
           <option value="none">无</option>
@@ -345,17 +358,33 @@ export function adminPage(nonce) {
           <button class="btn ghost sm" id="reviewBtn" type="button">标记已审核</button>
         </div>
       </div>
-      <div class="box">
+      <div class="box mod-only">
         <label class="muted" for="noteInput">后台备注（普通用户不可见；默认追加，保留原备注）</label>
         <textarea id="noteInput" maxlength="1000" placeholder="输入要追加或覆盖的备注内容（最多 1000 字）"></textarea>
         <div class="row-actions" style="margin-top:0">
           <button class="btn sm" id="noteBtn" type="button">追加备注</button>
           <button class="btn ghost sm" id="noteOverwriteBtn" type="button">覆盖原备注</button>
-          <button class="btn danger sm" id="revokeBtn" type="button">管理员撤回</button>
-          <button class="btn danger sm" id="purgeBtn" type="button">物理清理</button>
+          <button class="btn danger sm admin-only" id="revokeBtn" type="button">管理员撤回</button>
+          <button class="btn danger sm admin-only" id="purgeBtn" type="button">物理清理</button>
         </div>
       </div>
     </div>
+  </section>
+
+  <section class="panel admin-only" id="adminsPanel" aria-label="管理员账号">
+    <h2>管理员账号</h2>
+    <div class="admins-list" id="adminsList"><span class="muted">加载中…</span></div>
+    <form class="admins-form" id="adminForm">
+      <input id="adminUser" type="text" name="newusername" autocomplete="off" placeholder="用户名（小写字母数字 _ . -）" maxlength="32" required>
+      <input id="adminPass" type="password" autocomplete="new-password" placeholder="密码（至少 8 位，留空表示不改）" maxlength="128">
+      <select id="adminRole" aria-label="角色">
+        <option value="viewer">只读（viewer）</option>
+        <option value="moderator">审核（moderator）</option>
+        <option value="admin">管理员（admin）</option>
+      </select>
+      <button class="btn sm" id="adminSave" type="submit">保存账号</button>
+      <span class="msg" id="adminMsg" role="status" style="margin:0"></span>
+    </form>
   </section>
 
   <section class="panel" aria-label="审计日志">
@@ -422,7 +451,7 @@ export function adminPage(nonce) {
     batch_completed:'批量操作汇总',
     data_exported:'导出数据'
   };
-  var state = { stack: [null], nextCursor: null, detail: null, detailId: null, detailSeq: 0, listSeq: 0, auditSeq: 0, statsSeq: 0, indexing: false, idxTimer: 0, selected: new Set(), pageItems: [], audit: { letterId: '', action: '', cursor: null, count: 0, seen: {}, loading: false } };
+  var state = { stack: [null], nextCursor: null, detail: null, detailId: null, detailSeq: 0, listSeq: 0, auditSeq: 0, statsSeq: 0, indexing: false, idxTimer: 0, selected: new Set(), pageItems: [], role: null, adminsLoaded: false, audit: { letterId: '', action: '', cursor: null, count: 0, seen: {}, loading: false } };
 
   function apiOnce(path, opts){
     var o = {};
@@ -1401,9 +1430,81 @@ export function adminPage(nonce) {
       box.hidden = true;
     }
   }
+  function applySession(d){
+    if (!d || !d.role) return;
+    if (state.role !== d.role) {
+      state.role = d.role;
+      document.body.setAttribute('data-role', d.role);
+    }
+    var who = $('#whoami');
+    if (who) who.textContent = (d.user || 'admin') + ' · ' + (d.roleName || d.role);
+    if (d.role === 'admin' && !state.adminsLoaded) {
+      state.adminsLoaded = true;
+      loadAdmins();
+    }
+  }
+  function roleLabel(r){
+    return r === 'admin' ? '管理员' : (r === 'moderator' ? '审核' : '只读');
+  }
+  function loadAdmins(){
+    var box = $('#adminsList');
+    if (!box) return;
+    api('/admin/api/admins').then(function(d){
+      while (box.firstChild) box.removeChild(box.firstChild);
+      var items = (d && d.items) || [];
+      if (!items.length) {
+        var empty = el('div', 'muted', '尚未创建多管理员账号；当前使用环境变量单管理员（用户名 admin）。');
+        box.appendChild(empty);
+      }
+      items.forEach(function(it){
+        var row = el('div', 'admins-item');
+        row.appendChild(el('b', '', it.user));
+        row.appendChild(el('span', 'role', roleLabel(it.role)));
+        row.appendChild(el('span', 'muted', '创建 ' + fmt(it.createdAt)));
+        var del = el('button', 'btn ghost sm', '删除');
+        del.type = 'button';
+        del.addEventListener('click', function(){
+          if (!confirm('确定删除管理员 ' + it.user + '？其现有会话将立即失效。')) return;
+          api('/admin/api/admins/' + encodeURIComponent(it.user), { method: 'DELETE' }).then(function(){
+            say('adminMsg', '已删除 ' + it.user);
+            loadAdmins();
+          }).catch(function(e){ say('adminMsg', '删除失败：' + e.message, true); });
+        });
+        row.appendChild(del);
+        box.appendChild(row);
+      });
+      if (d && d.envAdmin) {
+        var envRow = el('div', 'admins-item');
+        envRow.appendChild(el('b', '', 'admin（环境变量）'));
+        envRow.appendChild(el('span', 'role', '管理员'));
+        envRow.appendChild(el('span', 'muted', '由 ADMIN_PASSWORD_HASH 提供，不可在此删除'));
+        box.appendChild(envRow);
+      }
+    }).catch(function(e){ box.textContent = '加载失败：' + e.message; });
+  }
+  var adminForm = $('#adminForm');
+  if (adminForm) adminForm.addEventListener('submit', function(ev){
+    ev.preventDefault();
+    var u = $('#adminUser').value.trim();
+    var pw = $('#adminPass').value;
+    var role = $('#adminRole').value;
+    if (!u) { say('adminMsg', '请填写用户名', true); return; }
+    var btn = $('#adminSave');
+    btn.disabled = true;
+    api('/admin/api/admins', { method: 'POST', body: { username: u, password: pw, role: role } }).then(function(){
+      say('adminMsg', '已保存 ' + u + '（' + roleLabel(role) + '）');
+      $('#adminUser').value = ''; $('#adminPass').value = '';
+      btn.disabled = false;
+      loadAdmins();
+    }).catch(function(e){
+      btn.disabled = false;
+      say('adminMsg', '保存失败：' + e.message, true);
+    });
+  });
   function pollSession(){
     api('/admin/api/session').then(function(d){
       if (!d) return;
+      applySession(d);
       var rem = d.remainingSec != null ? Number(d.remainingSec) : (d.expiresAt ? Number(d.expiresAt) - Math.floor(Date.now() / 1000) : NaN);
       updateSessionWarn(rem);
     }).catch(function(){ /* ignore */ });

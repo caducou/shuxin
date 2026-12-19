@@ -36,6 +36,7 @@
 Cloudflare Worker  ── /s/:id      → 注入 og:title 后返回首页
   │                ── /m/:id      → 写信人管理页（查看次数 / 撤回）
   │                ── /privacy    → 公开隐私说明（保存内容、保留期、管理员范围、撤回方式）
+  │                ── /sitemap.xml → 站点地图（只列首页与隐私页，不含短链）
   │                ── /api/*      → 创建、读取、撤回
   │                ── /admin      → 管理员监管后台（独立密码 + 短期会话）
   │                ── /admin/api/* → 后台接口（全部要求管理员会话）
@@ -48,6 +49,7 @@ Cloudflare KV
   admin:idx:<倒序时间>:<id> = 后台列表索引，KV cursor 倒序分页
   audit:<时间>:<id>  = 管理员操作审计日志（摘要放 metadata，保留 180 天）
   admin:booted       = 旧信索引已补建标记
+  admins:<username>  = 后台多管理员账号（角色 viewer/moderator/admin、PBKDF2-SHA256 密码哈希、创建/更新时间；列表接口永不返回哈希）
   admin:backfill     = 旧信补建进度（阶段 queued/counting/scanning/paused/done、cursor、已处理/总数/修复数，最多保留 7 天）
   admin:revoked:<nonce> = 已退出登录的会话 nonce，到原过期时间为止
   admin:lastAccess / admin:lastAccessId = 旧版本遗留的全局最近访问标记（新版本不再写入，改为汇总每封索引 metadata 的 a 字段；清理旧信时兼容删除）
@@ -244,8 +246,8 @@ npx wrangler kv namespace create LETTERS
 ```bash
 npm ci                 # 按 package-lock.json 安装（wrangler 版本固定为 4.42.0）
 npx wrangler dev       # http://127.0.0.1:8788，KV 用本地模拟，不需要登录
-npm test               # Worker 单测（806 条断言，含第十四轮预览只读/扩容阈值/KV 恢复+DO重置演练）…
-npm run check          # 发版自检：版本号一致性、关键文件（含 package-lock.json）、前后端主题清单/文案一致、PWA manifest、SW 预缓存覆盖、安全头（含 COOP）、Wrangler 配置、第十四轮工程断言
+npm test               # Worker 单测（866 条断言，含第十五轮后台列表/导出 N+1 优化与多管理员角色、第十六轮 sitemap/二维码/回一封/照片工具）…
+npm run check          # 发版自检：版本号一致性、关键文件（含 package-lock.json 与 public/js 新模块）、前后端主题清单/文案一致、PWA manifest、SW 预缓存覆盖、安全头（含 COOP）、Wrangler 配置、第十四～十六轮工程断言
 npm run lint           # ESLint 9：Worker、public/js、Service Worker、E2E 与配置（未使用变量/空 catch/事件名/DOM 竞态等）
 npm run test:e2e       # Playwright（本地自动拉起 Turnstile mock 8788、Worker 8787、Turnstile Worker 8789）
 npm run monitor        # 线上持续健康检查（见上文，需 MONITOR_ADMIN_PASSWORD 才查后台运行健康）
@@ -298,7 +300,7 @@ npm run admin:hash -- '你的管理员密码'   # 生成带盐 PBKDF2 哈希
 
 ## 发版注意
 
-- `public/_headers` 给 `/js/*`、`/style.css`、`/fonts/*` 设了 `immutable` 长缓存，靠 URL 上的 `?v=` 换版本。**改前端必须同步改版本号**：`public/index.html` 里的 `style.css?v=` / `app.js?v=` / `boot.js?v=` / `boot-legacy.js?v=` 与 modulepreload，`public/js/app.js` 里 import 的 `art.js?v=` / `tree.js?v=`，以及 `worker/index.js` 里管理页引用的 `manage.js?v=`；`npm run check` 会检查这些版本号是否一致。**每次更新静态资源时同步提升 `public/sw.js` 的 `CACHE`（`shuxin-vN`）**（当前 `shuxin-v37`，对应前端 `?v=52`、`APP_VERSION=52`）。CI 的版本门禁（`worker/version-gate.mjs`）会比较基准提交：改了前端资源却没提升 `?v=` 与 `CACHE` 版本会直接失败。`PRECACHE` 只收首屏必需资源，脚本/样式带 `?v=` 严格匹配，不再预缓存非首屏的 `og.png`；逐项 `Promise.allSettled` 容错安装，单个资源失败不会让整份预缓存失效。
+- `public/_headers` 给 `/js/*`、`/style.css`、`/fonts/*` 设了 `immutable` 长缓存，靠 URL 上的 `?v=` 换版本。**改前端必须同步改版本号**：`public/index.html` 里的 `style.css?v=` / `app.js?v=` / `boot.js?v=` / `boot-legacy.js?v=` 与 modulepreload，`public/js/app.js` 里 import 的 `art.js?v=` / `tree.js?v=`，以及 `worker/index.js` 里管理页引用的 `manage.js?v=`；`npm run check` 会检查这些版本号是否一致。**每次更新静态资源时同步提升 `public/sw.js` 的 `CACHE`（`shuxin-vN`）**（当前 `shuxin-v38`，对应前端 `?v=53`、`APP_VERSION=53`）。CI 的版本门禁（`worker/version-gate.mjs`）会比较基准提交：改了前端资源却没提升 `?v=` 与 `CACHE` 版本会直接失败。`PRECACHE` 只收首屏必需资源，脚本/样式带 `?v=` 严格匹配，不再预缓存非首屏的 `og.png`；逐项 `Promise.allSettled` 容错安装，单个资源失败不会让整份预缓存失效。
 - 发布新代码前确认线上 `ADMIN_PASSWORD_HASH` 已是 `pbkdf2-sha256$` 且迭代次数不超过 10 万（本轮已把线上 Secret 轮换为 10 万次 PBKDF2，原密码不变）；新代码已移除旧版无盐 SHA-256 兼容路径，未轮换就部署会锁死后台。
 - `wrangler.toml` 新增 `COUNTERS` Durable Object 绑定与 `new_sqlite_classes = ["Counters"]` 迁移（tag `v1`）；首次部署会自动创建迁移，旧 KV 数据无需搬迁，已有 `views:<id>` 会在该信第一次打开时作为 DO 计数基数继续累加。
 - 公开页面（首页、`/s/:id`、`/privacy`、`/m/:id`）都带限制型 CSP：`default-src 'self'`，脚本只允许同源、Cloudflare Web Analytics 信标与 Turnstile（`https://challenges.cloudflare.com`，同时放行 `connect-src` 与 `frame-src`），`connect-src` 另放行首页字标旁一言短句的公开接口 `https://v1.hitokoto.cn`（启动兜底和管理页脚本都已拆成独立文件，**不再保留 `script-src 'unsafe-inline'`**；后台页面用 nonce CSP），样式、连接、字体、`data:`/`blob:` 图片也限制在同源与 CF 信标；同时带 HSTS、`nosniff`、`Referrer-Policy: no-referrer` 与 `Cross-Origin-Opener-Policy: same-origin`（`_headers` 与 Worker 兜底响应都已补上）。
@@ -357,18 +359,26 @@ npm run admin:hash -- '你的管理员密码'   # 生成带盐 PBKDF2 哈希
 - 访问分类指标：读取/上报/撤回/管理接口补充 `view.invalid_id|revoked|expired|limit`、`open.invalid_id|revoked|expired|limit`、`revoke.forbidden|invalid_id`、`manage.forbidden|invalid_id` 等指标；加密信密码只在浏览器参与解密，输错通过客户端 `unlock_failed` 聚合上报。
 - 长链接与分享提示：生成链接前在分享面板常驻提示“链接就是钥匙：拿到链接的人就能打开；可设有效期、只看一次，发出后也能撤回”；退回长链接时提前与结果处提示长度、聊天软件截断、聊天记录/浏览器历史/剪贴板残留以及不支持次数限制，服务端日志不记录完整链接。
 - 前端体验与可观测性：外部一言成功结果按日期缓存进 `sessionStorage`（`shuxin-quote-v1`），弱网先用缓存/内置句；`tree.js` 改为首次交互或空闲时动态加载（移除首页 modulepreload，封面只依赖 `art.js`）；SW 增加离线导航说明页与静态资源 503 降级、检测到新版本显示“刷新更新/稍后”提示条，离线/恢复有轻提示；客户端错误按短代码聚合批量上报，`/api/config` 返回 `counters`/`version` 供前端识别计数降级与版本。
-- 版本与校验：`?v=51`、`shuxin-v36`、`APP_VERSION=51`；`worker/test.mjs` 新增第十三轮回归（共 782 条断言），覆盖 metadata 截断/拒绝、WebP 畸形样本、遥测校验与限流、无效访问分类指标、健康接口各告警分支；`worker/check.mjs`、Playwright 用例与隐私说明同步更新。（第十四轮已升至 `?v=52`、`shuxin-v37`、`APP_VERSION=52`、806 条断言。）
+- 版本与校验：`?v=51`、`shuxin-v36`、`APP_VERSION=51`；`worker/test.mjs` 新增第十三轮回归（共 782 条断言），覆盖 metadata 截断/拒绝、WebP 畸形样本、遥测校验与限流、无效访问分类指标、健康接口各告警分支；`worker/check.mjs`、Playwright 用例与隐私说明同步更新。（第十四轮基线为 `?v=52`、`shuxin-v37`、`APP_VERSION=52`、806 条断言；第十六轮已升至 `?v=53`、`shuxin-v38`、`APP_VERSION=53`、866 条断言。）
 
 ### 第十四轮：仓库工程与 CI、预览只读、备份自动化与灾备演练
 
 - 依赖锁定与静态门禁：`@playwright/test` 1.64.1、`@axe-core/playwright` 4.14.1、`eslint` 9.39.2 精确写入 `devDependencies` 与 `package-lock.json`；CI 改为 `npm ci` + `npx playwright install --with-deps chromium` 后 `npx playwright test`，删除原先的 `npm install --no-save @playwright/test@1.49.1`。新增 `eslint.config.mjs`（flat config，基于 `@eslint/js` recommended 与自定的正确性规则：未使用变量、禁止空 catch、重复键/声明、`require-atomic-updates`、危险字符串定时器、`innerHTML +=`、自定义 `local/valid-event-name` 校验 `addEventListener/removeEventListener` 的事件名白名单），覆盖 Worker、`public/js`、Service Worker、E2E 与配置文件，`npm run lint` 0 error 并接入 CI 与 deploy 前检查。
 - Workflow 最小权限：`ci.yml`、`deploy.yml`、`rollback.yml`、`backup.yml`、`monitor.yml` 均显式 `permissions: contents: read`；`preview.yml` 仅额外保留评论所需的 `pull-requests: write`。
 - 预览环境只读：Worker 在 `fetch` 入口判断 `isPreviewHost(url, env)`——`*.workers.dev` 预览域或 `env.PREVIEW_READONLY === '1'` 为真（生产域 `caducous.indevs.in` 与 `localhost/127.0.0.1` 例外），非 GET/HEAD 的 `/api*`、`/admin/api*` 请求返回 `403 { error: 'preview_readonly' }` 与 `x-shuxin-preview: readonly`；`preview.yml` 上传时追加 `--var PREVIEW_READONLY:1`。前端 `ERR_TEXT` 增加“预览环境只读”提示；健康/配置读取在预览仍可用，预览测试不会污染生产 KV、限流计数或后台数据。
-- E2E 关键路径补齐：`flows.spec.mjs`（加密信客户端 `enc:1` 与信封印章字段、错误密码与正确密码解锁、照片上传像素化与三类拒绝、管理链接撤回及按钮恢复、Turnstile 本地 mock 的“先验证后生成”）、`a11y.spec.mjs`（axe WCAG 2A/AA、浅/深色对比度、390/360px 布局溢出与色块不重叠、帮助弹窗焦点锁与 Esc 归还）、`pwa.spec.mjs`（SW 预缓存含 `shuxin-v37` 与 `?v=52`、离线缓存页与未缓存页 503 降级、伪造 `updatefound/statechange` 触发更新提示条并可关闭）、`visual.spec.mjs`（`mobile-chromium` Pixel 5 与 `desktop-chromium` 1280×900 的首页/分享面板/深色隐私页 6 张基线，`maxDiffPixelRatio: 0.02`）。`playwright.config.mjs` 本地 `webServer` 自动拉起 Turnstile mock（8788）、主 Worker（8787）与带 Turnstile 配置的 Worker（8789）。
+- E2E 关键路径补齐：`flows.spec.mjs`（加密信客户端 `enc:1` 与信封印章字段、错误密码与正确密码解锁、照片上传像素化与三类拒绝、管理链接撤回及按钮恢复、Turnstile 本地 mock 的“先验证后生成”）、`a11y.spec.mjs`（axe WCAG 2A/AA、浅/深色对比度、390/360px 布局溢出与色块不重叠、帮助弹窗焦点锁与 Esc 归还）、`pwa.spec.mjs`（SW 预缓存含 `shuxin-v38` 与 `?v=53`、离线缓存页与未缓存页 503 降级、伪造 `updatefound/statechange` 触发更新提示条并可关闭）、`visual.spec.mjs`（`mobile-chromium` Pixel 5 与 `desktop-chromium` 1280×900 的首页/分享面板/深色隐私页 6 张基线，`maxDiffPixelRatio: 0.02`）。`playwright.config.mjs` 本地 `webServer` 自动拉起 Turnstile mock（8788）、主 Worker（8787）与带 Turnstile 配置的 Worker（8789）。
 - 前端稳定态与样式修复：启动流程末尾设置 `#app[data-ready="1"]` 供 E2E 稳定等待；Service Worker 注册条件扩到 `https:` 或 `localhost`/`127.0.0.1`。减少动效块由 `transition-duration:.01ms` 改为 `transition:none!important`（避免 `transition-property:all` 让 `font-size` 变更延迟一帧，导致 `fitText` 同步读旧 `scrollHeight` 误判满字回滚）；`.pass-entry` 的 `right:-8px` 改为 `right:0`（修复 360px 分享面板横向溢出）。
 - 自动备份与监控：新增 `.github/workflows/backup.yml`（每周日 UTC 03:17 备份 KV、gpg AES-256 加密、artifact 保留 30 天，缺 Secret 显式失败）与 `.github/workflows/monitor.yml`（每 30 分钟运行 `worker/monitor.mjs` 检查 `/api/health`、`/api/config`、首页与后台 `/admin/api/health` 告警项）；`worker/backup.mjs` 增加 `prefixStats` 分类统计与 restore 条目结构校验；`worker/test.mjs` 新增 KV 恢复 + DO 重置（全新 `FakeCounters`）演练用例，明确 RPO/RTO 口径（见备份手册）。
 - 索引扩容阈值：`INDEX_SCALE_WARN = 40000`，`buildAdminHealth` 接收 `letterCount` 并在达到阈值时输出 `index_scale_near_limit` 告警，`health.index` 返回 `letterCount` 与 `scaleWarnAt`，后台健康页显示已扫描信件数；`adminHealth` 从快照 `total` 取值，`adminStats` 传入当前 `total`。
-- 文档同步：README 修正首页 `color-scheme: light dark` 描述，补齐部署/预览只读/备份自动化/监控/扩容阈值/DO 灾备口径，并记录 Cloudflare WAF 速率规则与多环境（Account ID / KV namespace ID）绑定分离的运维建议；版本升至 `?v=52`、`shuxin-v37`、`APP_VERSION=52`，单测共 806 条断言。
+- 文档同步：README 修正首页 `color-scheme: light dark` 描述，补齐部署/预览只读/备份自动化/监控/扩容阈值/DO 灾备口径，并记录 Cloudflare WAF 速率规则与多环境（Account ID / KV namespace ID）绑定分离的运维建议；版本升至 `?v=52`、`shuxin-v37`、`APP_VERSION=52`，单测共 806 条断言。（后续第十五、十六轮升至 `?v=53`、`shuxin-v38`、`APP_VERSION=53`、866 条断言。）
+
+### 第十五、十六轮：后台性能与多管理员、前端模块化与分享体验增强
+
+- **后台列表/导出 N+1 优化（A3）**：索引 metadata（`admin:idx:*`）在原有筛选字段外补充完整展示字段——`v`（打开次数）、`a`（最近访问时间）、`s`（主题摘要）、`n`（内部备注）、`fa`（风险标记时间）、`ua`（更新时间）；列表与导出直接从索引组装行数据，不再逐条 `GET admin:meta:<id>`。旧索引缺少新字段时自动回退读取 `admin:meta:`，补建/更新索引时补齐；`fitIndexMeta` 按固定顺序裁剪摘要、备注与收件人/署名，保证 KV metadata 不超过 1024 字节，仍超限时拒绝写入并告警。十五轮单测统计 `admin:meta:` 读取次数，确认列表与导出不再产生 N+1 读取。
+- **多管理员与角色（A4）**：新增 KV 账号 `admins:<username>`（角色 `viewer` 只读 / `moderator` 审核 / `admin` 管理员），密码使用 PBKDF2-SHA256（100,000 次迭代、独立盐）哈希保存，接口永不返回哈希；登录页新增用户名输入（单管理员环境留空即可，沿用 `ADMIN_PASSWORD_HASH` 的 env 管理员）。会话签名载荷含用户名与角色；KV 账号每次请求都会复核账号状态，删除账号或调整角色立即生效；可修改角色而不重置密码。权限边界：`viewer` 仅可读总览/健康/列表/详情/审计/照片；`moderator` 可标记风险、填写备注、标记审核；`admin` 额外可撤回、物理清理、批量操作、导出、索引补建与管理员账号管理（禁止删除自己与最后一个管理员）。所有后台审计记录写入操作人 `admin` 字段；后台页面按 `data-role` 隐藏无权操作区并显示当前身份，新增管理员账号面板。
+- **前端模块化与 i18n 基础（A1/A2）**：从 `app.js` 拆出 `public/js/ui.js`（toast/弹入/交错/重播）、`public/js/telemetry.js`（客户端错误与事件计数批量上报）、`public/js/turnstile.js`（Turnstile 卡片与配置预取）、`public/js/i18n.js`（字典、`t()` 占位符替换、`applyI18n()`，默认 `zh-CN`，可注册其它语言）、`public/js/qr.js`（二维码 SVG 生成）；`app.js` 仍保留核心状态机与绘制逻辑，单测把 6 个前端模块拼合后做原有关键字断言。分享、生成链接、人机验证、网络离线/恢复与草稿提示接入 `t()`。
+- **分享体验增强（D）**：分享面板新增「二维码」按钮，按需动态加载本地托管的 `qrcode-generator` 1.4.4（MIT，`public/js/vendor/qrcode.js`，仅首次点击时加载），把当前分享链接绘成 SVG 二维码展示在面板内，不请求任何第三方服务；打开信件页新增「回一封」按钮，跳到 `/?write=1&to=<署名>` 并预填收件人（署名经规范化、截断到最大长度，处理完立即清理地址栏参数）；照片新增旋转（左/右 90°）与上下裁切位置滑杆，均在浏览器本地基于最长边 1600px 的源图重算像素画，不上传原图；新增 `/sitemap.xml` 路由（仅首页与隐私页，不含短链与后台）并在 `robots.txt` 声明。
+- **版本与校验**：`?v=53`、`shuxin-v38`、`APP_VERSION=53`；`worker/test.mjs` 新增第十五轮（N+1、metadata 截断、多管理员/角色/审计/会话真实性、后台页面结构）与第十六轮（sitemap、二维码/回一封/照片工具相关前端结构与 SW 预缓存）断言，共 866 条；`worker/check.mjs` 增补新模块与 `sitemap.xml` 必需文件、预缓存版本检查；Playwright 新增「分享增强：二维码、回一封预填、照片旋转与裁切位置」用例（全量 23 条通过）；隐私说明补充多管理员角色与审计操作人、二维码/回一封/照片调整均在本地处理的说明。
 
 ### 第十二轮：使用体验报告修复
 
@@ -401,10 +411,10 @@ npm run admin:hash -- '你的管理员密码'   # 生成带盐 PBKDF2 哈希
 - 短链的 `og:image` 还是通用图：要按信件出图，得把缩略图存到 R2 或单独的 `thumb:<id>`，再让 Worker 返回图片地址；加密信仍只显示通用锁图。
 - 像素字体没有子集化：正文是用户自己写的，生僻字和生僻姓氏都可能出现，切字集会掉字；要做得先定一份足够大的字表加按需回退。
 - 创建限流与打开次数已迁移到 Durable Object（`COUNTERS` 绑定）做原子计数；“只看一次”跨并发/跨 isolate 严格生效。无 DO 绑定的本地或降级环境仍走 KV 读改写 + isolate 内占位，并明确标记为近似值。
-- 暂缓的结构化改造：前端 `js/app.js` 仍未拆分（UI 状态、加密、分享、照片与动效集中在一个模块，等下一次大改再按状态机拆文件）；界面文案仍是中文硬编码，未做 i18n 字典；选照片后直接像素化，暂无裁切/旋转预览步骤。
-- 后台列表与导出仍会对每行读取一次 `admin:meta:<id>`（备注、风险、审核等完整字段），索引 metadata 只承担筛选与计数镜像展示；信件量再大时应迁移到 D1 或把列表字段全部冗余进 metadata。
-- 后台单管理员、无角色区分；退出登录会写 KV 注销名单，正常即时生效，但 KV 跨地域传播极端情况下可能有秒级延迟；会话最长 1 小时自然过期。更换 `ADMIN_SESSION_SECRET` 可立即让所有旧会话失效。
+- 前端 `js/app.js` 已拆出 ui/telemetry/turnstile/i18n/qr 五个模块，核心状态机、加密、绘制仍在 `app.js`；界面文案已接入 i18n 字典但只内置 `zh-CN` 一套文案，新增语言需补字典与对应页面静态文案；照片已支持本地旋转 90° 与上下裁切位置，仍无自由裁剪框与实时树预览。
+- 后台列表与导出默认直接读取索引 metadata（已冗余备注、风险时间、更新时间等展示字段），旧索引自动回退读取 `admin:meta:<id>` 并在更新时补齐；信件量达到扩容阈值后仍应迁移到 D1 或 Durable Object 有序索引。
+- 后台支持多管理员与 viewer/moderator/admin 三级角色，首管理员仍可用环境变量 `ADMIN_PASSWORD_HASH`（用户名留空登录），其余账号保存在 KV `admins:<username>`；退出登录会写 KV 注销名单，正常即时生效，但 KV 跨地域传播极端情况下可能有秒级延迟；KV 账号删除或降权会立即生效，会话最长 1 小时自然过期。更换 `ADMIN_SESSION_SECRET` 可立即让所有旧会话失效。
 - 普通用户只能撤回，不能物理删除；管理员可以单封或批量物理清理（会记审计）。撤回后的记录仍按 30 天 TTL 自动清理。
-- 限流基于 KV 计数，只挡基础脚本；公开传播后可叠加 Cloudflare WAF 速率规则。单管理员够用，暂不做多角色权限。
+- 创建/打开限流由 Durable Object 原子计数，只挡基础脚本；公开传播后在 Cloudflare 侧叠加 WAF 速率规则作为第二道防线。
 - 导出最多 1000 条且一次扫描最多 50 页索引，更大量级需要分批筛选导出或迁移 D1。
 - Durable Object 计数是强一致的，但后台列表/导出读的是 KV 镜像，极端情况下可能短暂滞后；页面与隐私说明均按“以原子计数为准、镜像可能延迟”的措辞披露。

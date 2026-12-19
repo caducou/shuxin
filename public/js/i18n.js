@@ -1,0 +1,137 @@
+/* 见信如树 — 前端文案字典与轻量 i18n
+   默认 zh-CN；所有动态文案通过 t(key, vars) 取词，便于统一维护与后续增加语言。
+   - 只负责展示层文案；Worker 返回的英文错误码（rate_limited 等）保持不变，由前端映射。
+   - 词典键使用点分命名：模块.语义；占位符用 {name}。 */
+
+export const DEFAULT_LOCALE = 'zh-CN';
+
+const DICT = {
+  'zh-CN': {
+    /* 通用 */
+    'common.ok': '好的',
+    'common.retry': '重试',
+    'common.cancel': '取消',
+    'common.copied': '已复制',
+    'common.copy': '复制链接',
+
+    /* 网络状态 */
+    'net.offline': '网络断开了；已打开的页面还能看，生成链接和打开信件会失败',
+    'net.online': '网络恢复了',
+
+    /* 人机验证 */
+    'verify.title': '确认一下，是你本人在寄信',
+    'verify.passed': '验证通过',
+    'verify.loading': '正在加载验证…',
+    'verify.error': '人机验证出了点问题，请点「重试」再试一次。',
+    'verify.expired': '验证已过期，请点「重试」重新验证。',
+    'verify.timeout': '验证超时了，请点「重试」重新验证。',
+    'verify.boot_failed': '验证组件没能启动，请点「重试」再试一次。',
+    'verify.load_failed': '验证组件没加载出来，检查网络后再点「重试」。',
+
+    /* 分享与生成链接 */
+    'share.note.locked': '链接好了，密码记得另外发给他',
+    'share.note.once': '链接好了；这封信只能被打开一次',
+    'share.note.max': '链接好了；这封信最多能被打开 {n} 次',
+    'share.note.ready': '链接好了，发给朋友吧',
+    'share.note.fallback_once': '没能生成短链，先用长链接分享；这次没法限制打开次数',
+    'share.note.fallback': '没能生成短链，先用长链接分享（内容都写在链接里）',
+    'share.toast.fallback': '没能生成短链，已退回长链接；链接较长，发出后请确认完整',
+    'share.linkmeta.fallback': '长链接共 {n} 个字符，容易被聊天软件截断，会留在聊天记录、浏览器历史和剪贴板里，也不支持打开次数限制；发出后请确认对方收到完整链接',
+    'share.linkmeta.long': '链接共 {n} 个字符，较长，若被截断请重新复制；链接会留在聊天记录与剪贴板里',
+    'share.share_text': '给你写了一封信，长在树上。',
+    'share.shared': '已经分享出去了',
+    'share.shared_again': '再分享一次',
+    'share.shared_note': '已经分享出去了。对方打开时，树会重新长一遍。',
+    'share.share_cancel': '取消了分享。链接就在上面，也可以自己复制。',
+    'share.copied_toast': '链接已复制，发给朋友吧',
+    'share.copied': '已复制',
+    'share.copied_long': '链接已复制。长链接较长，发出后请确认对方能完整打开。',
+    'share.copied_note': '链接已复制。对方打开时，树会重新长一遍。',
+    'share.copy_failed': '没复制成功，手动全选上面的链接吧',
+
+    /* 生成链接状态与失败提示 */
+    'gen.busy_encrypt': '正在加密…',
+    'gen.busy_create': '正在生成…',
+    'gen.retry': '重试生成',
+    'gen.reverify': '重新验证',
+    'gen.fail.turnstile': '人机验证没通过或已经过期；草稿还在，点「重新验证」再生成。',
+    'gen.fail.turnstile_unavailable': '人机验证服务暂时连不上；草稿还在，稍后点「重试生成」。',
+    'gen.fail.no_crypto': '当前浏览器不支持本地加密，草稿还在；换新版浏览器后再点「重试生成」。',
+    'gen.fail.rate_wait': '今天写得有点多，约 {wait} 秒后再试；草稿还在。',
+    'gen.fail.rate': '今天写得有点多，过一会儿再试；草稿还在。',
+    'gen.fail.too_large': '这封信太大了，换一张小一点的照片后再生成；草稿还在。',
+    'gen.fail.bad_request': '这封信的参数有点问题；草稿还在，返回修改检查后再试。',
+    'gen.fail.bad_request_code': '这封信的参数有点问题（{reason}）；草稿还在，返回修改检查后再试。',
+    'gen.fail.server': '服务暂时不可用；草稿还在，稍后点「重试生成」。',
+    'gen.fail.network': '网络没接通；草稿还在，检查网络后点「重试生成」。',
+    'gen.fail.enc_rate_wait': '今天写得有点多，约 {wait} 秒后再试；草稿还在，点「重试生成」即可。',
+    'gen.fail.enc_rate': '今天写得有点多，过一会儿再试；草稿还在，点「重试生成」即可。',
+    'gen.fail.enc_too_large': '这封信太大了，换一张小一点的照片后再生成；草稿还在。',
+    'gen.fail.enc_bad_request': '这封信的参数有点问题；草稿还在，返回修改检查后再试。',
+    'gen.fail.enc_bad_request_code': '这封信的参数有点问题（{reason}）；草稿还在，返回修改检查后再试。',
+    'gen.fail.enc_server': '服务暂时不可用；草稿还在，稍后点「重试生成」。',
+    'gen.fail.enc_network': '网络没接通；草稿还在，检查网络后点「重试生成」。',
+
+    /* 草稿 */
+    'draft.photo_dropped': '照片太大，草稿只保存了文字；刷新后需要重新选照片',
+
+    /* 其它 */
+    'toast.copied': '已复制',
+    'toast.copy_failed': '复制失败，请手动复制',
+  },
+};
+
+let currentLocale = DEFAULT_LOCALE;
+const extraLocales = {};
+
+export function registerLocale(locale, messages) {
+  if (typeof locale !== 'string' || !locale || !messages || typeof messages !== 'object') return;
+  extraLocales[locale] = { ...(extraLocales[locale] || {}), ...messages };
+}
+
+export function availableLocales() {
+  return [...Object.keys(DICT), ...Object.keys(extraLocales).filter(k => !DICT[k])];
+}
+
+export function setLocale(locale) {
+  if (typeof locale !== 'string') return currentLocale;
+  if (!DICT[locale] && !extraLocales[locale]) return currentLocale;
+  currentLocale = locale;
+  try { document.documentElement.lang = locale; } catch { /* ignore */ }
+  return currentLocale;
+}
+
+export function getLocale() {
+  return currentLocale;
+}
+
+export function t(key, vars) {
+  const table = extraLocales[currentLocale] || DICT[currentLocale] || DICT[DEFAULT_LOCALE];
+  let text = Object.prototype.hasOwnProperty.call(table, key) ? table[key] : '';
+  if (!text && DICT[DEFAULT_LOCALE] && Object.prototype.hasOwnProperty.call(DICT[DEFAULT_LOCALE], key)) {
+    text = DICT[DEFAULT_LOCALE][key];
+  }
+  if (!text) text = key;
+  if (vars && typeof vars === 'object') {
+    text = text.replace(/\{(\w+)\}/g, (m, name) => (Object.prototype.hasOwnProperty.call(vars, name) ? String(vars[name]) : m));
+  }
+  return text;
+}
+
+/* 把 data-i18n / data-i18n-placeholder / data-i18n-aria-label 应用到 DOM；
+   静态 HTML 默认已是中文，此方法用于运行期切换语言或按属性统一取词。 */
+export function applyI18n(root) {
+  const scope = root || document;
+  scope.querySelectorAll('[data-i18n]').forEach(el => {
+    const key = el.getAttribute('data-i18n');
+    if (key) el.textContent = t(key);
+  });
+  scope.querySelectorAll('[data-i18n-placeholder]').forEach(el => {
+    const key = el.getAttribute('data-i18n-placeholder');
+    if (key) el.setAttribute('placeholder', t(key));
+  });
+  scope.querySelectorAll('[data-i18n-aria-label]').forEach(el => {
+    const key = el.getAttribute('data-i18n-aria-label');
+    if (key) el.setAttribute('aria-label', t(key));
+  });
+}

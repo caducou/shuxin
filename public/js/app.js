@@ -1,4 +1,9 @@
-import { CARD, byId, paintCover, paintSwatch, paintPaper, pixelatePhoto } from './art.js?v=52';
+import { CARD, byId, paintCover, paintSwatch, paintPaper, pixelatePhoto } from './art.js?v=53';
+import { t } from './i18n.js?v=53';
+import { toast, pop, setStagger, replay } from './ui.js?v=53';
+import { createTelemetry } from './telemetry.js?v=53';
+import { createTurnstileVerifier } from './turnstile.js?v=53';
+import { makeQrSvg } from './qr.js?v=53';
 
 const $ = s => document.querySelector(s);
 const app = $('#app');
@@ -39,77 +44,8 @@ const passEntry = $('#passEntry');
 const passBox = $('#passBox');
 const passToggle = $('#passToggle');
 
-/* ---------- 客户端错误聚合（只报短代码计数，不含正文/链接/任何个人信息） ----------
-   错误按代码累计在 sessionStorage，最多每 8 秒或页面隐藏时批量上报一次；
-   服务端按 IP 限流写入 metric:client:<日期>:<代码>，在后台“运行健康”和总览里展示。
-   用途是区分前端资源/字体/接口/计数模块/离线/SW 更新等问题，不作为用户追踪。 */
-const TEL_KEY = 'shuxin-tel-v1';
-const TEL_FLUSH_MS = 8000;
-let telTimer = 0;
-let telInflight = false;
-function readTelemetry() {
-  try {
-    const raw = sessionStorage.getItem(TEL_KEY);
-    if (!raw) return {};
-    const d = JSON.parse(raw);
-    return d && typeof d === 'object' && !Array.isArray(d) ? d : {};
-  } catch { return {}; }
-}
-function flushTelemetry(useBeacon) {
-  if (telInflight) return;
-  const counts = readTelemetry();
-  const codes = Object.keys(counts)
-    .filter(c => /^[a-z][a-z0-9_]{1,31}$/.test(c) && Number(counts[c]) > 0)
-    .slice(0, 12);
-  if (!codes.length) return;
-  const events = codes.map(c => ({ code: c, n: Math.min(10, Math.max(1, Math.floor(Number(counts[c]) || 1))) }));
-  // 先扣掉本次上报的数量；请求失败不重试，避免弱网下反复请求，后续同类错误会再累计
-  const rest = { ...counts };
-  for (const e of events) rest[e.code] = Math.max(0, (Number(rest[e.code]) || 0) - e.n);
-  for (const c of Object.keys(rest)) if (!(rest[c] > 0)) delete rest[c];
-  try { sessionStorage.setItem(TEL_KEY, JSON.stringify(rest)); } catch { /* ignore */ }
-  const body = JSON.stringify({ events });
-  if (useBeacon && typeof navigator.sendBeacon === 'function') {
-    try {
-      if (navigator.sendBeacon('/api/telemetry', new Blob([body], { type: 'application/json' }))) return;
-    } catch { /* ignore */ }
-  }
-  telInflight = true;
-  fetch('/api/telemetry', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body,
-    keepalive: true,
-    cache: 'no-store',
-  }).catch(() => { /* ignore */ }).finally(() => { telInflight = false; });
-}
-function reportClientError(code) {
-  if (typeof code !== 'string' || !/^[a-z][a-z0-9_]{1,31}$/.test(code)) return;
-  const counts = readTelemetry();
-  counts[code] = Math.min(9999, (Number(counts[code]) || 0) + 1);
-  try { sessionStorage.setItem(TEL_KEY, JSON.stringify(counts)); } catch { /* ignore */ }
-  if (!telTimer) telTimer = setTimeout(() => { telTimer = 0; flushTelemetry(false); }, TEL_FLUSH_MS);
-}
-window.addEventListener('error', e => {
-  const t = e && e.target;
-  if (t && t !== window) {
-    const tag = (t.tagName || '').toLowerCase();
-    if (tag === 'script') reportClientError('resource_script_failed');
-    else if (tag === 'link') reportClientError('resource_style_failed');
-    else if (tag === 'img') reportClientError('resource_image_failed');
-    else reportClientError('resource_failed');
-    return;
-  }
-  reportClientError('js_error');
-}, true);
-window.addEventListener('unhandledrejection', () => reportClientError('js_unhandled_rejection'));
-window.addEventListener('offline', () => {
-  reportClientError('offline');
-  toast('网络断开了；已打开的页面还能看，生成链接和打开信件会失败', true, 3200);
-});
-window.addEventListener('online', () => { toast('网络恢复了', false, 1800); });
-document.addEventListener('visibilitychange', () => { if (document.hidden) flushTelemetry(true); });
-window.addEventListener('pagehide', () => flushTelemetry(true));
+/* ---------- 客户端错误聚合与遥测（实现见 telemetry.js） ---------- */
+const { reportClientError } = createTelemetry({ toast });
 
 /* ---------- 树形动画按需加载（tree.js 不阻塞首屏） ----------
    封面阶段只用 art.js 画卡片与背景；首次交互或空闲时再加载 tree.js，
@@ -122,7 +58,7 @@ const fxQueue = [];
 function ensureFx() {
   if (fxReal) return Promise.resolve(fxReal);
   if (!fxLoading) {
-    fxLoading = import('./tree.js?v=52').then(mod => {
+    fxLoading = import('./tree.js?v=53').then(mod => {
       fxReal = new mod.Fx($('#fx'), $('#fx2'));
       const q = fxQueue.splice(0);
       for (const [name, args] of q) {
@@ -266,7 +202,7 @@ function saveDraft() {
         sessionStorage.setItem(DRAFT_KEY, JSON.stringify({ ...full, photo: '' }));
         if (!draftPhotoDropped) {
           draftPhotoDropped = true;
-          toast('照片太大，草稿只保存了文字；刷新后需要重新选照片', true, 3200);
+          toast(t('draft.photo_dropped'), true, 3200);
         }
       }
     } catch { /* ignore */ }
@@ -279,38 +215,7 @@ function scheduleDraftSave(delay = 180) {
   draftTimer = setTimeout(saveDraft, delay);
 }
 
-/* ---------- 工具 ---------- */
-function toast(msg, bad = false, ms = 2400) {
-  clearTimeout(toast._t);
-  clearTimeout(toast._out);
-  toastEl.classList.toggle('bad', bad);
-  toastEl.classList.remove('out');
-  toastEl.hidden = false;
-  toastEl.textContent = msg;
-  toast._t = setTimeout(() => {
-    toastEl.classList.add('out');
-    toast._out = setTimeout(() => {
-      toastEl.hidden = true;
-      toastEl.classList.remove('out');
-    }, 220);
-  }, ms);
-}
-function pop(el) {
-  el.classList.remove('did');
-  void el.offsetWidth;
-  el.classList.add('did');
-  setTimeout(() => el.classList.remove('did'), 520);
-}
-/* 分组交错：序号写到 --i，CSS 用 --stagger-step 算延迟；面板每次打开重播一次 */
-function setStagger(sel, root = document) {
-  root.querySelectorAll(sel).forEach((el, i) => el.style.setProperty('--i', String(i)));
-}
-function replay(el) {
-  if (!el) return;
-  el.classList.remove('enter');
-  void el.offsetWidth;
-  el.classList.add('enter');
-}
+/* ---------- 通用 UI 工具（toast / 动效重播 / 交错）已移至 ui.js ---------- */
 
 /* ---------- 模态面板：分享面板 / 密码锁 / 人机验证 ----------
    覆盖在页面上的模态层：打开时把背景设为 inert，Tab 只在最上层里循环，
@@ -318,6 +223,7 @@ function replay(el) {
    人机验证卡片可以叠在分享面板之上（keepBelow），取消后回到分享面板。 */
 const modalPanels = new Set([sharePanel, lockPanel, verifyPanel]);
 let modalStack = []; // { panel, returnFocus }
+let verifier = null; // 人机验证控制器，在下方创建
 
 function activeModal() {
   return modalStack.length ? modalStack[modalStack.length - 1].panel : null;
@@ -379,7 +285,7 @@ function closeModal(panel, restore = false) {
   const removed = modalStack.splice(idx);
   for (const entry of removed) {
     if (entry.panel !== panel) entry.panel.hidden = true;
-    if (entry.panel === verifyPanel) teardownTurnstile();
+    if (entry.panel === verifyPanel && verifier) verifier.teardown();
   }
   syncModalInert();
   const entry = removed[0];
@@ -391,186 +297,15 @@ function closeModal(panel, restore = false) {
 }
 sharePanel.addEventListener('keydown', e => trapTab(sharePanel, e));
 lockPanel.addEventListener('keydown', e => trapTab(lockPanel, e));
-verifyPanel.addEventListener('keydown', e => {
-  if (e.key === 'Escape') { e.preventDefault(); cancelVerify(); return; }
-  trapTab(verifyPanel, e);
-});
 
-/* ---------- 人机验证（Cloudflare Turnstile）----------
-   生成链接前先弹一张小卡片确认是不是机器人；token 由服务端用 siteverify 校验，
-   没通过不会创建信件。站点未配置 Turnstile 时 /api/config 返回 null，流程直接跳过。 */
-const TURNSTILE_SRC = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit&hl=zh-cn';
-let siteKey = '';
-let configLoaded = false;
-let configLoading = null;
-let tsLoading = null;
-let tsWidget = null;
-let verifyPass = '';
-let verifySeq = 0;
-let verifyDone = false;
-let verifyCommitTimer = 0;
-// 验证通过后先让用户看到“验证通过”的反馈，短暂停留再生成链接；
-// 托管模式下 Turnstile 会无感通过，如果立刻关卡片，看起来就像没验证直接生成了。
-const VERIFY_OK_HOLD = 650;
-const VERIFY_TITLE = '确认一下，是你本人在寄信';
-
-function loadConfig() {
-  if (configLoaded) return Promise.resolve(siteKey);
-  if (configLoading) return configLoading;
-  configLoading = fetchWithTimeout('/api/config', { cache: 'no-store' }, 6000)
-    .then(async r => {
-      if (!r.ok) throw new Error('config_failed');
-      const d = await r.json();
-      siteKey = d && d.turnstile && typeof d.turnstile.siteKey === 'string' ? d.turnstile.siteKey : '';
-      if (d && d.counters === false) reportClientError('counters_degraded');
-      configLoaded = true;
-      return siteKey;
-    })
-    .catch(() => siteKey)
-    .finally(() => { configLoading = null; });
-  return configLoading;
-}
-function loadTurnstile() {
-  if (window.turnstile && typeof window.turnstile.render === 'function') return Promise.resolve(window.turnstile);
-  if (tsLoading) return tsLoading;
-  tsLoading = new Promise((resolve, reject) => {
-    let done = false;
-    const finish = ok => {
-      if (done) return;
-      done = true;
-      if (ok && window.turnstile) resolve(window.turnstile);
-      else { tsLoading = null; reject(new Error('turnstile_load_failed')); }
-    };
-    const s = document.createElement('script');
-    s.src = TURNSTILE_SRC;
-    s.async = true;
-    s.onload = () => finish(true);
-    s.onerror = () => finish(false);
-    document.head.appendChild(s);
-    setTimeout(() => finish(false), 10000);
-  });
-  return tsLoading;
-}
-function teardownTurnstile() {
-  const w = tsWidget;
-  tsWidget = null;
-  if (w !== null && window.turnstile) {
-    // 延迟移除：避免在 Turnstile 自己的回调栈里拆节点
-    setTimeout(() => { try { window.turnstile.remove(w); } catch { /* ignore */ } }, 0);
-  }
-  setTimeout(() => {
-    try { if (tsWidget === null) turnstileSlot.textContent = ''; } catch { /* ignore */ }
-  }, 0);
-}
-function setVerifyError(msg) {
-  verifyErr.hidden = !msg;
-  verifyErr.textContent = msg || '';
-  verifyRetryBtn.hidden = !msg;
-}
-function resetVerifyView() {
-  clearTimeout(verifyCommitTimer);
-  verifyCommitTimer = 0;
-  verifyTitle.textContent = VERIFY_TITLE;
-  verifyOk.hidden = true;
-  verifyCancelBtn.hidden = false;
-  verifyRetryBtn.hidden = true;
-  verifyErr.hidden = true;
-  verifyErr.textContent = '';
-}
-function setVerifySuccess() {
-  setVerifyError('');
-  verifyTitle.textContent = '验证通过';
-  verifyOk.hidden = false;
-  verifyRetryBtn.hidden = true;
-  verifyCancelBtn.hidden = true;
-  // 按钮隐藏后焦点会掉到 body，Esc 就传不到面板上；把焦点落在对话框容器本身
-  try { verifyPanel.focus({ preventScroll: true }); } catch { /* ignore */ }
-}
-function cancelVerify() {
-  if (verifyPanel.hidden) return;
-  verifySeq++;
-  verifyDone = true;
-  clearTimeout(verifyCommitTimer);
-  verifyCommitTimer = 0;
-  const btn = $('#makeLinkBtn');
-  if (btn) { btn.disabled = false; btn.textContent = '生成链接'; }
-  closeModal(verifyPanel, true);
-}
-function renderVerifyWidget() {
-  const key = siteKey;
-  if (!key || verifyPanel.hidden) return;
-  const myRender = ++verifySeq;
-  verifyDone = false;
-  resetVerifyView();
-  turnstileSlot.textContent = '正在加载验证…';
-  loadTurnstile().then(ts => {
-    if (verifyPanel.hidden || myRender !== verifySeq) return;
-    turnstileSlot.textContent = '';
-    try {
-      tsWidget = ts.render(turnstileSlot, {
-        sitekey: key,
-        action: 'create_letter',
-        language: 'zh-cn',
-        theme: 'light',
-        appearance: 'always',
-        callback: token => {
-          if (verifyDone || verifyPanel.hidden || myRender !== verifySeq) return;
-          verifyDone = true;
-          verifySeq++;
-          const pass = verifyPass;
-          const myDone = verifySeq;
-          setVerifySuccess();
-          clearTimeout(verifyCommitTimer);
-          verifyCommitTimer = setTimeout(() => {
-            verifyCommitTimer = 0;
-            // 停留期间用户取消（verifySeq 会再自增）或面板已关，就不再生成
-            if (verifyPanel.hidden || myDone !== verifySeq) return;
-            closeModal(verifyPanel, false);
-            generateLink(pass, token);
-          }, VERIFY_OK_HOLD);
-        },
-        'error-callback': () => {
-          if (myRender !== verifySeq) return;
-          setVerifyError('人机验证出了点问题，请点「重试」再试一次。');
-        },
-        'expired-callback': () => {
-          if (myRender !== verifySeq) return;
-          setVerifyError('验证已过期，请点「重试」重新验证。');
-        },
-        'timeout-callback': () => {
-          if (myRender !== verifySeq) return;
-          setVerifyError('验证超时了，请点「重试」重新验证。');
-        },
-      });
-    } catch {
-      turnstileSlot.textContent = '';
-      setVerifyError('验证组件没能启动，请点「重试」再试一次。');
-    }
-  }).catch(() => {
-    if (verifyPanel.hidden || myRender !== verifySeq) return;
-    turnstileSlot.textContent = '';
-    setVerifyError('验证组件没加载出来，检查网络后再点「重试」。');
-  });
-}
-function openVerify(key, pass) {
-  if (!verifyPanel.hidden) return;
-  siteKey = key;
-  verifyPass = pass;
-  verifyDone = false;
-  resetVerifyView();
-  $('#makeLinkBtn').disabled = true;
-  verifyPanel.hidden = false;
-  openModal(verifyPanel, verifyCancelBtn, 40, { keepBelow: true });
-  renderVerifyWidget();
-}
-verifyCancelBtn.addEventListener('click', cancelVerify);
-verifyRetryBtn.addEventListener('click', () => {
-  resetVerifyView();
-  verifyDone = false;
-  if (tsWidget !== null && window.turnstile) {
-    try { window.turnstile.reset(tsWidget); return; } catch { /* ignore */ }
-  }
-  renderVerifyWidget();
+/* ---------- 人机验证（Cloudflare Turnstile，实现见 turnstile.js） ---------- */
+verifier = createTurnstileVerifier({
+  els: {
+    verifyPanel, verifyTitle, turnstileSlot, verifyOk, verifyErr,
+    verifyCancelBtn, verifyRetryBtn, makeLinkBtn: $('#makeLinkBtn'),
+  },
+  openModal, closeModal, trapTab, fetchWithTimeout, reportClientError,
+  onVerified: (pass, token) => generateLink(pass, token),
 });
 
 /* 姓名/正文和前后端同一口径：NFC 规范化、去掉零宽等不可见格式字符，再去首尾空白、折叠空白 */
@@ -676,6 +411,8 @@ function paintAll() {
   const own = $('#ownBtn');
   own.setAttribute('aria-pressed', String(!!state.photo));
   own.setAttribute('aria-label', state.photo ? '换一张照片（当前已选照片）' : '选一张照片');
+  const pt = $('#photoTools');
+  if (pt) pt.hidden = !(state.photo && state.mode === 'compose');
 }
 function clearOwnPhoto() {
   const own = $('#ownBtn');
@@ -1061,6 +798,47 @@ function tooBigDims(w, h) {
   return Math.max(w, h) > MAX_UPLOAD_EDGE || w * h > MAX_UPLOAD_PIXELS;
 }
 
+/* 把解码后的原图缩到最长边 1600，既够 120×160 像素化用，也避免超大图占内存 */
+function photoSourceFrom(src) {
+  const w = src.width || src.naturalWidth || 0;
+  const h = src.height || src.naturalHeight || 0;
+  const max = 1600;
+  const scale = Math.min(1, max / Math.max(w, h));
+  const c = document.createElement('canvas');
+  c.width = Math.max(1, Math.round(w * scale));
+  c.height = Math.max(1, Math.round(h * scale));
+  const ctx = c.getContext('2d');
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(src, 0, 0, c.width, c.height);
+  return c;
+}
+function rotateCanvas(src, deg) {
+  const d = ((deg % 360) + 360) % 360;
+  if (!d) return src;
+  const c = document.createElement('canvas');
+  const swap = d === 90 || d === 270;
+  c.width = swap ? src.height : src.width;
+  c.height = swap ? src.width : src.height;
+  const ctx = c.getContext('2d');
+  ctx.translate(c.width / 2, c.height / 2);
+  ctx.rotate(d * Math.PI / 180);
+  ctx.drawImage(src, -src.width / 2, -src.height / 2);
+  return c;
+}
+function renderPhotoFromSource() {
+  const photo = state.photo;
+  if (!photo || !photo.source) return;
+  const rotated = rotateCanvas(photo.source, photo.rotation || 0);
+  photo.canvas = pixelatePhoto(rotated, photo.focus == null ? .5 : photo.focus);
+  const own = $('#ownBtn');
+  let thumb = own.querySelector('img');
+  if (!thumb) { thumb = document.createElement('img'); thumb.alt = '已选照片'; thumb.decoding = 'async'; own.prepend(thumb); }
+  thumb.src = photo.canvas.toDataURL('image/png');
+  paintAll();
+  scheduleDraftSave();
+}
+
 $('#fileInput').addEventListener('change', async e => {
   const fl = e.target.files;
   const f = fl && fl[0];
@@ -1109,8 +887,11 @@ $('#fileInput').addEventListener('change', async e => {
     }
     // 让上面的提示先画出来，再做同步像素化，避免大图卡住时没有反馈
     await new Promise(r => requestAnimationFrame(() => r()));
-    const canvas = pixelatePhoto(src);
-    state.photo = { canvas };
+    const source = photoSourceFrom(src);
+    const canvas = pixelatePhoto(source, .5);
+    state.photo = { canvas, source, rotation: 0, focus: .5 };
+    const focusEl = $('#photoFocus');
+    if (focusEl) focusEl.value = '50';
     const own = $('#ownBtn');
     own.classList.add('has-photo');
     let thumb = own.querySelector('img');
@@ -1125,6 +906,25 @@ $('#fileInput').addEventListener('change', async e => {
     if (src && typeof src.close === 'function') src.close();
     URL.revokeObjectURL(url);
   }
+});
+
+/* ---------- 照片调整：旋转与上下裁切位置 ---------- */
+$('#photoRotateL').addEventListener('click', () => {
+  if (!state.photo || !state.photo.source) return;
+  state.photo.rotation = ((state.photo.rotation || 0) - 90 + 360) % 360;
+  renderPhotoFromSource();
+});
+$('#photoRotateR').addEventListener('click', () => {
+  if (!state.photo || !state.photo.source) return;
+  state.photo.rotation = ((state.photo.rotation || 0) + 90) % 360;
+  renderPhotoFromSource();
+});
+let photoFocusRaf = 0;
+$('#photoFocus').addEventListener('input', e => {
+  if (!state.photo || !state.photo.source) return;
+  state.photo.focus = Math.max(0, Math.min(1, Number(e.target.value) / 100 || 0));
+  if (photoFocusRaf) return;
+  photoFocusRaf = requestAnimationFrame(() => { photoFocusRaf = 0; renderPhotoFromSource(); });
 });
 
 /* ---------- 翻面 ---------- */
@@ -1521,6 +1321,10 @@ function showLink(url, manage, locked, fallback) {
   setStagger(':scope > *', shareLink);
   replay(shareLink);
   shareUrl.value = url;
+  const qrBtn = $('#qrBtn');
+  const qrBox = $('#shareQr');
+  if (qrBtn) qrBtn.setAttribute('aria-expanded', 'false');
+  if (qrBox) qrBox.hidden = true;
   const mbtn = $('#manageBtn');
   mbtn.hidden = !manage;
   const manageHint = $('#manageHint');
@@ -1534,27 +1338,25 @@ function showLink(url, manage, locked, fallback) {
   $('#copyBtn').textContent = '复制链接';
   shareNote.classList.remove('bad');
   shareNote.textContent = fallback
-    ? (state.maxViews
-      ? '没能生成短链，先用长链接分享；这次没法限制打开次数'
-      : '没能生成短链，先用长链接分享（内容都写在链接里）')
+    ? (state.maxViews ? t('share.note.fallback_once') : t('share.note.fallback'))
     : locked
-      ? '链接好了，密码记得另外发给他'
+      ? t('share.note.locked')
       : state.maxViews === 1
-        ? '链接好了；这封信只能被打开一次'
+        ? t('share.note.once')
         : state.maxViews
-          ? '链接好了；这封信最多能被打开 ' + state.maxViews + ' 次'
-          : '链接好了，发给朋友吧';
+          ? t('share.note.max', { n: state.maxViews })
+          : t('share.note.ready');
   const longLink = url.length > 500;
   linkMeta.hidden = !(fallback || longLink);
   linkMeta.classList.toggle('warn', !!fallback);
   linkMeta.textContent = fallback
-    ? '长链接共 ' + url.length.toLocaleString() + ' 个字符，容易被聊天软件截断，会留在聊天记录、浏览器历史和剪贴板里，也不支持打开次数限制；发出后请确认对方收到完整链接'
+    ? t('share.linkmeta.fallback', { n: url.length.toLocaleString() })
     : longLink
-      ? '链接共 ' + url.length.toLocaleString() + ' 个字符，较长，若被截断请重新复制；链接会留在聊天记录与剪贴板里'
+      ? t('share.linkmeta.long', { n: url.length.toLocaleString() })
       : '';
   if (fallback) {
     reportClientError('long_link_fallback');
-    toast('没能生成短链，已退回长链接；链接较长，发出后请确认完整', true, 3200);
+    toast(t('share.toast.fallback'), true, 3200);
   }
   setTimeout(() => { try { $('#copyBtn').focus({ preventScroll: true }); } catch { /* ignore */ } }, 40);
 }
@@ -1563,7 +1365,7 @@ async function generateLink(pass, token) {
   const seq = ++createSeq;
   const btn = $('#makeLinkBtn');
   btn.disabled = true;
-  btn.textContent = pass ? '正在加密…' : '正在生成…';
+  btn.textContent = pass ? t('gen.busy_encrypt') : t('gen.busy_create');
   shareNote.classList.remove('bad');
   const stale = () => seq !== createSeq || state.mode !== 'compose' || state.phase === 'read' || shareOpts.hidden || state.busy;
   try {
@@ -1598,19 +1400,19 @@ async function generateLink(pass, token) {
     const status = err && err.status;
     const code = err && err.code;
     // 失败时把提示留在面板上（不是一闪而过的 toast），并保留草稿和「重试生成」按钮
-    const failInline = (msg, label = '重试生成') => {
+    const failInline = (msg, label = t('gen.retry')) => {
       shareNote.classList.add('bad');
       shareNote.textContent = msg;
       btn.disabled = false;
       btn.textContent = label;
     };
     if (code === 'turnstile_required' || code === 'turnstile_failed') {
-      failInline('人机验证没通过或已经过期；草稿还在，点「重新验证」再生成。', '重新验证');
-      if (!configLoaded) loadConfig();
+      failInline(t('gen.fail.turnstile'), t('gen.reverify'));
+      if (!verifier.isConfigLoaded()) verifier.loadConfig();
       return;
     }
     if (code === 'turnstile_unavailable') {
-      failInline('人机验证服务暂时连不上；草稿还在，稍后点「重试生成」。');
+      failInline(t('gen.fail.turnstile_unavailable'));
       return;
     }
     if (pass) {
@@ -1618,33 +1420,33 @@ async function generateLink(pass, token) {
       // 草稿仍留在当前页面，按失败原因给出明确说明，点「重试生成」即可，不需要重写。
       let msg;
       if (code === 'no_crypto') {
-        msg = '当前浏览器不支持本地加密，草稿还在；换新版浏览器后再点「重试生成」。';
+        msg = t('gen.fail.no_crypto');
       } else if (status === 429 || code === 'rate_limited') {
         const wait = Number(err && err.retryAfter) || 0;
-        msg = '今天写得有点多' + (wait ? '，约 ' + wait + ' 秒后再试' : '，过一会儿再试') + '；草稿还在，点「重试生成」即可。';
+        msg = wait ? t('gen.fail.enc_rate_wait', { wait }) : t('gen.fail.enc_rate');
       } else if (status === 413 || code === 'too_large') {
-        msg = '这封信太大了，换一张小一点的照片后再生成；草稿还在。';
+        msg = t('gen.fail.enc_too_large');
       } else if (status >= 400 && status < 500) {
-        msg = '这封信的参数有点问题' + (code ? '（' + (ERR_TEXT[code] || code) + '）' : '') + '；草稿还在，返回修改检查后再试。';
+        msg = code ? t('gen.fail.enc_bad_request_code', { reason: ERR_TEXT[code] || code }) : t('gen.fail.enc_bad_request');
       } else if (status >= 500) {
-        msg = '服务暂时不可用；草稿还在，稍后点「重试生成」。';
+        msg = t('gen.fail.enc_server');
       } else {
-        msg = '网络没接通；草稿还在，检查网络后点「重试生成」。';
+        msg = t('gen.fail.enc_network');
       }
       failInline(msg);
       return;
     }
     if (status === 429 || code === 'rate_limited') {
       const wait = Number(err && err.retryAfter) || 0;
-      failInline('今天写得有点多' + (wait ? '，约 ' + wait + ' 秒后再试' : '，过一会儿再试') + '；草稿还在。');
+      failInline(wait ? t('gen.fail.rate_wait', { wait }) : t('gen.fail.rate'));
       return;
     }
     if (status === 413 || code === 'too_large') {
-      failInline('这封信太大了，换一张小一点的照片后再生成；草稿还在。');
+      failInline(t('gen.fail.too_large'));
       return;
     }
     if (status >= 400 && status < 500) {
-      failInline('这封信的参数有点问题' + (code ? '（' + (ERR_TEXT[code] || code) + '）' : '') + '；草稿还在，返回修改检查后再试。');
+      failInline(code ? t('gen.fail.bad_request_code', { reason: ERR_TEXT[code] || code }) : t('gen.fail.bad_request'));
       return;
     }
     // 只有网络断了、或者服务端出错，才退回把信写进链接的长链接
@@ -1661,7 +1463,7 @@ async function startMakeLink() {
   const startSeq = ++createSeq;
   startPending = true;
   let key = '';
-  try { key = await loadConfig(); } finally {
+  try { key = await verifier.loadConfig(); } finally {
     // eslint-disable-next-line require-atomic-updates -- 等配置期间请求串行标记保持，结束后复位
     startPending = false;
   }
@@ -1674,7 +1476,7 @@ async function startMakeLink() {
   // 一旦确定要加密，先把本机草稿降级为只含封面与选项（防止密码管理器自动填入没触发 input）
   if (pass) saveDraft();
   if (key) {
-    openVerify(key, pass);
+    verifier.open(key, pass);
     return;
   }
   // 站点没配 Turnstile（或配置没取到）：直接创建；若服务端启用了验证会返回 403 并提示重新验证
@@ -1689,15 +1491,15 @@ $('#copyBtn').addEventListener('click', async () => {
 
   if (navigator.share && matchMedia('(pointer:coarse)').matches) {
     try {
-      await navigator.share({ title: '见信如树', text: '给你写了一封信，长在树上。', url });
-      toast('已经分享出去了');
-      $('#copyBtn').textContent = '再分享一次';
+      await navigator.share({ title: t('app.title'), text: t('share.share_text'), url });
+      toast(t('share.shared'));
+      $('#copyBtn').textContent = t('share.shared_again');
       pop($('#copyBtn'));
-      shareNote.textContent = '已经分享出去了。对方打开时，树会重新长一遍。';
+      shareNote.textContent = t('share.shared_note');
       return;
     } catch (err) {
       if (err && err.name === 'AbortError') {
-        shareNote.textContent = '取消了分享。链接就在上面，也可以自己复制。';
+        shareNote.textContent = t('share.share_cancel');
         return;
       }
     }
@@ -1710,15 +1512,37 @@ $('#copyBtn').addEventListener('click', async () => {
     catch { ok = false; }
   }
   if (ok) {
-    toast('链接已复制，发给朋友吧');
-    $('#copyBtn').textContent = '已复制';
+    toast(t('share.copied_toast'));
+    $('#copyBtn').textContent = t('share.copied');
     pop($('#copyBtn'));
-    shareNote.textContent = url.length > 500
-      ? '链接已复制。长链接较长，发出后请确认对方能完整打开。'
-      : '链接已复制。对方打开时，树会重新长一遍。';
+    shareNote.textContent = url.length > 500 ? t('share.copied_long') : t('share.copied_note');
   } else {
-    toast('没复制成功，手动全选上面的链接吧', true);
+    toast(t('share.copy_failed'), true);
     shareUrl.focus(); shareUrl.select();
+  }
+});
+
+$('#qrBtn').addEventListener('click', async () => {
+  const box = $('#shareQr');
+  const btn = $('#qrBtn');
+  if (!box || !btn) return;
+  const open = box.hidden;
+  if (!open) {
+    box.hidden = true;
+    btn.setAttribute('aria-expanded', 'false');
+    return;
+  }
+  const url = shareUrl.value;
+  if (!url) return;
+  try {
+    const svg = await makeQrSvg(url);
+    const host = $('#shareQrBox');
+    while (host.firstChild) host.removeChild(host.firstChild);
+    host.appendChild(svg);
+    box.hidden = false;
+    btn.setAttribute('aria-expanded', 'true');
+  } catch {
+    toast('二维码生成失败，请换用复制链接', true);
   }
 });
 
@@ -2113,7 +1937,10 @@ async function bootReader(data) {
     img.decoding = 'async';
     img.src = data.p;
     await new Promise(r => { img.onload = r; img.onerror = r; });
-    if (img.width) state.photo = { canvas: photoFromImage(img) };
+    if (img.width) {
+      const c = photoFromImage(img);
+      state.photo = { canvas: c, source: c, rotation: 0, focus: .5 };
+    }
   }
   paintAll();
 
@@ -2122,6 +1949,11 @@ async function bootReader(data) {
   const from = typeof data.from === 'string' ? normalizeName(data.from) : '';
   toName.textContent = to || '朋友';
   fromName.textContent = from;
+  const replyBtn = $('#replyBtn');
+  if (replyBtn) {
+    replyBtn.hidden = !from;
+    replyBtn.href = from ? './?write=1&to=' + encodeURIComponent(from) : './';
+  }
   const sign = document.querySelector('.writing .sign');
   if (sign) sign.hidden = !from;
   letter.value = normalizeBody(data.m);
@@ -2661,7 +2493,7 @@ async function restoreDraft() {
         const img = await loadImageUrl(d.photo);
         if (img && img.width && img.height) {
           const c = photoFromImage(img);
-          state.photo = { canvas: c };
+          state.photo = { canvas: c, source: c, rotation: 0, focus: .5 };
           const own = $('#ownBtn');
           own.classList.add('has-photo');
           let thumb = own.querySelector('img');
@@ -2847,7 +2679,7 @@ const updateDismiss = document.getElementById('updateDismiss');
 if (updateBtn) updateBtn.addEventListener('click', () => location.reload());
 if (updateDismiss) updateDismiss.addEventListener('click', () => { if (updateBar) updateBar.hidden = true; });
 
-loadConfig();
+verifier.loadConfig();
 loadWordmarkQuote();
 
 (async function boot() {
@@ -2931,9 +2763,18 @@ loadWordmarkQuote();
     if (res.kind === 'ok') { await bootReader(res.data); return; }
     if (res.kind === 'bad') { showBroken(); return; }
 
-    // PWA 快捷方式「写一封」：/?write=1 直接翻到写信面
-    const wantWrite = new URLSearchParams(location.search).get('write') === '1';
+    // PWA 快捷方式「写一封」：/?write=1 直接翻到写信面；/?write=1&to=xxx 为“回一封”预填收件人
+    const params = new URLSearchParams(location.search);
+    const wantWrite = params.get('write') === '1';
+    const replyToRaw = normalizeName(params.get('to') || '');
+    const replyTo = Array.from(replyToRaw).slice(0, MAX_NAME).join('');
     const restored = await restoreDraft();
+    if (replyTo && !restored) {
+      toName.textContent = replyTo;
+      syncNameEmpty(toName);
+      updateCounts();
+      scheduleDraftSave();
+    }
     letter.readOnly = false;
     if (!restored) {
       letter.value = '';
@@ -2949,7 +2790,7 @@ loadWordmarkQuote();
     } else if (restored === 'plain') {
       toast('已恢复上次未写完的草稿', false, 2400);
     }
-    if (wantWrite) {
+    if (wantWrite || replyTo) {
       try { history.replaceState(null, '', location.pathname); } catch { /* ignore */ }
       setTimeout(() => {
         if (state.mode === 'compose' && state.phase === 'edit' && !state.busy) toWriting(true);

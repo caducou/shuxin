@@ -115,7 +115,7 @@ const localPlugin = {
 };
 
 export default [
-  { ignores: ['node_modules/**', '.wrangler/**', 'tests/e2e/**/*-snapshots/**', 'public/private/**'] },
+  { ignores: ['node_modules/**', '.wrangler/**', 'tests/e2e/**/*-snapshots/**', 'public/private/**', 'public/js/vendor/**'] },
   js.configs.recommended,
   {
     files: ['worker/**/*.js', 'worker/**/*.mjs'],

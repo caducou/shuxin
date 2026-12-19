@@ -7,6 +7,11 @@ import worker, { Counters, fitIndexMeta, inspectWebp } from './index.js';
 import { gunzipSync } from 'node:zlib';
 import { readFileSync } from 'node:fs';
 
+function readFrontSrc() {
+  return ['app.js', 'ui.js', 'telemetry.js', 'turnstile.js', 'i18n.js', 'qr.js']
+    .map(f => readFileSync(new URL('../public/js/' + f, import.meta.url), 'utf8')).join('\n');
+}
+
 /* ---------- 内存 KV ---------- */
 class MemKV {
   constructor() {
@@ -1648,7 +1653,7 @@ async function testRound4Turnstile() {
     await eq(encOk.status, 200, '加密信带有效 token 应通过');
 
     // 前端与页面接线：配置预取、验证弹层、CSP 放行 Turnstile
-    const appSrc = readFileSync(new URL('../public/js/app.js', import.meta.url), 'utf8');
+    const appSrc = readFrontSrc();
     const homeHtml = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
     ok(appSrc.includes('https://challenges.cloudflare.com/turnstile/v0/api.js'), '前端缺少 Turnstile 脚本地址');
     ok(appSrc.includes("fetchWithTimeout('/api/config'") && appSrc.includes('openVerify(') && appSrc.includes('turnstileToken'), '前端缺少配置预取或验证流程');
@@ -1697,7 +1702,7 @@ async function testRound5IndexAndSemantics() {
   const page = await (await call(env, '/admin', { headers: H })).text();
   ok(page.includes('过期残片') && page.includes('跳过（未找到）') && page.includes('人工审核：不可'), '后台页面缺少新增提示或统计');
   const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
-  const appSrc = readFileSync(new URL('../public/js/app.js', import.meta.url), 'utf8');
+  const appSrc = readFrontSrc();
 
   // 首页语义：mobile-web-app-capable、按钮显式 type、分享与密码锁表单
   ok(html.includes('<meta name="mobile-web-app-capable" content="yes" />'), '首页缺少 mobile-web-app-capable');
@@ -1829,7 +1834,7 @@ async function testRound7CountersDraftPwa() {
   await eq((await call(envR, '/robots.txt', { method: 'POST' })).status, 405, 'POST /robots.txt 应 405');
 
   // 5) 前端草稿、表单语义与 PWA 快捷方式静态断言
-  const appSrc = readFileSync(new URL('../public/js/app.js', import.meta.url), 'utf8');
+  const appSrc = readFrontSrc();
   const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
   const privacy = readFileSync(new URL('../public/privacy.html', import.meta.url), 'utf8');
   const manifest = JSON.parse(readFileSync(new URL('../public/manifest.webmanifest', import.meta.url), 'utf8'));
@@ -1919,7 +1924,7 @@ async function testRound8ConsistencyAndResilience() {
 
   // 2) 照片头/结构校验边界披露与静态资源兜底、序号保护
   const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
-  const appSrc = readFileSync(new URL('../public/js/app.js', import.meta.url), 'utf8');
+  const appSrc = readFrontSrc();
   const css = readFileSync(new URL('../public/style.css', import.meta.url), 'utf8');
   const privacy = readFileSync(new URL('../public/privacy.html', import.meta.url), 'utf8');
   const adminSrc = readFileSync(new URL('./admin-page.js', import.meta.url), 'utf8');
@@ -2245,7 +2250,7 @@ async function testRound9TreePaperTheme() {
   // 3) 前端视觉与树形随机静态断言
   const artSrc = readFileSync(new URL('../public/js/art.js', import.meta.url), 'utf8');
   const treeSrc = readFileSync(new URL('../public/js/tree.js', import.meta.url), 'utf8');
-  const appSrc = readFileSync(new URL('../public/js/app.js', import.meta.url), 'utf8');
+  const appSrc = readFrontSrc();
   ok(artSrc.includes('function drawSnowBorder') && artSrc.includes('function drawWaveBorder') &&
     artSrc.includes('function drawPhotoBorder') &&
     appSrc.includes('paintPaper(paperArt, theme, { photo: state.photo ? state.photo.canvas : null })'),
@@ -2390,7 +2395,7 @@ async function testRound10ReviewTier1() {
   const health = await call(envH, '/api/health');
   await eq(health.status, 200, '/api/health 应 200');
   const hj = await health.json();
-  ok(hj.ok === true && hj.kv === true && String(hj.version) === '52', '健康检查返回 ok/kv/version');
+  ok(hj.ok === true && hj.kv === true && String(hj.version) === '53', '健康检查返回 ok/kv/version');
   ok((await call(envH, '/api/health', { method: 'POST' })).status === 405, '/api/health 仅允许 GET');
   const offEnv = makeEnv();
   offEnv.LETTERS.get = async () => { throw new Error('kv down'); };
@@ -2477,7 +2482,7 @@ async function testRound11ReviewFollowups() {
 }
 
 async function testRound12UxReview() {
-  const appSrc = readFileSync(new URL('../public/js/app.js', import.meta.url), 'utf8');
+  const appSrc = readFrontSrc();
   const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
   const css = readFileSync(new URL('../public/style.css', import.meta.url), 'utf8');
   const artSrc = readFileSync(new URL('../public/js/art.js', import.meta.url), 'utf8');
@@ -2543,7 +2548,7 @@ async function testRound12UxReview() {
 }
 
 async function testRound13ReviewOps() {
-  const appSrc = readFileSync(new URL('../public/js/app.js', import.meta.url), 'utf8');
+  const appSrc = readFrontSrc();
   const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
   const css = readFileSync(new URL('../public/style.css', import.meta.url), 'utf8');
   const swSrc = readFileSync(new URL('../public/sw.js', import.meta.url), 'utf8');
@@ -2639,7 +2644,7 @@ async function testRound13ReviewOps() {
 
   // 5) 运行健康：Turnstile 未启用/DO/索引/错误指标/清理队列，以及配置接口字段
   const cfg = await (await call(env, '/api/config')).json();
-  ok(cfg.counters === true && cfg.version === '52', '/api/config 应返回计数模块状态与版本');
+  ok(cfg.counters === true && cfg.version === '53', '/api/config 应返回计数模块状态与版本');
   await eq((await call(env, '/admin/api/health')).status, 401, '健康接口需管理员登录');
   await env.LETTERS.put('metric:client:' + day + ':unlock_failed', '60', { expirationTtl: 600 });
   const st = await (await call(env, '/admin/api/stats', { headers: H })).json();
@@ -2698,14 +2703,14 @@ async function testRound13ReviewOps() {
     appSrc.includes("reportClientError('unlock_failed')") && appSrc.includes("reportClientError('font_failed')") &&
     appSrc.includes("reportClientError('sw_updated')") && appSrc.includes("reportClientError('counters_degraded')") &&
     appSrc.includes("reportClientError('offline_start')"), '前端错误可观测性代码不完整');
-  ok(appSrc.includes('function ensureFx') && appSrc.includes("import('./tree.js?v=52')") &&
+  ok(appSrc.includes('function ensureFx') && appSrc.includes("import('./tree.js?v=53')") &&
     appSrc.includes('function scheduleTreeLoad') && !html.includes('js/tree.js?v='),
     'tree.js 应改为按需动态加载且不在首页预加载');
   ok(css.includes('@media (min-width:640px) and (min-height:900px)') && css.includes('.card-box{top:50%}') &&
     css.includes('.read-dock{bottom:max(96px'), '高屏桌面阅读纵向节奏未进一步收紧');
   ok(html.includes('id="updateBar"') && html.includes('id="updateBtn"') && css.includes('.update-bar{') &&
     appSrc.includes("reg.addEventListener('updatefound'") && swSrc.includes('OFFLINE_HTML') &&
-    swSrc.includes('shuxin-v37') && swSrc.includes("statusText: 'offline'"), 'SW 离线降级/新版本提示条不完整');
+    swSrc.includes('shuxin-v38') && swSrc.includes("statusText: 'offline'"), 'SW 离线降级/新版本提示条不完整');
   ok(adminSrc.includes('id="healthCard"') && adminSrc.includes('id="healthRefresh"') &&
     adminSrc.includes('function renderHealth') && adminSrc.includes('当前未启用 Turnstile') &&
     adminSrc.includes('indexMetaMaxId') && adminSrc.includes('clientErrors'), '后台缺少运行健康视图');
@@ -2798,14 +2803,200 @@ async function testRound14EngineeringAndDr() {
   await eq((await call(restored, '/api/letters/' + nextLetter.data.id)).status, 200, '新信写入后新短链可读');
 
   // 预览只读与灾备脚本/文档的静态结构断言
-  const appSrc = readFileSync(new URL('../public/js/app.js', import.meta.url), 'utf8');
+  const appSrc = readFrontSrc();
   const swSrc = readFileSync(new URL('../public/sw.js', import.meta.url), 'utf8');
   const workerSrc = readFileSync(new URL('./index.js', import.meta.url), 'utf8');
   ok(appSrc.includes('preview_readonly') && appSrc.includes("location.hostname === 'localhost'"),
     '前端应展示预览只读提示并在 localhost 启用 SW');
   ok(workerSrc.includes('function isPreviewHost') && workerSrc.includes('INDEX_SCALE_WARN') &&
     workerSrc.includes('index_scale_near_limit'), 'Worker 缺少预览只读保护或扩容阈值提示');
-  ok(swSrc.includes('shuxin-v37'), 'SW 缓存版本应升级到 shuxin-v37');
+  ok(swSrc.includes('shuxin-v38'), 'SW 缓存版本应升级到 shuxin-v38');
+}
+
+/* ---------- 第十五轮：后台 N+1 优化 / 多管理员角色 ---------- */
+async function testRound15AdminPerfAndRoles() {
+  // A3：列表/导出优先用索引 metadata，不再逐条读取 admin:meta
+  const env = await adminEnv();
+  const l1 = await create(env, { to: '甲', from: '乙', m: '第一封。' });
+  const l2 = await create(env, { to: '丙', from: '丁', m: '第二封。' });
+  const id1 = l1.data.id;
+  const { cookie } = await loginAdmin(env);
+  const noteRes = await call(env, '/admin/api/letters/' + id1 + '/note', {
+    method: 'POST', headers: adminHeaders(cookie), body: { mode: 'replace', note: '重点备注内容' },
+  });
+  await eq(noteRes.status, 200, '备注写入应成功');
+  await env.LETTERS.put('admin:booted', '1'); // 跳过首次补建扫描，只测常规列表/导出读取
+  // 统计 admin:meta 读取次数
+  const origGet = env.LETTERS.get.bind(env.LETTERS);
+  const metaReads = [];
+  env.LETTERS.get = function (key, opts) {
+    if (String(key).startsWith('admin:meta:')) metaReads.push(key);
+    return origGet(key, opts);
+  };
+  const listRes = await call(env, '/admin/api/letters', { headers: adminHeaders(cookie) });
+  const listData = await listRes.json();
+  await eq(metaReads.length, 0, '新索引列表不应逐条读取 admin:meta');
+  const row1 = listData.items.find(x => x.id === id1);
+  ok(row1 && row1.adminNote === '重点备注内容', '列表应直接展示索引里的后台备注');
+  ok(listData.items.some(x => x.id === l2.data.id), '列表应包含全部信件');
+  const beforeExport = metaReads.length;
+  const expRes = await call(env, '/admin/api/export?format=json', { headers: adminHeaders(cookie) });
+  await eq(expRes.status, 200, '导出应成功');
+  const expJson = await expRes.json();
+  await eq(metaReads.length, beforeExport, '新索引导出不应逐条读取 admin:meta');
+  const expRow = (expJson.items || []).find(x => x.id === id1);
+  ok(expRow && expRow.adminNote === '重点备注内容', '导出应直接使用索引里的后台备注');
+  env.LETTERS.get = origGet;
+  // 旧索引缺 n 字段时回退读 admin:meta，展示不丢备注
+  const idxList = await env.LETTERS.list({ prefix: 'admin:idx:' });
+  const idx1 = idxList.keys.find(k => k.metadata && k.metadata.i === id1);
+  const oldMeta = { ...idx1.metadata };
+  delete oldMeta.n; delete oldMeta.fa; delete oldMeta.ua;
+  await env.LETTERS.put(idx1.name, '', { metadata: oldMeta });
+  const fallbackReads = [];
+  env.LETTERS.get = function (key, opts) {
+    if (String(key).startsWith('admin:meta:')) fallbackReads.push(key);
+    return origGet(key, opts);
+  };
+  const oldList = await (await call(env, '/admin/api/letters', { headers: adminHeaders(cookie) })).json();
+  env.LETTERS.get = origGet;
+  ok(fallbackReads.length >= 1, '旧索引缺字段时应回退读取 admin:meta');
+  ok((oldList.items.find(x => x.id === id1) || {}).adminNote === '重点备注内容', '旧索引回退后列表备注仍准确');
+  // metadata 预算：超长备注被截断且总大小不超过 1024
+  const fitted = fitIndexMeta({ id: 'abcdefgh', createdAt: 1700000000, expiresAt: 1700086400, maxViews: null,
+    locked: false, theme: 'leaves', customTheme: false, to: '收', from: '寄', snippet: '摘', viewCount: 0,
+    risk: 'none', adminNote: '备'.repeat(900), flaggedAt: null, updatedAt: null,
+    lastAccessAt: null, reviewedAt: null });
+  ok(new TextEncoder().encode(JSON.stringify(fitted)).length <= 1024, '超长备注的索引 metadata 应不超过 1024 字节');
+  ok(typeof fitted.n === 'string' && fitted.n.length > 0, '超长备注应被截断保留而非直接丢失');
+
+  // A4：多管理员角色
+  const envR = await adminEnv();
+  const envAdminLogin = await loginAdmin(envR);
+  const adminCookie = envAdminLogin.cookie;
+  // 创建 moderator / viewer
+  const mkMod = await call(envR, '/admin/api/admins', {
+    method: 'POST', headers: adminHeaders(adminCookie),
+    body: { username: 'mod1', password: 'mod-pass-12345', role: 'moderator' },
+  });
+  await eq(mkMod.status, 200, '管理员应能创建 moderator 账号');
+  const mkView = await call(envR, '/admin/api/admins', {
+    method: 'POST', headers: adminHeaders(adminCookie),
+    body: { username: 'view1', password: 'view-pass-12345', role: 'viewer' },
+  });
+  await eq(mkView.status, 200, '管理员应能创建 viewer 账号');
+  // 文档不存在/角色非法/密码过短
+  await eq((await call(envR, '/admin/api/admins', { method: 'POST', headers: adminHeaders(adminCookie), body: { username: 'Bad Name!', password: '12345678', role: 'admin' } })).status, 400, '非法用户名应 400');
+  await eq((await call(envR, '/admin/api/admins', { method: 'POST', headers: adminHeaders(adminCookie), body: { username: 'bob', password: '12345678', role: 'owner' } })).status, 400, '非法角色应 400');
+  await eq((await call(envR, '/admin/api/admins', { method: 'POST', headers: adminHeaders(adminCookie), body: { username: 'bob', password: 'short', role: 'admin' } })).status, 400, '过短密码应 400');
+  // 账号密码登录
+  const modLogin = await call(envR, '/admin/api/login', { method: 'POST', body: { username: 'mod1', password: 'mod-pass-12345' } });
+  const modLoginData = await modLogin.json();
+  const modCookie = (modLogin.headers.get('set-cookie') || '').split(';')[0];
+  await eq(modLogin.status, 200, 'moderator 应能登录');
+  ok(modLoginData.role === 'moderator' && modLoginData.user === 'mod1', '登录响应应返回用户与角色');
+  const viewLogin = await call(envR, '/admin/api/login', { method: 'POST', body: { username: 'view1', password: 'view-pass-12345' } });
+  const viewCookie = (viewLogin.headers.get('set-cookie') || '').split(';')[0];
+  await eq(viewLogin.status, 200, 'viewer 应能登录');
+  const wrongLogin = await call(envR, '/admin/api/login', { method: 'POST', body: { username: 'mod1', password: 'wrong-password' } });
+  await eq(wrongLogin.status, 401, '多管理员密码错误应 401');
+  const unknownLogin = await call(envR, '/admin/api/login', { method: 'POST', body: { username: 'nobody', password: 'whatever-12345' } });
+  await eq(unknownLogin.status, 401, '不存在的管理员应 401 而非 503');
+  // 创建信件用于越权测试
+  const l3 = await create(envR, { to: '测', from: '试', m: '越权测试信件。' });
+  const id3 = l3.data.id;
+  // viewer：只读允许，写操作 403
+  const viewStats = await call(envR, '/admin/api/stats', { headers: adminHeaders(viewCookie) });
+  await eq(viewStats.status, 200, 'viewer 应能查看统计');
+  const viewDetail = await call(envR, '/admin/api/letters/' + id3, { headers: adminHeaders(viewCookie) });
+  await eq(viewDetail.status, 200, 'viewer 应能查看详情');
+  for (const [method, path, body] of [
+    ['POST', '/admin/api/letters/' + id3 + '/flag', { risk: 'high' }],
+    ['POST', '/admin/api/letters/' + id3 + '/note', { note: '越权' }],
+    ['POST', '/admin/api/letters/' + id3 + '/review', {}],
+    ['POST', '/admin/api/letters/' + id3 + '/revoke', {}],
+    ['POST', '/admin/api/letters/' + id3 + '/purge', {}],
+    ['GET', '/admin/api/export?format=json', undefined],
+    ['POST', '/admin/api/batch', { ids: [id3], action: 'flag:high' }],
+    ['POST', '/admin/api/admins', { username: 'x1', password: 'abcdefgh', role: 'admin' }],
+  ]) {
+    const r = await call(envR, path, { method, headers: adminHeaders(viewCookie), body });
+    await eq(r.status, 403, `viewer ${method} ${path} 应 403`);
+  }
+  // moderator：flag/note/review 允许；revoke/export/batch/admins 403
+  await eq((await call(envR, '/admin/api/letters/' + id3 + '/flag', { method: 'POST', headers: adminHeaders(modCookie), body: { risk: 'medium' } })).status, 200, 'moderator 应能标记风险');
+  await eq((await call(envR, '/admin/api/letters/' + id3 + '/note', { method: 'POST', headers: adminHeaders(modCookie), body: { note: '审核备注' } })).status, 200, 'moderator 应能添加备注');
+  await eq((await call(envR, '/admin/api/letters/' + id3 + '/review', { method: 'POST', headers: adminHeaders(modCookie), body: {} })).status, 200, 'moderator 应能标记审核');
+  for (const [method, path, body] of [
+    ['POST', '/admin/api/letters/' + id3 + '/revoke', {}],
+    ['POST', '/admin/api/letters/' + id3 + '/purge', {}],
+    ['GET', '/admin/api/export?format=json', undefined],
+    ['POST', '/admin/api/batch', { ids: [id3], action: 'flag:high' }],
+    ['GET', '/admin/api/admins', undefined],
+    ['POST', '/admin/api/backfill', {}],
+  ]) {
+    const r = await call(envR, path, { method, headers: adminHeaders(modCookie), body });
+    await eq(r.status, 403, `moderator ${method} ${path} 应 403`);
+  }
+  // 审计记录操作人
+  let actorFound = false;
+  for (const [k, v] of envR.LETTERS.map) {
+    if (!k.startsWith('audit:')) continue;
+    try { const rec = JSON.parse(v.value); if (rec.action === 'letter_flagged' && rec.admin === 'mod1') actorFound = true; } catch { /* ignore */ }
+  }
+  ok(actorFound, '审计日志应记录操作人 mod1');
+  // 管理员列表与删除；删除后旧会话立即失效
+  const adminsRes = await call(envR, '/admin/api/admins', { headers: adminHeaders(adminCookie) });
+  const adminsData = await adminsRes.json();
+  ok(adminsData.items.some(x => x.user === 'mod1' && x.role === 'moderator'), '管理员列表应包含 mod1');
+  ok(!JSON.stringify(adminsData).includes('pbkdf2'), '管理员列表不应返回密码哈希');
+  const delRes = await call(envR, '/admin/api/admins/mod1', { method: 'DELETE', headers: adminHeaders(adminCookie) });
+  await eq(delRes.status, 200, '管理员应能删除 KV 账号');
+  const afterDel = await call(envR, '/admin/api/stats', { headers: adminHeaders(modCookie) });
+  await eq(afterDel.status, 401, '删除账号后旧会话应立即失效');
+  // KV admin 不能删除自己
+  const mkAdmin2 = await call(envR, '/admin/api/admins', { method: 'POST', headers: adminHeaders(adminCookie), body: { username: 'root2', password: 'root2-pass-123', role: 'admin' } });
+  await eq(mkAdmin2.status, 200, '应能创建第二个 admin');
+  const rootLogin = await call(envR, '/admin/api/login', { method: 'POST', body: { username: 'root2', password: 'root2-pass-123' } });
+  const rootCookie = (rootLogin.headers.get('set-cookie') || '').split(';')[0];
+  const delSelf = await call(envR, '/admin/api/admins/root2', { method: 'DELETE', headers: adminHeaders(rootCookie) });
+  await eq(delSelf.status, 400, 'KV 管理员不能删除自己');
+  // 修改角色立即生效（无需重新登录）
+  const roleChange = await call(envR, '/admin/api/admins', { method: 'POST', headers: adminHeaders(adminCookie), body: { username: 'root2', password: '', role: 'viewer' } });
+  await eq(roleChange.status, 200, '应能只改角色不重置密码');
+  const rootAfter = await call(envR, '/admin/api/letters/' + id3 + '/flag', { method: 'POST', headers: adminHeaders(rootCookie), body: { risk: 'low' } });
+  await eq(rootAfter.status, 403, '角色降为 viewer 后旧会话应立刻受限');
+  // 会话接口返回角色
+  const sess = await (await call(envR, '/admin/api/session', { headers: adminHeaders(adminCookie) })).json();
+  ok(sess.user === 'admin' && sess.role === 'admin' && sess.roleName, '会话接口应返回用户与角色');
+  // 后台页面包含管理员管理入口与登录用户名输入
+  const loginHtml = await (await call(envR, '/admin')).text();
+  ok(loginHtml.includes('id="user"') && loginHtml.includes('username'), '登录页应包含用户名输入');
+  const pageHtml = await (await call(envR, '/admin', { headers: adminHeaders(adminCookie) })).text();
+  ok(pageHtml.includes('adminsPanel') && pageHtml.includes('id="whoami"') && pageHtml.includes('data-role'),
+    '后台页面应包含角色显示与管理员账号管理面板');
+
+  // 第十六轮：sitemap / 二维码 / 回一封 / 照片调整 / i18n 模块
+  const sm = await call(env, '/sitemap.xml');
+  await eq(sm.status, 200, '/sitemap.xml 应 200');
+  ok(/application\/xml/.test(sm.headers.get('content-type') || ''), '/sitemap.xml 应返回 XML 类型');
+  await eq((await call(env, '/sitemap.xml', { method: 'POST' })).status, 405, '/sitemap.xml 只允许 GET/HEAD');
+  const htmlSrc = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
+  const swSrc = readFileSync(new URL('../public/sw.js', import.meta.url), 'utf8');
+  const frontSrc = readFrontSrc();
+  ok(htmlSrc.includes('id="qrBtn"') && htmlSrc.includes('id="shareQr"') && htmlSrc.includes('id="replyBtn"') &&
+    htmlSrc.includes('id="photoTools"') && htmlSrc.includes('id="photoRotateL"') && htmlSrc.includes('id="photoFocus"'),
+    '首页应包含二维码、回一封与照片调整控件');
+  ok(frontSrc.includes('makeQrSvg') && frontSrc.includes('renderPhotoFromSource') && frontSrc.includes('replyTo') &&
+    frontSrc.includes("import('./tree.js?v=53')") && frontSrc.includes("from './i18n.js"),
+    '前端模块应接入二维码/照片调整/i18n 与按需加载');
+  ok(swSrc.includes("'./js/qr.js?v=53'") && swSrc.includes("'./js/i18n.js?v=53'") && swSrc.includes("'./js/turnstile.js?v=53'"),
+    'SW 预缓存应包含拆分后的新模块');
+  const robotsSrc = readFileSync(new URL('../public/robots.txt', import.meta.url), 'utf8');
+  ok(robotsSrc.includes('Sitemap: https://caducous.indevs.in/sitemap.xml'), 'robots.txt 应声明 sitemap');
+  const sitemapSrc = readFileSync(new URL('../public/sitemap.xml', import.meta.url), 'utf8');
+  ok(sitemapSrc.includes('<urlset') && sitemapSrc.includes('https://caducous.indevs.in/') && !sitemapSrc.includes('/s/'),
+    'sitemap 只应包含公开页面，不应包含 /s/ 短链');
 }
 
 /* ---------- 跑 ---------- */
@@ -2842,6 +3033,7 @@ const suites = [
   ['第十二轮：体验报告（占位/字数遮挡/离开草稿/弹窗关闭/一言兜底/深色模式/主题名称/纵向节奏）', testRound12UxReview],
   ['第十三轮：运维健康/遥测/分类指标/照片与元数据加固/分享提示/缓存与按需加载', testRound13ReviewOps],
   ['第十四轮：仓库工程与 CI / 预览只读 / 扩容阈值 / 灾备演练', testRound14EngineeringAndDr],
+  ['第十五轮：后台列表/导出 N+1 优化与多管理员角色', testRound15AdminPerfAndRoles],
 ];
 
 for (const [name, fn] of suites) {

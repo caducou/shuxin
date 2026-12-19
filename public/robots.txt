@@ -7,3 +7,4 @@ Disallow: /admin
 Disallow: /admin/
 Disallow: /m/
 Disallow: /api/
+Sitemap: https://caducous.indevs.in/sitemap.xml

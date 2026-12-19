@@ -18,7 +18,10 @@ const fails = [];
 const ok = (cond, msg) => { if (!cond) fails.push(msg); };
 
 const html = read('index.html');
-const app = read('js/app.js');
+const app = [
+  read('js/app.js'), read('js/ui.js'), read('js/telemetry.js'),
+  read('js/turnstile.js'), read('js/i18n.js'), read('js/qr.js'),
+].join('\n');
 const sw = read('sw.js');
 const worker = read('worker/index.js');
 const headers = read('_headers');
@@ -49,6 +52,8 @@ for (const f of [
   'index.html', 'style.css', 'privacy.html', 'manifest.webmanifest',
   'og.png', 'robots.txt', 'sw.js', '_headers',
   'js/app.js', 'js/art.js', 'js/tree.js', 'js/boot.js', 'js/boot-legacy.js', 'js/manage.js',
+  'js/i18n.js', 'js/ui.js', 'js/telemetry.js', 'js/turnstile.js', 'js/qr.js', 'js/vendor/qrcode.js',
+  'sitemap.xml',
   'fonts/fusion-pixel-12-hans.woff2', 'icon-180.png', 'icon-192.png', 'icon-512.png', 'icon-maskable-512.png',
 ]) {
   ok(publicAsset(f), `缺少公开静态文件：public/${f}`);
@@ -68,6 +73,8 @@ ok(!precache.includes('./og.webp'), 'sw.js 不应再预缓存页面未声明的 
 for (const p of [
   './index.html', './privacy.html', './js/app.js?v=' + appVer, './js/art.js?v=' + appVer, './js/tree.js?v=' + appVer,
   './js/boot.js?v=' + appVer, './js/boot-legacy.js?v=' + appVer, './style.css?v=' + appVer,
+  './js/i18n.js?v=' + appVer, './js/ui.js?v=' + appVer, './js/telemetry.js?v=' + appVer,
+  './js/turnstile.js?v=' + appVer, './js/qr.js?v=' + appVer,
   './icon-180.png', './icon-192.png', './icon-512.png', './icon-maskable-512.png',
 ]) {
   ok(precache.includes(p), `sw.js 预缓存缺少 ${p}`);
@@ -428,12 +435,12 @@ ok(admin13.includes('id="healthCard"') && admin13.includes('id="healthRefresh"')
   '后台缺少运行健康视图或 Turnstile 未启用提示');
 ok(html.includes('id="shareRisk"') && html.includes('id="updateBar"') && html.includes('id="updateBtn"') &&
   !html.includes('js/tree.js?v=') && app.includes('function ensureFx') &&
-  app.includes("import('./tree.js?v=52')") && app.includes('function scheduleTreeLoad'),
+  app.includes("import('./tree.js?v=53')") && app.includes('function scheduleTreeLoad'),
   '首页缺少分享前提示/更新条，或 tree.js 未改为按需加载');
 ok(app.includes('QUOTE_CACHE_KEY') && app.includes('readCachedQuote') && app.includes('flushTelemetry') &&
   app.includes("fetch('/api/telemetry'") && app.includes('updatefound') && app.includes('unlock_failed') &&
   app.includes('font_failed') && app.includes('long_link_fallback'), '前端缺少一言缓存/遥测/更新检测');
-ok(read('public/sw.js').includes('shuxin-v37') && read('public/sw.js').includes('OFFLINE_HTML') &&
+ok(read('public/sw.js').includes('shuxin-v38') && read('public/sw.js').includes('OFFLINE_HTML') &&
   read('public/sw.js').includes("statusText: 'offline'"), 'Service Worker 缺少离线降级');
 ok(read('privacy.html').includes('短代码计数') && read('privacy.html').includes('sessionStorage'),
   '隐私说明缺少客户端上报或一言缓存口径');

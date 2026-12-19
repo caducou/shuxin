@@ -163,3 +163,41 @@ test('Turnstile：mock 组件验证通过后才提交 token 并生成链接', as
   expect(sent[0].turnstileToken).toBe('mock-pass-token');
   expect(sent[0].enc).toBe(0);
 });
+
+test('分享增强：二维码、回一封预填、照片旋转与裁切位置', async ({ page, context }) => {
+  await bootHome(page);
+  await page.setInputFiles('#fileInput', {
+    name: 'tiny.png',
+    mimeType: 'image/png',
+    buffer: Buffer.from(PHOTO120.split(',')[1], 'base64'),
+  });
+  await expect(page.locator('#photoTools')).toBeVisible();
+  const before = await page.locator('#ownBtn img').getAttribute('src');
+  await page.locator('#photoRotateR').click();
+  await expect.poll(() => page.locator('#ownBtn img').getAttribute('src')).not.toBe(before);
+  const dims = await page.locator('#ownBtn img').evaluate(img => ({ w: img.naturalWidth, h: img.naturalHeight }));
+  expect(dims).toEqual({ w: 120, h: 160 });
+  await page.locator('#photoFocus').evaluate(el => {
+    el.value = '20';
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  const beforeFocus = await page.locator('#ownBtn img').getAttribute('src');
+
+  const { id } = await makePlainLink(page, { body: '二维码和回一封都试试看。', to: '小满', from: '阿树' });
+  await page.locator('#qrBtn').click();
+  await expect(page.locator('#shareQr')).toBeVisible();
+  await expect(page.locator('#shareQrBox svg')).toBeVisible();
+  await page.locator('#qrBtn').click();
+  await expect(page.locator('#shareQr')).toBeHidden();
+
+  const reader = await context.newPage();
+  await reader.goto('/s/' + id);
+  await expect(reader.locator('#letter')).toHaveValue('二维码和回一封都试试看。');
+  await expect(reader.locator('#replyBtn')).toHaveAttribute('href', /write=1&to=/);
+  await expect(reader.locator('#replyBtn')).toHaveAttribute('href', /%E9%98%BF%E6%A0%91/);
+
+  await reader.goto('/?write=1&to=' + encodeURIComponent('阿树'));
+  await expect(reader.locator('#toName')).toHaveText('阿树');
+  await expect(reader.locator('#letter')).toBeEditable();
+  expect(beforeFocus).toBeTruthy();
+});
