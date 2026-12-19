@@ -28,7 +28,7 @@ const EXPORT_MAX = 1000;         // 一次最多导出多少封
 const ADMIN_EXPORT_COOLDOWN = 30; // 同一后台会话两次导出最短间隔（秒）
 const ADMIN_BATCH_COOLDOWN = 5;   // 同一后台会话两次批量操作最短间隔（秒）
 const HSTS = 'max-age=31536000; includeSubDomains';
-const APP_VERSION = '48'; // 与 public/index.html 的 ?v= 保持一致，/api/health 与发版冒烟用
+const APP_VERSION = '49'; // 与 public/index.html 的 ?v= 保持一致，/api/health 与发版冒烟用
 
 // 启动脚本已移到 js/boot.js，公开页不再需要 script-src 'unsafe-inline'
 const PUBLIC_CSP =
@@ -806,8 +806,30 @@ function defaultAdminMeta(id, letterMeta, brief) {
   };
 }
 
-async function saveAdminMeta(env, id, rec, keepOpts) {
+/* Cloudflare KV 单条 metadata 上限 1024 字节；索引只放列表所需的短字段，
+   超限时优先裁摘要、再清空收件人/署名，保证写入不会因 metadata 过大失败。 */
+const KV_META_LIMIT = 1024;
+function fitIndexMeta(rec) {
   const meta = indexMeta(rec);
+  const enc = new TextEncoder();
+  const sizeOf = m => enc.encode(JSON.stringify(m)).length;
+  if (sizeOf(meta) <= KV_META_LIMIT) return meta;
+  const slim = { ...meta };
+  if (typeof slim.s === 'string' && slim.s) {
+    let chars = Array.from(slim.s);
+    while (chars.length > 0 && sizeOf(slim) > KV_META_LIMIT) {
+      chars = chars.slice(0, Math.floor(chars.length * 0.7));
+      slim.s = chars.join('');
+      if (chars.length <= 1) break;
+    }
+  }
+  if (sizeOf(slim) > KV_META_LIMIT) { slim.to = ''; slim.f = ''; }
+  if (sizeOf(slim) > KV_META_LIMIT) slim.s = '';
+  return slim;
+}
+
+async function saveAdminMeta(env, id, rec, keepOpts) {
+  const meta = fitIndexMeta(rec);
   const keep = keepOpts || {};
   await Promise.all([
     env.LETTERS.put('admin:meta:' + id, JSON.stringify(rec), keep),
@@ -1223,9 +1245,9 @@ async function createLetter(req, env, ctx) {
   if (!enc) {
     try {
       const d = JSON.parse(cleanPayload);
-      to = String(d.to || '').slice(0, 16);
-      from = String(d.from || '').slice(0, 16);
-      snippet = normalizeSnippet(d.m || '').slice(0, 48);
+      to = Array.from(normalizeName(d.to || '')).slice(0, MAX_NAME).join('');
+      from = Array.from(normalizeName(d.from || '')).slice(0, MAX_NAME).join('');
+      snippet = Array.from(normalizeSnippet(d.m || '')).slice(0, 48).join('');
       hasPhoto = !!(typeof d.p === 'string' && d.p);
       meta.to = to;
       meta.f = from;
@@ -1381,10 +1403,8 @@ async function mirrorOpen(env, id, meta, next, now) {
   const vOpts = meta.e ? { expiration: meta.e + KEEP_AFTER_EXPIRY } : {};
   try { await env.LETTERS.put('views:' + id, String(next), vOpts); } catch { }
   try {
-    await Promise.all([
-      env.LETTERS.put('admin:lastAccess', String(now)),
-      env.LETTERS.put('admin:lastAccessId', id),
-    ]);
+    // 最近访问只写每封信的 admin:meta 与索引 metadata（a 字段）：
+    // 不再写全局 admin:lastAccess 单键，避免并发打开时最后写入覆盖别人的时间
     const rec = await getAdminMeta(env, id, meta);
     if (rec) {
       rec.viewCount = next;
@@ -1908,6 +1928,8 @@ async function adminListLetters(env, url, ctx) {
     cursorIn = res.cursor;
   }
 
+  // 扫满 MAX_SCAN_PAGES 段仍未凑满一页：本页记录不完整，但 nextCursor 会接着扫，明确告知前端
+  const scanCapped = pages >= MAX_SCAN_PAGES && !!nextCursor && collected.length < limit;
   const items = await Promise.all(collected.map(async ({ id, m }) => {
     let rec = null;
     const raw = await env.LETTERS.get('admin:meta:' + id);
@@ -1926,7 +1948,7 @@ async function adminListLetters(env, url, ctx) {
     return publicRow(rec, views);
   }));
 
-  return adminJson({ items, nextCursor, indexing, scannedPages: pages, backfill: await backfillStatus(env) });
+  return adminJson({ items, nextCursor, scanCapped, indexing, scannedPages: pages, backfill: await backfillStatus(env) });
 }
 
 /* ---------- 导出（JSON / CSV） ----------
@@ -2377,7 +2399,7 @@ async function purgeLetterRecord(env, id, detail) {
     catch { doPending = true; }
   }
 
-  // 被清理的恰好是最近打开的信：把全局最近访问标记一起清掉，统计页不残留旧时间
+  // 兼容旧版本留下的全局最近访问键：被清理的恰好是最近打开的信时一并清掉（新版本只写每封索引的 a 字段）
   try {
     const last = Number(await env.LETTERS.get('admin:lastAccess')) || 0;
     const lastId = await env.LETTERS.get('admin:lastAccessId') || '';
@@ -2673,7 +2695,7 @@ async function adminAuditList(env, url) {
     cursorIn = res.cursor;
     if (!cursorIn) break;
   }
-  return adminJson({ items: rows, nextCursor });
+  return adminJson({ items: rows, nextCursor, scannedPages: pages });
 }
 
 async function adminStats(env, ctx) {
@@ -2684,8 +2706,10 @@ async function adminStats(env, ctx) {
   let pages = 0;
   let total = 0, plain = 0, encrypted = 0, revoked = 0, expired = 0, highRisk = 0, latestCreated = 0;
   let reviewed = 0, unreviewed = 0, encryptedUnreviewed = 0, purgeable = 0;
+  let latestAccessed = 0, maxIndexMetaBytes = 0;
   let complete = false;
   const nowSec = Math.floor(Date.now() / 1000);
+  const enc = new TextEncoder();
   while (pages < 50) {
     const res = await env.LETTERS.list({ prefix: 'admin:idx:', limit: 1000, cursor: cursorIn });
     pages++;
@@ -2705,6 +2729,13 @@ async function adminStats(env, ctx) {
         if (m.x) encryptedUnreviewed++;
       }
       if (Number(m.c) > latestCreated) latestCreated = Number(m.c);
+      // 最近访问不再写全局单键（并发会互相覆盖）：直接取索引 metadata 里的每封 lastAccessAt 最大值
+      if (Number(m.a) > latestAccessed) latestAccessed = Number(m.a);
+      // 监控索引 metadata 体积（KV 限制 1024 字节），字段继续增多时提前在后台提示
+      try {
+        const bytes = enc.encode(JSON.stringify(m)).length;
+        if (bytes > maxIndexMetaBytes) maxIndexMetaBytes = bytes;
+      } catch { }
     }
     if (!res || res.list_complete || !res.cursor) { complete = true; break; }
     cursorIn = res.cursor;
@@ -2712,7 +2743,6 @@ async function adminStats(env, ctx) {
   }
   // 50 页（约 5 万条）还没扫完时总数/分类计数偏少，明确标 truncated，后台页面提示
   const truncated = !complete;
-  const last = Number(await env.LETTERS.get('admin:lastAccess')) || null;
 
   // 当日接口异常分类计数（近似，只用于诊断）
   const errorsDate = new Date().toISOString().slice(0, 10);
@@ -2743,10 +2773,12 @@ async function adminStats(env, ctx) {
     unreviewed,
     encryptedUnreviewed,
     latestCreated: latestCreated || null,
-    latestAccessed: last,
+    latestAccessed: latestAccessed || null,
     purgeable,
     truncated,
     scannedPages: pages,
+    indexMetaMaxBytes: maxIndexMetaBytes,
+    indexMetaBudget: KV_META_LIMIT,
     pendingPurges: purgeQueue.pending,
     backfill: await backfillStatus(env),
     errors,
@@ -2937,7 +2969,7 @@ function managePage(id) {
   <button class="ghost" id="back">回到首页</button>
   <p class="msg" id="msg" role="status"></p>
 </div>
-<script src="/js/manage.js?v=48"></script>
+<script src="/js/manage.js?v=49"></script>
 </body></html>`;
   return new Response(html, {
     headers: {

@@ -2380,7 +2380,7 @@ async function testRound10ReviewTier1() {
   const health = await call(envH, '/api/health');
   await eq(health.status, 200, '/api/health 应 200');
   const hj = await health.json();
-  ok(hj.ok === true && hj.kv === true && String(hj.version) === '48', '健康检查返回 ok/kv/version');
+  ok(hj.ok === true && hj.kv === true && String(hj.version) === '49', '健康检查返回 ok/kv/version');
   ok((await call(envH, '/api/health', { method: 'POST' })).status === 405, '/api/health 仅允许 GET');
   const offEnv = makeEnv();
   offEnv.LETTERS.get = async () => { throw new Error('kv down'); };
@@ -2393,6 +2393,77 @@ async function testRound10ReviewTier1() {
     method: 'POST', body: { payload: letterPayload({ m: '😀'.repeat(301) }), enc: 0, expires: '30d', theme: 'leaves' },
   });
   await eq(overEmoji.status, 400, '301 个 emoji 正文仍应拒绝');
+}
+
+
+async function testRound11ReviewFollowups() {
+  const env = await adminEnv();
+  const { cookie } = await loginAdmin(env);
+  const H = adminHeaders(cookie);
+
+  // 列表扫满 MAX_SCAN_PAGES 仍未凑满：返回 scanCapped + 下一游标，不假装完整
+  await call(env, '/admin/api/stats', { headers: H });
+  const origList = env.LETTERS.list.bind(env.LETTERS);
+  let idxListCalls = 0;
+  env.LETTERS.list = async opts => {
+    const o = opts || {};
+    if (o.prefix === 'admin:idx:') {
+      idxListCalls++;
+      return { keys: [], list_complete: false, cursor: 'scan-cursor-' + idxListCalls };
+    }
+    return origList(o);
+  };
+  const cappedRes = await call(env, '/admin/api/letters?q=no-such-keyword-zzz', { headers: H });
+  env.LETTERS.list = origList;
+  await eq(cappedRes.status, 200, '稀疏筛选扫满扫描上限仍应 200');
+  const capped = await cappedRes.json();
+  ok(capped.scanCapped === true && capped.scannedPages === 25 && !!capped.nextCursor,
+    '列表扫满 25 段未凑满应标 scanCapped 且带 nextCursor 继续扫描');
+  ok(idxListCalls === 25, '列表单次最多扫描 25 段索引');
+
+  // 审计日志游标分页：多页遍历不重不漏，返回 scannedPages
+  const a = (await create(env, { m: '审计分页一' })).data;
+  await create(env, { m: '审计分页二' });
+  for (let i = 0; i < 5; i++) {
+    await call(env, '/admin/api/letters/' + a.id + '/note', { method: 'POST', headers: H, body: { note: '分页备注' + i } });
+  }
+  const seenAudit = [];
+  let acur = null, apages = 0;
+  do {
+    const q = '/admin/api/audit?limit=2' + (acur ? '&cursor=' + encodeURIComponent(acur) : '');
+    const pg = await (await call(env, q, { headers: H })).json();
+    ok(Array.isArray(pg.items) && pg.scannedPages >= 1, '审计分页返回 scannedPages');
+    for (const x of pg.items) seenAudit.push(x.id);
+    acur = pg.nextCursor;
+    apages++;
+  } while (acur && apages < 20);
+  ok(seenAudit.length >= 6 && new Set(seenAudit).size === seenAudit.length, '审计日志游标分页多页加载不重不漏');
+  ok(apages >= 2, '审计日志分页确实跨多页');
+
+  // 最近访问改为索引 metadata a 字段，不再写全局单键（避免并发覆盖）
+  const opened = (await create(env, { m: '最近访问索引口径' })).data;
+  await call(env, '/api/letters/' + opened.id + '/opened', { method: 'POST' });
+  ok(!(await env.LETTERS.get('admin:lastAccess')) && !(await env.LETTERS.get('admin:lastAccessId')),
+    '打开不再写全局 admin:lastAccess 单键');
+  const st = await (await call(env, '/admin/api/stats', { headers: H })).json();
+  ok(st.latestAccessed > 0, '总览最近访问时间从索引 metadata 汇总得到');
+  ok(st.indexMetaBudget === 1024 && st.indexMetaMaxBytes > 0 && st.indexMetaMaxBytes <= 1024,
+    '总览返回索引 metadata 体积监控且在 KV 上限内');
+  const idxKey = [...env.LETTERS.map.keys()].find(k => k.startsWith('admin:idx:') && k.endsWith(':' + opened.id));
+  const idxMeta = env.LETTERS.map.get(idxKey).metadata;
+  ok(Number(idxMeta.a) > 0, '打开后索引 metadata a 更新为最近访问时间');
+  ok(new TextEncoder().encode(JSON.stringify(idxMeta)).length <= 1024, '索引 metadata 实际体积不超过 KV 1024 字节');
+
+  // 长名字 + emoji 摘要的索引 metadata 仍在预算内
+  const big = (await create(env, { to: '😀'.repeat(14), from: '🌲'.repeat(14), m: '🙂'.repeat(300) })).data;
+  const bigKey = [...env.LETTERS.map.keys()].find(k => k.startsWith('admin:idx:') && k.endsWith(':' + big.id));
+  const bigMetaBytes = new TextEncoder().encode(JSON.stringify(env.LETTERS.map.get(bigKey).metadata)).length;
+  ok(bigMetaBytes <= 1024, '长名字 + emoji 摘要的索引 metadata 不超过 1024 字节', String(bigMetaBytes));
+
+  // 清理最近打开的信后，总览不残留它的访问时间
+  await call(env, '/admin/api/letters/' + opened.id + '/purge', { method: 'POST', headers: H, body: {} });
+  const st2 = await (await call(env, '/admin/api/stats', { headers: H })).json();
+  await eq(st2.latestAccessed, null, '清理最近访问的信后总览不残留旧时间');
 }
 
 /* ---------- 跑 ---------- */
@@ -2425,6 +2496,7 @@ const suites = [
   ['第八轮：数据一致性/Unicode/导出/会话/错误指标/补建进度', testRound8ConsistencyAndResilience],
   ['第九轮：受控随机树形/自定义主题/内页边框', testRound9TreePaperTheme],
   ['第十轮：审查第一梯队（会话/限次交付/IP/体积上限/清理队列/导出截断）', testRound10ReviewTier1],
+  ['第十一轮：审查跟进（审计翻页/扫描上限标记/索引最近访问/元数据预算）', testRound11ReviewFollowups],
 ];
 
 for (const [name, fn] of suites) {

@@ -50,8 +50,7 @@ Cloudflare KV
   admin:booted       = 旧信索引已补建标记
   admin:backfill     = 旧信补建进度（阶段 queued/counting/scanning/paused/done、cursor、已处理/总数/修复数，最多保留 7 天）
   admin:revoked:<nonce> = 已退出登录的会话 nonce，到原过期时间为止
-  admin:lastAccess   = 最近一次打开时间（总览用）
-  admin:lastAccessId = 最近一次打开的信件 ID（物理清理时判断是否要清掉全局时间）
+  admin:lastAccess / admin:lastAccessId = 旧版本遗留的全局最近访问标记（新版本不再写入，改为汇总每封索引 metadata 的 a 字段；清理旧信时兼容删除）
   exportfilter:<hash> = 导出筛选条件过长时另存的完整条件记录（保留 180 天）
   admin:cd:export:<nonce> = 同一后台会话的导出冷却时间戳（默认 30 秒）
   admin:cd:batch:<nonce>  = 同一后台会话的批量操作冷却时间戳（默认 5 秒）
@@ -296,7 +295,7 @@ npm run admin:hash -- '你的管理员密码'   # 生成带盐 PBKDF2 哈希
 
 ## 发版注意
 
-- `public/_headers` 给 `/js/*`、`/style.css`、`/fonts/*` 设了 `immutable` 长缓存，靠 URL 上的 `?v=` 换版本。**改前端必须同步改版本号**：`public/index.html` 里的 `style.css?v=` / `app.js?v=` / `boot.js?v=` / `boot-legacy.js?v=` 与 modulepreload，`public/js/app.js` 里 import 的 `art.js?v=` / `tree.js?v=`，以及 `worker/index.js` 里管理页引用的 `manage.js?v=`；`npm run check` 会检查这些版本号是否一致。**每次更新静态资源时同步提升 `public/sw.js` 的 `CACHE`（`shuxin-vN`）**（当前 `shuxin-v33`）。CI 的版本门禁（`worker/version-gate.mjs`）会比较基准提交：改了前端资源却没提升 `?v=` 与 `CACHE` 版本会直接失败。`PRECACHE` 只收首屏必需资源，脚本/样式带 `?v=` 严格匹配，不再预缓存非首屏的 `og.png`；逐项 `Promise.allSettled` 容错安装，单个资源失败不会让整份预缓存失效。
+- `public/_headers` 给 `/js/*`、`/style.css`、`/fonts/*` 设了 `immutable` 长缓存，靠 URL 上的 `?v=` 换版本。**改前端必须同步改版本号**：`public/index.html` 里的 `style.css?v=` / `app.js?v=` / `boot.js?v=` / `boot-legacy.js?v=` 与 modulepreload，`public/js/app.js` 里 import 的 `art.js?v=` / `tree.js?v=`，以及 `worker/index.js` 里管理页引用的 `manage.js?v=`；`npm run check` 会检查这些版本号是否一致。**每次更新静态资源时同步提升 `public/sw.js` 的 `CACHE`（`shuxin-vN`）**（当前 `shuxin-v34`）。CI 的版本门禁（`worker/version-gate.mjs`）会比较基准提交：改了前端资源却没提升 `?v=` 与 `CACHE` 版本会直接失败。`PRECACHE` 只收首屏必需资源，脚本/样式带 `?v=` 严格匹配，不再预缓存非首屏的 `og.png`；逐项 `Promise.allSettled` 容错安装，单个资源失败不会让整份预缓存失效。
 - 发布新代码前确认线上 `ADMIN_PASSWORD_HASH` 已是 `pbkdf2-sha256$` 且迭代次数不超过 10 万（本轮已把线上 Secret 轮换为 10 万次 PBKDF2，原密码不变）；新代码已移除旧版无盐 SHA-256 兼容路径，未轮换就部署会锁死后台。
 - `wrangler.toml` 新增 `COUNTERS` Durable Object 绑定与 `new_sqlite_classes = ["Counters"]` 迁移（tag `v1`）；首次部署会自动创建迁移，旧 KV 数据无需搬迁，已有 `views:<id>` 会在该信第一次打开时作为 DO 计数基数继续累加。
 - 公开页面（首页、`/s/:id`、`/privacy`、`/m/:id`）都带限制型 CSP：`default-src 'self'`，脚本只允许同源、Cloudflare Web Analytics 信标与 Turnstile（`https://challenges.cloudflare.com`，同时放行 `connect-src` 与 `frame-src`），`connect-src` 另放行首页字标旁一言短句的公开接口 `https://v1.hitokoto.cn`（启动兜底和管理页脚本都已拆成独立文件，**不再保留 `script-src 'unsafe-inline'`**；后台页面用 nonce CSP），样式、连接、字体、`data:`/`blob:` 图片也限制在同源与 CF 信标；同时带 HSTS、`nosniff`、`Referrer-Policy: no-referrer` 与 `Cross-Origin-Opener-Policy: same-origin`（`_headers` 与 Worker 兜底响应都已补上）。
@@ -329,6 +328,17 @@ npm run admin:hash -- '你的管理员密码'   # 生成带盐 PBKDF2 哈希
 - 第一梯队：管理员密钥缺失时直接拒绝会话验签，移除 `'unconfigured'` 默认密钥；限次信在服务端交付时原子消费，`/opened` 不再累加；IP/UA 统一用途分离 HMAC；全部接口换 `readJsonCapped`；物理清理失败返回 207 `partial` + `admin:purgeq:<id>` 待清理队列、DO 支持 `/purge` 与 alarm 清理；导出扫满 50 页未完成时也标 `truncated`。
 - 第二梯队：首屏不再等字体（1 秒竞速，字体到后重绘，art/tree 加 modulepreload）；分享密码框与解锁面板按 visualViewport 避让软键盘；旋转/缩放后用 `setSceneBase` 重排树；SW 预缓存瘦身、逐项容错、带 `?v=` 严格匹配；管理链接复制失败时展示可选中输入框并在返回修改/再写一封时清理隐藏 DOM；选图放宽到 `image/*` 由浏览器解码；正文与名字按 Unicode 码点计数（含服务端）；草稿超配额时降级只存文字并提示；manifest 不锁竖屏；粗指针设备触控目标 ≥ 40px。
 - 第三梯队：`public/` 静态资源白名单；版本门禁；健康检查与发布冒烟；预览/部署/回滚 workflow；Playwright 核心流程；KV 备份/恢复脚本与本手册。增长向（专属 OG 图、二维码、回一封、漏斗、sitemap）尚未纳入本轮。
+
+### 第十一轮：审查清单跟进
+
+- 审计日志分页接通：前端新增“加载更早的审计日志”，消费接口的 `nextCursor`，按记录 ID 去重、加载中禁用按钮、游标原地打转时停止；翻页失败（游标过期）会提示重新查询且不清空已显示的记录。审计接口同时返回 `scannedPages`。
+- 列表扫描上限可见：单次筛选扫满 `MAX_SCAN_PAGES`（25 段）仍未凑满一页时，接口返回 `scanCapped: true` 与仍可继续的 `nextCursor`，后台页码提示“本页未凑满，可点下一页继续扫描”，不再把稀疏筛选误当作没有更多结果。
+- 最近访问改为索引汇总：打开信件不再写全局 `admin:lastAccess` / `admin:lastAccessId` 单键（避免并发互相覆盖），改为写每封 `admin:meta.lastAccessAt` 与索引 metadata 的 `a` 字段，总览 `latestAccessed` 在扫描索引时取最大值；旧全局键仅保留清理兼容。
+- 索引 metadata 体积预算：`indexMeta` 字段统一控制长度，写入前经 `fitIndexMeta` 校验不超过 KV 单条 metadata 1024 字节上限（超限先裁摘要、再清空收件人/署名）；总览返回 `indexMetaMaxBytes` / `indexMetaBudget`，超过 80% 时后台告警。
+- 导出体验：保留 20 秒超时，新增“取消导出”按钮（中止请求并明确提示“已取消导出”）；截断时提示“请缩小筛选范围或用日期筛选分批导出”，CSV 文件头继续记录导出时间、筛选条件、是否截断与实际条数。
+- 输入与照片校验已复核：收件人/署名/正文在前后端均为 NFC + 去除零宽/双向控制/变体选择符并折叠空白；照片为 PNG（校验 CRC、IHDR/IDAT/IEND，并解压校验行过滤字节）、JPEG（分段与 EOI）、WebP（RIFF/VP8/VP8L/VP8X）结构校验并核对 120×160 声明尺寸，仍不做完整像素解码（见隐私说明）。
+- 移动端分享面板：`.share` 限制最大宽度与 100vw 余量，操作按钮列改用 `minmax(0,1fr)` 防止输入框/按钮把面板撑破，窄屏（≤380px）进一步收紧内边距，管理链接输入框可完整显示。
+- Service Worker：`CACHE` 升至 `shuxin-v34`、预缓存资源统一 `?v=49`；自检新增断言确保预缓存中所有脚本/样式都带当前版本号，不含未版本化资源。
 
 ## 已知取舍
 

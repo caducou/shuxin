@@ -152,6 +152,8 @@ export function adminPage(nonce) {
   .detail-actions .box{padding:12px;border-radius:10px;background:#fafbfc;border:1px solid rgba(35,38,43,.07);display:flex;flex-direction:column;gap:8px}
   .detail-actions textarea{height:74px;padding:8px;resize:vertical}
   .audit-list{display:flex;flex-direction:column;gap:0}
+  .audit-more{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:10px}
+  .audit-more[hidden]{display:none}
   .audit-item{display:grid;grid-template-columns:150px 170px 90px 78px 1fr;gap:8px;padding:7px 2px;border-bottom:1px solid rgba(35,38,43,.06);font-size:12px;align-items:baseline}
   .audit-item .act{font-weight:500}
   .muted{color:rgba(35,38,43,.5)}
@@ -279,6 +281,7 @@ export function adminPage(nonce) {
       <button class="btn sm" id="batchApply" type="button">执行</button>
       <button class="btn ghost sm" id="exportJson" type="button">导出 JSON</button>
       <button class="btn ghost sm" id="exportCsv" type="button">导出 CSV</button>
+      <button class="btn ghost sm" id="exportCancel" type="button" hidden>取消导出</button>
       <span class="msg" id="batchMsg" role="status" style="margin:0"></span>
     </div>
     <div class="table-wrap">
@@ -356,6 +359,10 @@ export function adminPage(nonce) {
       <span class="msg" id="auditMsg" role="status" style="margin:0"></span>
     </div>
     <div class="audit-list" id="auditList"></div>
+    <div class="audit-more" id="auditMoreWrap" hidden>
+      <button class="btn ghost sm" id="auditMore" type="button">加载更早的审计日志</button>
+      <span class="msg" id="auditCount" role="status" style="margin:0"></span>
+    </div>
   </section>
 </main>
 <script nonce="${nonce}">
@@ -393,7 +400,7 @@ export function adminPage(nonce) {
     batch_completed:'批量操作汇总',
     data_exported:'导出数据'
   };
-  var state = { stack: [null], nextCursor: null, detail: null, detailId: null, detailSeq: 0, listSeq: 0, auditSeq: 0, statsSeq: 0, indexing: false, idxTimer: 0, selected: new Set(), pageItems: [] };
+  var state = { stack: [null], nextCursor: null, detail: null, detailId: null, detailSeq: 0, listSeq: 0, auditSeq: 0, statsSeq: 0, indexing: false, idxTimer: 0, selected: new Set(), pageItems: [], audit: { letterId: '', action: '', cursor: null, count: 0, seen: {}, loading: false } };
 
   function apiOnce(path, opts){
     var o = {};
@@ -530,18 +537,30 @@ export function adminPage(nonce) {
       setIndexing(d.indexing, d.backfill);
       var sw = $('#statsWarn');
       if (sw) {
-        sw.hidden = !d.truncated;
-        sw.textContent = d.truncated
-          ? '统计未覆盖全部信件：本次只扫描了前 ' + (d.scannedPages || 50) + ' 页索引（上限约 5 万条），总数、未加密/已加密、风险与审核等数字可能偏少；规模更大时需改用独立计数器或迁移 D1。'
-          : '';
+        var metaMax = Number(d.indexMetaMaxBytes) || 0;
+        var metaBudget = Number(d.indexMetaBudget) || 1024;
+        var metaWarn = metaMax > Math.floor(metaBudget * 0.8);
+        var warns = [];
+        if (d.truncated) {
+          warns.push('统计未覆盖全部信件：本次只扫描了前 ' + (d.scannedPages || 50) + ' 页索引（上限约 5 万条），总数、未加密/已加密、风险与审核等数字可能偏少；规模更大时需改用独立计数器或迁移 D1。');
+        }
+        if (metaWarn) {
+          warns.push('索引 metadata 最大已到 ' + metaMax + '/' + metaBudget + ' 字节，接近 KV 单条 metadata 上限，请精简索引字段或把大字段移到独立 value。');
+        }
+        sw.hidden = warns.length === 0;
+        sw.textContent = warns.join(' ');
       }
       var em = $('#errorMetrics');
       if (em) {
         var errs = d.errors || {};
         var keys = Object.keys(errs).sort();
-        em.textContent = keys.length
+        var metricText = keys.length
           ? '今日接口异常计数（近似，' + (d.errorsDate || '') + '）：' + keys.map(function(k){ return k + ' ×' + errs[k]; }).join('，')
           : '今日接口异常计数（近似' + (d.errorsDate ? '，' + d.errorsDate : '') + '）：暂无记录';
+        metricText += ' · 索引 metadata 最大 ' + (Number(d.indexMetaMaxBytes) || 0) + '/' + (Number(d.indexMetaBudget) || 1024) + ' 字节';
+        metricText += d.viewsApproximate ? ' · 未绑定原子计数器，打开次数为近似值' : ' · 打开次数由 Durable Object 原子计数';
+        if (d.pendingPurges) metricText += ' · 待重试清理 ' + d.pendingPurges + ' 项';
+        em.textContent = metricText;
       }
       var box = $('#stats');
       box.textContent = '';
@@ -628,10 +647,17 @@ export function adminPage(nonce) {
       renderRows(items);
       $('#prevBtn').disabled = state.stack.length <= 1;
       $('#nextBtn').disabled = !state.nextCursor;
+      var capped = !!d.scanCapped;
       $('#pageInfo').textContent = '第 ' + state.stack.length + ' 页 · 本页 ' + (d.items || []).length + ' 条' +
-        (d.scannedPages > 1 ? ' · 筛选扫描 ' + d.scannedPages + ' 段索引' : '');
+        (capped
+          ? ' · 筛选已扫描 ' + (d.scannedPages || 25) + ' 段索引达到上限，本页未凑满，可点“下一页”继续扫描'
+          : (d.scannedPages > 1 ? ' · 筛选扫描 ' + d.scannedPages + ' 段索引' : ''));
       say('listMsg', '');
-    }).catch(function(e){ if (seq === state.listSeq) say('listMsg', '列表加载失败：' + errLabel(e), true); });
+    }).catch(function(e){
+      if (seq === state.listSeq) {
+        say('listMsg', '列表加载失败：' + errLabel(e) + (cursor ? '（分页游标可能已失效，请重新筛选或回到上一页）' : ''), true);
+      }
+    });
   }
 
   function badge(text, cls){ return el('span', 'badge' + (cls ? ' ' + cls : ''), text); }
@@ -947,32 +973,90 @@ export function adminPage(nonce) {
   });
 
   /* ---------- 审计 ---------- */
-  function loadAudit(letterId, action){
+  function renderAuditItem(box, a){
+    var n = el('div', 'audit-item');
+    n.appendChild(el('span', '', fmt(a.time)));
+    n.appendChild(el('span', '', (ACTION[a.action] || a.action) + ' (' + a.action + ')'));
+    n.appendChild(el('span', 'mono', a.letterId || '—'));
+    n.appendChild(el('span', 'muted', a.result));
+    n.appendChild(el('span', 'detail-text', a.detail || ''));
+    box.appendChild(n);
+  }
+  function updateAuditMore(){
+    var st = state.audit;
+    var wrap = $('#auditMoreWrap');
+    var btn = $('#auditMore');
+    if (!wrap || !btn) return;
+    wrap.hidden = st.count === 0 && !st.cursor;
+    btn.hidden = !st.cursor;
+    btn.disabled = !!st.loading;
+    btn.textContent = st.loading ? '加载中…' : '加载更早的审计日志';
+    var cnt = $('#auditCount');
+    if (cnt) cnt.textContent = st.count ? ('已显示 ' + st.count + ' 条') : '';
+  }
+  function loadAudit(letterId, action, more){
+    var st = state.audit;
+    if (more === true) {
+      if (st.loading || !st.cursor) return Promise.resolve();
+      letterId = st.letterId;
+      action = st.action;
+    } else {
+      st.letterId = letterId || '';
+      st.action = action || '';
+      st.cursor = null;
+      st.count = 0;
+      st.seen = {};
+    }
+    var prevCursor = st.cursor;
+    st.loading = true;
+    var seq = ++state.auditSeq;
     var p = new URLSearchParams();
     p.set('limit', '50');
     if (letterId) p.set('letterId', letterId);
     if (action) p.set('action', action);
-    var seq = ++state.auditSeq;
+    if (more === true && st.cursor) p.set('cursor', st.cursor);
+    var box = $('#auditList');
+    if (more !== true) box.textContent = '';
+    updateAuditMore();
+    say('auditMsg', more === true ? '正在加载更早的日志…' : '正在加载审计日志…');
     return api('/admin/api/audit?' + p.toString()).then(function(d){
       if (seq !== state.auditSeq) return;
-      var box = $('#auditList');
-      box.textContent = '';
+      st.loading = false;
       var items = d.items || [];
-      if (!items.length) {
+      var added = 0;
+      items.forEach(function(a){
+        var key = a.id || ((a.time || '') + ':' + (a.action || '') + ':' + (a.letterId || ''));
+        if (st.seen[key]) return;
+        st.seen[key] = 1;
+        renderAuditItem(box, a);
+        added++;
+      });
+      st.count += added;
+      var next = d.nextCursor || null;
+      // 游标原地打转时停止，避免无限请求
+      st.cursor = next && next === prevCursor && more === true ? null : next;
+      if (!st.count) {
+        box.textContent = '';
         box.appendChild(el('p', 'msg', '暂无审计记录'));
+      }
+      updateAuditMore();
+      if (st.count && st.cursor && added === 0 && more === true) {
+        // 本页全是已显示的记录（并发新增导致偏移）：保留游标，让用户再点一次继续，不递归请求
+        say('auditMsg', '本页记录均已显示，可继续点击“加载更早的审计日志”');
         return;
       }
-      items.forEach(function(a){
-        var n = el('div', 'audit-item');
-        n.appendChild(el('span', '', fmt(a.time)));
-        n.appendChild(el('span', '', (ACTION[a.action] || a.action) + ' (' + a.action + ')'));
-        n.appendChild(el('span', 'mono', a.letterId || '—'));
-        n.appendChild(el('span', 'muted', a.result));
-        n.appendChild(el('span', 'detail-text', a.detail || ''));
-        box.appendChild(n);
-      });
       say('auditMsg', '');
-    }).catch(function(e){ if (seq === state.auditSeq) say('auditMsg', '审计日志加载失败：' + errLabel(e), true); });
+    }).catch(function(e){
+      if (seq !== state.auditSeq) return;
+      st.loading = false;
+      if (more === true) {
+        st.cursor = null;
+        say('auditMsg', '加载更多失败（分页游标可能已过期），请重新点“查询日志”', true);
+      } else {
+        say('auditMsg', '审计日志加载失败：' + errLabel(e), true);
+      }
+      updateAuditMore();
+    });
   }
 
   $('#auditBtn').addEventListener('click', function(){ loadAudit($('#auditFilter').value.trim(), $('#auditAction').value); });
@@ -980,6 +1064,7 @@ export function adminPage(nonce) {
     if (e.key === 'Enter') { e.preventDefault(); loadAudit($('#auditFilter').value.trim(), $('#auditAction').value); }
   });
   $('#auditAction').addEventListener('change', function(){ loadAudit($('#auditFilter').value.trim(), $('#auditAction').value); });
+  $('#auditMore').addEventListener('click', function(){ loadAudit('', '', true); });
 
   /* ---------- 批量操作与导出 ---------- */
   $('#checkAll').addEventListener('change', function(){
@@ -1067,20 +1152,26 @@ export function adminPage(nonce) {
   });
 
   var exporting = false;
+  var exportAc = null;
+  var exportCancelled = false;
   function setExporting(on){
     exporting = !!on;
     ['#exportJson', '#exportCsv'].forEach(function(sel){
       var b = $(sel);
       if (b) b.disabled = !!on;
     });
+    var cb = $('#exportCancel');
+    if (cb) cb.hidden = !on;
   }
   async function exportData(format){
     if (exporting) return;
     var p = queryParams();
     p.set('format', format);
     setExporting(true);
-    say('batchMsg', '正在导出…');
+    exportCancelled = false;
+    say('batchMsg', '正在导出…（最长等待 20 秒，可点“取消导出”）');
     var ac = typeof AbortController === 'function' ? new AbortController() : null;
+    exportAc = ac;
     var timer = ac ? setTimeout(function(){ ac.abort(); }, 20000) : 0;
     var blobUrl = '';
     try {
@@ -1114,21 +1205,32 @@ export function adminPage(nonce) {
       a.click();
       a.remove();
       say('batchMsg', '已按当前筛选条件导出 ' + (count ? count + ' 条' : format.toUpperCase()) +
-        (truncated ? '（已达上限，仅导出前 ' + (count || '1000') + ' 条，文件头已注明截断）' : ''));
+        (truncated ? '（已达上限 ' + (count || '1000') + ' 条，仅导出前 ' + (count || '1000') + ' 条，文件头已注明截断；请缩小筛选范围或用日期筛选分批导出）' : ''));
     } catch (e) {
-      var msg = (e && e.code === 'rate_limited') ? e.message
-        : (e && e.name === 'AbortError') ? '导出超时（20 秒），请检查网络后重试'
-        : (e && e.code === 'timeout') ? '导出超时（20 秒），请检查网络后重试'
-        : errLabel(e);
-      say('batchMsg', '导出失败：' + msg, true);
+      if (exportCancelled) {
+        say('batchMsg', '已取消导出');
+      } else {
+        var msg = (e && e.code === 'rate_limited') ? e.message
+          : (e && e.name === 'AbortError') ? '导出超时（20 秒），请检查网络后重试'
+          : (e && e.code === 'timeout') ? '导出超时（20 秒），请检查网络后重试'
+          : errLabel(e);
+        say('batchMsg', '导出失败：' + msg, true);
+      }
     } finally {
       if (timer) clearTimeout(timer);
+      exportAc = null;
       if (blobUrl) setTimeout(function(){ URL.revokeObjectURL(blobUrl); }, 2000);
       setExporting(false);
     }
   }
   $('#exportJson').addEventListener('click', function(){ exportData('json'); });
   $('#exportCsv').addEventListener('click', function(){ exportData('csv'); });
+  $('#exportCancel').addEventListener('click', function(){
+    if (!exporting || !exportAc) return;
+    exportCancelled = true;
+    try { exportAc.abort(); } catch (e) { }
+    say('batchMsg', '正在取消导出…');
+  });
 
   $('#purgeBtn').addEventListener('click', function(){
     var id = state.detailId;

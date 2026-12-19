@@ -341,6 +341,7 @@ body::after{
   bottom:calc(max(40px,calc(env(safe-area-inset-bottom) + 30px)) + var(--kb-inset,0px));
   transform:translateX(-50%);
   width:min(92vw,420px);
+  max-width:calc(100vw - 20px);
   max-height:calc(var(--vv-h,100vh) - 56px);
   overflow:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;
   display:flex;flex-direction:column;align-items:center;gap:12px;
@@ -714,13 +715,14 @@ body::after{
 #card[tabindex]:focus-visible{outline:2px solid rgba(38,40,44,.42);outline-offset:4px;border-radius:4px}
 
 /* ---------- 短链 / 密码 / 有效期 ---------- */
-.share-actions{display:grid;grid-template-columns:1fr 1fr;gap:8px;width:100%}
+.share-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;width:100%}
+.share-actions .pill{min-width:0}
 .share-opts .share-actions .pill{padding:0 10px}
 .share-opts .share-actions #makeLinkBtn{grid-column:1 / -1}
 .share-link .share-actions #copyBtn{grid-column:1 / -1}
 .share-link .share-actions #editBtn2{grid-column:1 / -1}
 .share-opts,.share-link{
-  width:100%;display:flex;flex-direction:column;align-items:center;gap:10px;
+  width:100%;min-width:0;display:flex;flex-direction:column;align-items:center;gap:10px;
   padding:14px 14px 12px;border-radius:18px;
   background:rgba(255,255,255,.62);
   -webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px);
@@ -797,6 +799,15 @@ body::after{
 .manage-link:hover{color:var(--ink)}
 .manage-url{height:40px;margin-top:2px}
 .manage-url[hidden]{display:none}
+.share-link .by-hand{min-width:0;max-width:100%;display:block}
+.share-link .link-meta,.manage-hint{min-width:0;overflow-wrap:anywhere}
+@media (max-width:380px){
+  .share{width:calc(100vw - 16px);max-width:calc(100vw - 16px)}
+  .share-opts,.share-link{padding:12px 10px 10px}
+  .share-actions{gap:6px}
+  .share .pill{font-size:14px;padding:0 8px}
+  .manage-hint{font-size:10px;padding:6px 8px}
+}
 
 /* 上锁的信 */
 .lock{

@@ -363,6 +363,29 @@ ok(adminPageSrc.includes('<option value="custom">自定义</option>') && adminMa
 ok(tests.includes('上传照片的信件后台列表主题应为“自定义”') && tests.includes('树形缺少受控随机参数或边界限制') &&
   tests.includes('雪林/海浪/照片内页边框缺失'), 'worker/test.mjs 缺少第九轮用例');
 
+// 第十一轮：审查跟进（审计翻页/扫描上限标记/最近访问索引/元数据预算/导出取消/移动端分享）
+ok(precache.filter(p => p.includes('?v=')).length >= 6 &&
+  precache.filter(p => p.includes('?v=')).every(p => p.endsWith('?v=' + appVer)),
+  'sw.js 预缓存里的脚本/样式版本号应与 index.html 一致');
+ok(!precache.some(p => /\.(js|css)(\?|$)/.test(p) && !p.includes('?v=')),
+  'sw.js 预缓存不应包含未带版本号的脚本/样式');
+ok(worker.includes('scanCapped') && worker.includes('function fitIndexMeta') && worker.includes('KV_META_LIMIT') &&
+  worker.includes('indexMetaMaxBytes') && worker.includes('Number(m.a) > latestAccessed') &&
+  !worker.includes("env.LETTERS.put('admin:lastAccess'"),
+  'Worker 缺少列表扫描上限标记/元数据体积保护/最近访问改索引字段');
+ok(adminSrc.includes('id="auditMore"') && adminSrc.includes('st.cursor') && adminSrc.includes('seen') &&
+  adminSrc.includes('scanCapped') && adminSrc.includes('indexMetaMaxBytes') && adminSrc.includes('metaWarn'),
+  '后台缺少审计加载更多、列表扫描上限提示或 metadata 体积警告');
+ok(adminSrc.includes('id="exportCancel"') && adminSrc.includes('exportCancelled') &&
+  adminSrc.includes('分批导出') && adminSrc.includes('exportAc'),
+  '后台导出缺少取消按钮或截断分批导出提示');
+ok(/share\{[^}]*max-width:calc\(100vw - 20px\)/.test(css8) && css8.includes('repeat(2,minmax(0,1fr))') &&
+  css8.includes('@media (max-width:380px)') && css8.includes('.share-link .by-hand{min-width:0;max-width:100%'),
+  '移动端分享面板缺少防挤压约束');
+ok(tests.includes('列表扫满 25 段未凑满应标 scanCapped') && tests.includes('审计日志游标分页多页加载不重不漏') &&
+  tests.includes('总览最近访问时间从索引 metadata 汇总得到') && tests.includes('索引 metadata 实际体积不超过 KV 1024 字节'),
+  'worker/test.mjs 缺少第十一轮用例');
+
 if (fails.length) {
   console.error('自检失败：');
   for (const f of fails) console.error(' - ' + f);
