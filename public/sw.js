@@ -4,17 +4,17 @@
    预缓存只放首屏必需且带版本号的资源：单个失败不拖垮整次安装，
    也不再预缓存页面 og 图等非首屏大图；匹配严格带上 ?v=，避免 immutable 旧缓存串版本。 */
 
-const CACHE = 'shuxin-v35';
+const CACHE = 'shuxin-v36';
 const PRECACHE = [
   './',
   './index.html',
   './privacy.html',
-  './style.css?v=50',
-  './js/app.js?v=50',
-  './js/art.js?v=50',
-  './js/tree.js?v=50',
-  './js/boot.js?v=50',
-  './js/boot-legacy.js?v=50',
+  './style.css?v=51',
+  './js/app.js?v=51',
+  './js/art.js?v=51',
+  './js/tree.js?v=51',
+  './js/boot.js?v=51',
+  './js/boot-legacy.js?v=51',
   './fonts/fusion-pixel-12-hans.woff2',
   './manifest.webmanifest',
   './icon-180.png',
@@ -50,10 +50,22 @@ async function cacheFirst(req) {
   // 严格匹配完整 URL（含 ?v=），不同版本的脚本/样式不会互相命中
   const hit = await c.match(req);
   if (hit) return hit;
-  const res = await fetch(req);
-  if (res && res.ok) c.put(req, res.clone());
-  return res;
+  try {
+    const res = await fetch(req);
+    if (res && res.ok) c.put(req, res.clone());
+    return res;
+  } catch {
+    // 离线且没缓存到的图片/字体：返回 503，不让整个页面因为一张图报错
+    return new Response('', { status: 503, statusText: 'offline' });
+  }
 }
+
+const OFFLINE_HTML = '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">' +
+  '<meta name="viewport" content="width=device-width,initial-scale=1"><title>离线了 · 见信如树</title>' +
+  '<style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#d9dbdd;color:#26282c;' +
+  'font:14px/1.9 system-ui,sans-serif;text-align:center;padding:24px}p{max-width:22em}</style></head>' +
+  '<body><div><p>当前网络断开了，这页还没有缓存。</p>' +
+  '<p><a href="./">回到首页</a> · 已打开过的页面和字体仍可离线使用。</p></div></body></html>';
 
 async function networkFirst(req) {
   const c = await caches.open(CACHE);
@@ -64,7 +76,16 @@ async function networkFirst(req) {
   } catch (err) {
     const hit = await c.match(req);
     if (hit) return hit;
-    throw err;
+    // 离线且没有缓存：导航请求给一页能看懂的离线说明；静态资源返回 503，不抛浏览器错误页
+    if (req.mode === 'navigate') {
+      const fallback = (await c.match('./index.html')) || (await c.match('./'));
+      if (fallback) return fallback;
+      return new Response(OFFLINE_HTML, {
+        status: 503,
+        headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' },
+      });
+    }
+    return new Response('', { status: 503, statusText: 'offline' });
   }
 }
 

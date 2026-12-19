@@ -3,7 +3,7 @@
    直接调用 worker 的 fetch，覆盖有效期、校验、次数、撤回、OG 等关键路径。
    跑法：node worker/test.mjs（或 npm test） */
 
-import worker, { Counters } from './index.js';
+import worker, { Counters, fitIndexMeta, inspectWebp } from './index.js';
 import { gunzipSync } from 'node:zlib';
 import { readFileSync } from 'node:fs';
 
@@ -2380,7 +2380,7 @@ async function testRound10ReviewTier1() {
   const health = await call(envH, '/api/health');
   await eq(health.status, 200, '/api/health 应 200');
   const hj = await health.json();
-  ok(hj.ok === true && hj.kv === true && String(hj.version) === '50', '健康检查返回 ok/kv/version');
+  ok(hj.ok === true && hj.kv === true && String(hj.version) === '51', '健康检查返回 ok/kv/version');
   ok((await call(envH, '/api/health', { method: 'POST' })).status === 405, '/api/health 仅允许 GET');
   const offEnv = makeEnv();
   offEnv.LETTERS.get = async () => { throw new Error('kv down'); };
@@ -2532,6 +2532,176 @@ async function testRound12UxReview() {
     /\.read-dock\{bottom:max\(72px/.test(css), '桌面阅读页未收紧信纸与底部按钮的间距');
 }
 
+async function testRound13ReviewOps() {
+  const appSrc = readFileSync(new URL('../public/js/app.js', import.meta.url), 'utf8');
+  const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
+  const css = readFileSync(new URL('../public/style.css', import.meta.url), 'utf8');
+  const swSrc = readFileSync(new URL('../public/sw.js', import.meta.url), 'utf8');
+  const adminSrc = readFileSync(new URL('../worker/admin-page.js', import.meta.url), 'utf8');
+  const privacy = readFileSync(new URL('../public/privacy.html', import.meta.url), 'utf8');
+  const workerSrc = readFileSync(new URL('./index.js', import.meta.url), 'utf8');
+  const day = new Date().toISOString().slice(0, 10);
+
+  const env = await adminEnv({ COUNTERS: new FakeCounters(), RATE_LIMIT: '500' });
+  const { cookie } = await loginAdmin(env);
+  const H = adminHeaders(cookie);
+
+  // 1) 索引 metadata 超预算策略：先截断摘要、再清空姓名、固定字段仍超过则拒绝写入
+  const baseRec = {
+    id: 'abcd1234', createdAt: 1700000000, expiresAt: null, maxViews: null, locked: false,
+    theme: 'leaves', customTheme: false, to: '小满', from: '阿树', revoked: false,
+    risk: 'none', reviewedAt: null, viewCount: 0, lastAccessAt: null, snippet: '摘'.repeat(600),
+  };
+  const fittedSnippet = fitIndexMeta({ ...baseRec, snippet: '摘'.repeat(600) });
+  const bytesOf = o => new TextEncoder().encode(JSON.stringify(o)).length;
+  ok(bytesOf(fittedSnippet) <= 1024, '超长摘要 metadata 截断后应不超过 1024 字节');
+  ok(fittedSnippet.to === '小满' && fittedSnippet.f === '阿树' && fittedSnippet.s.length < 400,
+    '仅摘要超预算时应优先截断摘要，保留姓名');
+  const fittedNames = fitIndexMeta({ ...baseRec, snippet: '短摘要', to: '名'.repeat(300), from: '署'.repeat(300) });
+  ok(bytesOf(fittedNames) <= 1024 && fittedNames.to === '' && fittedNames.f === '',
+    '姓名超预算时应清空收件人/署名，保证 metadata 不超 1024 字节');
+  let overflowThrew = false;
+  try { fitIndexMeta({ ...baseRec, id: 'x'.repeat(2000) }); } catch (e) { overflowThrew = /index_meta_overflow/.test(String(e && e.message)); }
+  ok(overflowThrew, '固定字段仍超预算时应抛错拒绝写入，而不是交给 KV 失败');
+
+  // 2) WebP 结构/码流校验加固：有效样例通过，截断/坏起始码/尾部垃圾/尺寸超预算被拒
+  const webpBytes = Buffer.from(PHOTO_WEBP.split(',')[1], 'base64');
+  const webpDims = inspectWebp(new Uint8Array(webpBytes));
+  ok(webpDims && webpDims.w === 120 && webpDims.h === 160, '有效 WebP 样例应通过结构校验');
+  const dataUrlOf = buf => 'data:image/webp;base64,' + Buffer.from(buf).toString('base64');
+  const mutateWebp = fn => { const b = Buffer.from(webpBytes); fn(b); return dataUrlOf(b); };
+  const badWebps = [
+    ['截断 RIFF', mutateWebp(b => { b.writeUInt32LE(200, 4); })],
+    ['关键帧起始码错误', mutateWebp(b => { b[23] = 0x00; })],
+    ['尾部追加垃圾', dataUrlOf(Buffer.concat([webpBytes, Buffer.from([0x7f, 0x7f])]))],
+    ['宽度超过 120', mutateWebp(b => { b[26] = 0xc8; b[27] = 0x00; })],
+    ['首分区大小越界', mutateWebp(b => { b[20] = 0x00; b[21] = 0x00; b[22] = 0x01; })],
+  ];
+  for (const [name, p] of badWebps) {
+    ok(inspectWebp(new Uint8Array(Buffer.from(p.split(',')[1], 'base64'))) === null, 'WebP ' + name + ' 应被结构校验拒绝');
+    const bad = await create(env, { p });
+    ok(bad.res.status === 400 && bad.data && bad.data.error === 'bad_payload', 'WebP ' + name + ' 创建应 400');
+  }
+  const okWebp = await create(env, { p: PHOTO_WEBP });
+  await eq(okWebp.res.status, 200, '有效 WebP 照片仍应创建成功');
+
+  // 3) 无效访问/错误密码/过期/撤回/限次分类指标
+  await eq((await call(env, '/api/letters/zzzzzzzz')).status, 404, '无效 ID 应 404');
+  await eq((await call(env, '/api/letters/zzzzzzzz/opened', { method: 'POST' })).status, 404, '无效 ID 打开上报应 404');
+  const live = (await create(env)).data;
+  await eq((await call(env, '/api/letters/' + live.id + '/revoke', { method: 'POST', body: { key: 'wrong-key' } })).status, 403, '错误管理密钥撤回应 403');
+  await eq((await call(env, '/api/letters/' + live.id + '/manage', { method: 'POST', body: { key: 'wrong-key' } })).status, 403, '错误管理密钥管理接口应 403');
+  await eq((await call(env, '/api/letters/' + live.id + '/revoke', { method: 'POST', body: { key: live.key } })).status, 200, '正确管理密钥应可撤回');
+  await eq((await call(env, '/api/letters/' + live.id)).status, 410, '已撤回信件读取应 410');
+  const exp = (await create(env)).data;
+  const expGot = await env.LETTERS.getWithMetadata('letter:' + exp.id);
+  await env.LETTERS.put('letter:' + exp.id, expGot.value, { metadata: { ...expGot.metadata, e: 1 } });
+  await eq((await call(env, '/api/letters/' + exp.id)).status, 410, '已过期信件读取应 410');
+  const once = (await create(env, {}, { maxViews: 1 })).data;
+  await eq((await call(env, '/api/letters/' + once.id)).status, 200, '只看一次首次交付应 200');
+  await eq((await call(env, '/api/letters/' + once.id)).status, 410, '只看一次第二次交付应 410');
+  const metricVal = async code => Number(await env.LETTERS.get('metric:err:' + day + ':' + code)) || 0;
+  ok((await metricVal('view.invalid_id')) >= 1 && (await metricVal('open.invalid_id')) >= 1, '无效 ID 访问应分类计数');
+  ok((await metricVal('view.revoked')) >= 1 && (await metricVal('view.expired')) >= 1 && (await metricVal('view.limit')) >= 1,
+    '撤回/过期/次数用完访问应分类计数');
+  ok((await metricVal('revoke.forbidden')) >= 1 && (await metricVal('manage.forbidden')) >= 1, '错误管理密钥应分类计数');
+  ok((await metricVal('create.photo_rejected')) >= badWebps.length, '畸形照片创建失败应计入 create.photo_rejected');
+
+  // 4) 客户端短代码上报：校验/截断/限流/统计汇总
+  const telOk = await call(env, '/api/telemetry', {
+    method: 'POST', body: { events: [{ code: 'api_timeout', n: 2 }, { code: 'font_failed', n: 1 }, { code: 'api_timeout', n: 1 }, { code: 'BAD CODE', n: 9 }] },
+  });
+  await eq(telOk.status, 200, '客户端上报应 200');
+  await eq(Number(await env.LETTERS.get('metric:client:' + day + ':api_timeout')), 3, '同一代码应累加计数');
+  await eq(Number(await env.LETTERS.get('metric:client:' + day + ':font_failed')), 1, '客户端字体失败应计数');
+  ok(!(await env.LETTERS.get('metric:client:' + day + ':' + 'bad_code')), '非法代码不应写入指标');
+  await eq((await call(env, '/api/telemetry')).status, 405, 'GET /api/telemetry 应 405');
+  await eq((await call(env, '/api/telemetry', { method: 'POST', body: { events: [] , junk: 'x'.repeat(5000) } })).status, 413, '超长上报体应 413');
+  const tooMany = await call(env, '/api/telemetry', { method: 'POST', body: { events: Array.from({ length: 13 }, () => ({ code: 'js_error', n: 1 })) } });
+  await eq(tooMany.status, 413, '单次上报过多代码应 413');
+  const telIp = { 'cf-connecting-ip': '203.0.113.77' };
+  let limitedHit = false;
+  for (let i = 0; i < 31; i++) {
+    const r = await (await call(env, '/api/telemetry', { method: 'POST', headers: telIp, body: { events: [{ code: 'offline', n: 1 }] } })).json();
+    if (r && r.limited) { limitedHit = true; break; }
+  }
+  ok(limitedHit, '客户端上报应按 IP 每分钟限流');
+
+  // 5) 运行健康：Turnstile 未启用/DO/索引/错误指标/清理队列，以及配置接口字段
+  const cfg = await (await call(env, '/api/config')).json();
+  ok(cfg.counters === true && cfg.version === '51', '/api/config 应返回计数模块状态与版本');
+  await eq((await call(env, '/admin/api/health')).status, 401, '健康接口需管理员登录');
+  await env.LETTERS.put('metric:client:' + day + ':unlock_failed', '60', { expirationTtl: 600 });
+  const st = await (await call(env, '/admin/api/stats', { headers: H })).json();
+  ok(st.health && st.health.turnstile && st.health.turnstile.enabled === false, '总览健康应显式标记 Turnstile 未启用');
+  ok(st.health.issues.some(i => i.code === 'turnstile_disabled') && st.health.counters.reachable === true,
+    '健康问题应包含 Turnstile 未启用，DO 探针应正常');
+  ok(typeof st.indexMetaMaxId === 'string' && st.indexMetaMaxId.length >= 6, '总览应返回 metadata 体积最大记录 id');
+  ok(st.clientErrors && Number(st.clientErrors.api_timeout) === 3 && st.errors['view.invalid_id'] >= 1,
+    '总览应汇总客户端上报与无效访问指标');
+  const snapRaw = await env.LETTERS.get('admin:health:snapshot');
+  ok(!!snapRaw && JSON.parse(snapRaw).indexMetaMaxId === st.indexMetaMaxId, '总览应保存健康快照供轻量健康接口使用');
+
+  const health = await (await call(env, '/admin/api/health', { headers: H })).json();
+  ok(health.status === 'degraded' && health.issues.some(i => i.code === 'client_error_spike') &&
+    health.counters.bound === true && health.turnstile.enabled === false &&
+    health.index.available === true && health.index.metaMaxId === st.indexMetaMaxId,
+    '轻量健康接口应返回 DO/Turnstile/索引快照并识别客户端错误突增');
+  const clean = await adminEnv({ COUNTERS: new FakeCounters(), TURNSTILE_SITE_KEY: 'site-key', TURNSTILE_SECRET: 'secret-key' });
+  const cleanLogin = await loginAdmin(clean);
+  const hClean = await (await call(clean, '/admin/api/health', { headers: adminHeaders(cleanLogin.cookie) })).json();
+  ok(hClean.status === 'ok' && hClean.turnstile.enabled === true && hClean.issues.length === 0,
+    'DO 与 Turnstile 均正常且无错误时健康状态应为 ok');
+  await env.LETTERS.put('admin:health:snapshot', JSON.stringify({
+    at: Math.floor(Date.now() / 1000), indexMetaMaxBytes: 900, indexMetaMaxId: 'abcd1234', truncated: true, scannedPages: 50, pendingPurges: 1,
+  }), { expirationTtl: 3600 });
+  const healthWarn = await (await call(env, '/admin/api/health', { headers: H })).json();
+  ok(healthWarn.issues.some(i => i.code === 'index_meta_near_budget' && i.message.includes('abcd1234')) &&
+    healthWarn.issues.some(i => i.code === 'index_scan_truncated'), '健康接口应提示 metadata 接近预算与扫描截断');
+  await env.LETTERS.put('admin:health:snapshot', JSON.stringify({
+    at: Math.floor(Date.now() / 1000), indexMetaMaxBytes: 1200, indexMetaMaxId: 'abcd1234', truncated: false, scannedPages: 3, pendingPurges: 0,
+  }), { expirationTtl: 3600 });
+  await env.LETTERS.put('metric:err:' + day + ':view.invalid_id', '40');
+  const healthBad = await (await call(env, '/admin/api/health', { headers: H })).json();
+  ok(healthBad.status === 'degraded' && healthBad.issues.some(i => i.code === 'index_meta_over_budget') &&
+    healthBad.issues.some(i => i.code === 'error_spike'), '健康接口应识别超预算与错误指标突增');
+
+  // 未绑定 DO 与 Turnstile 半配置时也要显式提示
+  const noDo = await adminEnv();
+  const noDoLogin = await loginAdmin(noDo);
+  const hNoDo = await (await call(noDo, '/admin/api/health', { headers: adminHeaders(noDoLogin.cookie) })).json();
+  ok(hNoDo.counters.bound === false && hNoDo.issues.some(i => i.code === 'counters_unbound'), '未绑定 DO 时健康接口应提示近似计数');
+  ok(hNoDo.issues.some(i => i.code === 'turnstile_disabled' && i.level === 'warn'), 'Turnstile 未启用应作为健康提醒显式展示');
+  const partial = await adminEnv({ TURNSTILE_SITE_KEY: 'only-site-key' });
+  const pLogin = await loginAdmin(partial);
+  const hPartial = await (await call(partial, '/admin/api/health', { headers: adminHeaders(pLogin.cookie) })).json();
+  ok(hPartial.turnstile.partial === true && hPartial.issues.some(i => i.code === 'turnstile_partial'), 'Turnstile 半配置应显式提示未启用');
+
+  // 6) 静态结构：健康视图/分享前提示/长链接风险/一言缓存/SW 离线与更新/树模块按需加载/遥测接线
+  ok(html.includes('id="shareRisk"') && html.includes('链接就是钥匙') && css.includes('.share-risk{'),
+    '分享面板应在生成链接前展示访问权限与选项提示');
+  ok(appSrc.includes('浏览器历史和剪贴板') && appSrc.includes('long_link_fallback') && workerSrc.includes("bumpErrorMetric(env, ctx, 'view.invalid_id')"),
+    '长链接降级风险提示或无效访问分类指标缺失');
+  ok(appSrc.includes('QUOTE_CACHE_KEY') && appSrc.includes('readCachedQuote') && appSrc.includes('cacheQuote(') &&
+    appSrc.includes('shuxin-quote-v1'), '一言应带当天 sessionStorage 缓存');
+  ok(appSrc.includes('function flushTelemetry') && appSrc.includes("fetch('/api/telemetry'") &&
+    appSrc.includes("reportClientError('unlock_failed')") && appSrc.includes("reportClientError('font_failed')") &&
+    appSrc.includes("reportClientError('sw_updated')") && appSrc.includes("reportClientError('counters_degraded')") &&
+    appSrc.includes("reportClientError('offline_start')"), '前端错误可观测性代码不完整');
+  ok(appSrc.includes('function ensureFx') && appSrc.includes("import('./tree.js?v=51')") &&
+    appSrc.includes('function scheduleTreeLoad') && !html.includes('js/tree.js?v='),
+    'tree.js 应改为按需动态加载且不在首页预加载');
+  ok(css.includes('@media (min-width:640px) and (min-height:900px)') && css.includes('.card-box{top:50%}') &&
+    css.includes('.read-dock{bottom:max(96px'), '高屏桌面阅读纵向节奏未进一步收紧');
+  ok(html.includes('id="updateBar"') && html.includes('id="updateBtn"') && css.includes('.update-bar{') &&
+    appSrc.includes("reg.addEventListener('updatefound'") && swSrc.includes('OFFLINE_HTML') &&
+    swSrc.includes('shuxin-v36') && swSrc.includes("statusText: 'offline'"), 'SW 离线降级/新版本提示条不完整');
+  ok(adminSrc.includes('id="healthCard"') && adminSrc.includes('id="healthRefresh"') &&
+    adminSrc.includes('function renderHealth') && adminSrc.includes('当前未启用 Turnstile') &&
+    adminSrc.includes('indexMetaMaxId') && adminSrc.includes('clientErrors'), '后台缺少运行健康视图');
+  ok(privacy.includes('短代码计数') && privacy.includes('sessionStorage'), '隐私说明应同步客户端上报告知与一言缓存');
+}
+
 /* ---------- 跑 ---------- */
 const suites = [
   ['有效期白名单', testExpires],
@@ -2564,6 +2734,7 @@ const suites = [
   ['第十轮：审查第一梯队（会话/限次交付/IP/体积上限/清理队列/导出截断）', testRound10ReviewTier1],
   ['第十一轮：审查跟进（审计翻页/扫描上限标记/索引最近访问/元数据预算）', testRound11ReviewFollowups],
   ['第十二轮：体验报告（占位/字数遮挡/离开草稿/弹窗关闭/一言兜底/深色模式/主题名称/纵向节奏）', testRound12UxReview],
+  ['第十三轮：运维健康/遥测/分类指标/照片与元数据加固/分享提示/缓存与按需加载', testRound13ReviewOps],
 ];
 
 for (const [name, fn] of suites) {

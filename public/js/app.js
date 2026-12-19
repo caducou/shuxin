@@ -1,5 +1,4 @@
-import { CARD, byId, paintCover, paintSwatch, paintPaper, pixelatePhoto } from './art.js?v=50';
-import { Fx, clamp, lerp } from './tree.js?v=50';
+import { CARD, byId, paintCover, paintSwatch, paintPaper, pixelatePhoto } from './art.js?v=51';
 
 const $ = s => document.querySelector(s);
 const app = $('#app');
@@ -39,7 +38,132 @@ const preLinkMeta = $('#preLinkMeta');
 const passEntry = $('#passEntry');
 const passBox = $('#passBox');
 const passToggle = $('#passToggle');
-const fx = new Fx($("#fx"), $("#fx2"));
+
+/* ---------- 客户端错误聚合（只报短代码计数，不含正文/链接/任何个人信息） ----------
+   错误按代码累计在 sessionStorage，最多每 8 秒或页面隐藏时批量上报一次；
+   服务端按 IP 限流写入 metric:client:<日期>:<代码>，在后台“运行健康”和总览里展示。
+   用途是区分前端资源/字体/接口/计数模块/离线/SW 更新等问题，不作为用户追踪。 */
+const TEL_KEY = 'shuxin-tel-v1';
+const TEL_FLUSH_MS = 8000;
+let telTimer = 0;
+let telInflight = false;
+function readTelemetry() {
+  try {
+    const raw = sessionStorage.getItem(TEL_KEY);
+    if (!raw) return {};
+    const d = JSON.parse(raw);
+    return d && typeof d === 'object' && !Array.isArray(d) ? d : {};
+  } catch { return {}; }
+}
+function flushTelemetry(useBeacon) {
+  if (telInflight) return;
+  const counts = readTelemetry();
+  const codes = Object.keys(counts)
+    .filter(c => /^[a-z][a-z0-9_]{1,31}$/.test(c) && Number(counts[c]) > 0)
+    .slice(0, 12);
+  if (!codes.length) return;
+  const events = codes.map(c => ({ code: c, n: Math.min(10, Math.max(1, Math.floor(Number(counts[c]) || 1))) }));
+  // 先扣掉本次上报的数量；请求失败不重试，避免弱网下反复请求，后续同类错误会再累计
+  const rest = { ...counts };
+  for (const e of events) rest[e.code] = Math.max(0, (Number(rest[e.code]) || 0) - e.n);
+  for (const c of Object.keys(rest)) if (!(rest[c] > 0)) delete rest[c];
+  try { sessionStorage.setItem(TEL_KEY, JSON.stringify(rest)); } catch { }
+  const body = JSON.stringify({ events });
+  if (useBeacon && typeof navigator.sendBeacon === 'function') {
+    try {
+      if (navigator.sendBeacon('/api/telemetry', new Blob([body], { type: 'application/json' }))) return;
+    } catch { }
+  }
+  telInflight = true;
+  fetch('/api/telemetry', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body,
+    keepalive: true,
+    cache: 'no-store',
+  }).catch(() => { }).finally(() => { telInflight = false; });
+}
+function reportClientError(code) {
+  if (typeof code !== 'string' || !/^[a-z][a-z0-9_]{1,31}$/.test(code)) return;
+  const counts = readTelemetry();
+  counts[code] = Math.min(9999, (Number(counts[code]) || 0) + 1);
+  try { sessionStorage.setItem(TEL_KEY, JSON.stringify(counts)); } catch { }
+  if (!telTimer) telTimer = setTimeout(() => { telTimer = 0; flushTelemetry(false); }, TEL_FLUSH_MS);
+}
+window.addEventListener('error', e => {
+  const t = e && e.target;
+  if (t && t !== window) {
+    const tag = (t.tagName || '').toLowerCase();
+    if (tag === 'script') reportClientError('resource_script_failed');
+    else if (tag === 'link') reportClientError('resource_style_failed');
+    else if (tag === 'img') reportClientError('resource_image_failed');
+    else reportClientError('resource_failed');
+    return;
+  }
+  reportClientError('js_error');
+}, true);
+window.addEventListener('unhandledrejection', () => reportClientError('js_unhandled_rejection'));
+window.addEventListener('offline', () => {
+  reportClientError('offline');
+  toast('网络断开了；已打开的页面还能看，生成链接和打开信件会失败', true, 3200);
+});
+window.addEventListener('online', () => { toast('网络恢复了', false, 1800); });
+document.addEventListener('visibilitychange', () => { if (document.hidden) flushTelemetry(true); });
+window.addEventListener('pagehide', () => flushTelemetry(true));
+
+/* ---------- 树形动画按需加载（tree.js 不阻塞首屏） ----------
+   封面阶段只用 art.js 画卡片与背景；首次交互或空闲时再加载 tree.js，
+   撕纸/长树会 await ensureFx()，加载失败时记录错误并按原有失败提示处理。 */
+const clamp = (v, a = 0, b = 1) => v < a ? a : v > b ? b : v;
+const lerp = (a, b, t) => a + (b - a) * t;
+let fxReal = null;
+let fxLoading = null;
+const fxQueue = [];
+function ensureFx() {
+  if (fxReal) return Promise.resolve(fxReal);
+  if (!fxLoading) {
+    fxLoading = import('./tree.js?v=51').then(mod => {
+      fxReal = new mod.Fx($('#fx'), $('#fx2'));
+      const q = fxQueue.splice(0);
+      for (const [name, args] of q) {
+        try { if (typeof fxReal[name] === 'function') fxReal[name](...args); } catch { }
+      }
+      return fxReal;
+    }).catch(err => {
+      fxLoading = null;
+      reportClientError('fx_load_failed');
+      throw err;
+    });
+  }
+  return fxLoading;
+}
+const fx = new Proxy({}, {
+  get(_, prop) {
+    if (prop === 'scene') return fxReal ? fxReal.scene : null;
+    if (fxReal && typeof fxReal[prop] === 'function') return fxReal[prop].bind(fxReal);
+    return (...args) => {
+      if (fxReal) return fxReal[prop](...args);
+      if (prop === 'grow' || prop === 'shred') return ensureFx().then(m => m[prop](...args));
+      fxQueue.push([prop, args]);
+      return undefined;
+    };
+  },
+});
+function scheduleTreeLoad() {
+  let kicked = false;
+  const kick = () => { if (kicked) return; kicked = true; ensureFx().catch(() => { }); };
+  window.addEventListener('pointerdown', kick, { once: true, passive: true });
+  window.addEventListener('keydown', kick, { once: true });
+  window.addEventListener('touchstart', kick, { once: true, passive: true });
+  window.addEventListener('scroll', kick, { once: true, passive: true });
+  // 首屏只加载 art.js；等页面完全 load 并稳定 3 秒后再空闲加载 tree.js。
+  // 首次交互、翻面、生成链接/长树都会立即触发 ensureFx()，不等到定时器。
+  const later = () => setTimeout(() => {
+    const idle = window.requestIdleCallback || (fn => setTimeout(() => fn({ timeRemaining: () => 0 }), 0));
+    try { idle(kick, { timeout: 1200 }); } catch { kick(); }
+  }, 3000);
+  if (document.readyState === 'complete') later(); else window.addEventListener('load', later, { once: true });
+}
 // 旧数据或损坏链接里的未知主题统一回退到 leaves，不让整棵树渲染中断
 const themeOf = id => byId(id) || byId('leaves');
 
@@ -298,6 +422,7 @@ function loadConfig() {
       if (!r.ok) throw new Error('config_failed');
       const d = await r.json();
       siteKey = d && d.turnstile && typeof d.turnstile.siteKey === 'string' ? d.turnstile.siteKey : '';
+      if (d && d.counters === false) reportClientError('counters_degraded');
       configLoaded = true;
       return siteKey;
     })
@@ -1273,6 +1398,9 @@ async function fetchWithTimeout(url, opts = {}, ms = 10000) {
   const timer = setTimeout(() => ac.abort(), ms);
   try {
     return await fetch(url, { ...opts, signal: ac.signal });
+  } catch (err) {
+    reportClientError(err && err.name === 'AbortError' ? 'api_timeout' : 'api_network_failed');
+    throw err;
   } finally { clearTimeout(timer); }
 }
 
@@ -1289,7 +1417,12 @@ async function postJSON(url, body, ms = 8000) {
     let data = null;
     try { data = await res.json(); } catch { }
     const retryAfter = Number(res.headers.get('retry-after')) || 0;
+    // 4xx 是用户输入/限流等正常业务响应（服务端另有分类计数），只在 5xx 时记为客户端可观测错误
+    if (res.status >= 500) reportClientError('api_server_error');
     return { ok: res.ok, status: res.status, data, retryAfter };
+  } catch (err) {
+    reportClientError(err && err.name === 'AbortError' ? 'api_timeout' : 'api_network_failed');
+    throw err;
   } finally { clearTimeout(timer); }
 }
 
@@ -1334,7 +1467,7 @@ function updatePreLinkHint() {
   if (len > LONG_LINK_WARN) {
     preLinkMeta.hidden = false;
     preLinkMeta.classList.add('warn');
-    preLinkMeta.textContent = '若短链生成失败，会退回约 ' + len.toLocaleString() + ' 个字符的长链接，容易被聊天软件截断；可换一张更小的照片或精简正文。';
+    preLinkMeta.textContent = '若短链生成失败，会退回约 ' + len.toLocaleString() + ' 个字符的长链接，容易被聊天软件截断，也会留在聊天记录、浏览器历史和剪贴板里；可换一张更小的照片或精简正文。';
   } else {
     preLinkMeta.hidden = true;
     preLinkMeta.textContent = '';
@@ -1413,10 +1546,14 @@ function showLink(url, manage, locked, fallback) {
   linkMeta.hidden = !(fallback || longLink);
   linkMeta.classList.toggle('warn', !!fallback);
   linkMeta.textContent = fallback
-    ? '长链接共 ' + url.length.toLocaleString() + ' 个字符，容易被聊天软件截断，也不支持打开次数限制'
+    ? '长链接共 ' + url.length.toLocaleString() + ' 个字符，容易被聊天软件截断，会留在聊天记录、浏览器历史和剪贴板里，也不支持打开次数限制；发出后请确认对方收到完整链接'
     : longLink
-      ? '链接共 ' + url.length.toLocaleString() + ' 个字符，较长，若被截断请重新复制'
+      ? '链接共 ' + url.length.toLocaleString() + ' 个字符，较长，若被截断请重新复制；链接会留在聊天记录与剪贴板里'
       : '';
+  if (fallback) {
+    reportClientError('long_link_fallback');
+    toast('没能生成短链，已退回长链接；链接较长，发出后请确认完整', true, 3200);
+  }
   setTimeout(() => { try { $('#copyBtn').focus({ preventScroll: true }); } catch { } }, 40);
 }
 
@@ -1932,6 +2069,7 @@ async function unlock() {
     closeModal(lockPanel, false);
     await bootReader(data);
   } catch {
+    reportClientError('unlock_failed');
     lockErr.hidden = false;
     lockPanel.classList.remove('shake');
     void lockPanel.offsetWidth;
@@ -2634,11 +2772,34 @@ function applyWordmarkQuote(raw) {
 function applyFallbackQuote() {
   return applyWordmarkQuote(localQuote());
 }
+/* 今日一言本地缓存：成功拿到的句子按日期存进 sessionStorage，
+   弱网或接口失败时先用同一天的缓存句子，不必每次等外部响应；下一天自动失效。 */
+const QUOTE_CACHE_KEY = 'shuxin-quote-v1';
+function quoteDay() {
+  const d = new Date();
+  return d.getFullYear() + '-' + (d.getMonth() + 1) + '-' + d.getDate();
+}
+function readCachedQuote() {
+  try {
+    const raw = sessionStorage.getItem(QUOTE_CACHE_KEY);
+    if (!raw) return '';
+    const d = JSON.parse(raw);
+    if (!d || d.day !== quoteDay() || typeof d.q !== 'string') return '';
+    const text = normalizeBody(d.q).replace(/\s+/g, ' ').trim();
+    return text.slice(0, 48);
+  } catch { return ''; }
+}
+function cacheQuote(text) {
+  const clean = normalizeBody(text == null ? '' : text).replace(/\s+/g, ' ').trim().slice(0, 48);
+  if (!clean) return;
+  try { sessionStorage.setItem(QUOTE_CACHE_KEY, JSON.stringify({ day: quoteDay(), q: clean })); } catch { }
+}
 async function loadWordmarkQuote() {
   const box = document.getElementById('wordmarkQuote');
   if (!box) return;
-  // 先立刻显示内置句，不等外部接口；接口成功后再替换成今日一言
-  applyFallbackQuote();
+  // 先显示当天缓存（若有），没有再用内置兜底句；都不等外部接口
+  const cached = readCachedQuote();
+  if (!(cached && applyWordmarkQuote(cached))) applyFallbackQuote();
   if (typeof fetch !== 'function') return;
   const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
   const timer = ctrl ? setTimeout(() => { try { ctrl.abort(); } catch { } }, 6000) : 0;
@@ -2649,13 +2810,15 @@ async function loadWordmarkQuote() {
       referrerPolicy: 'no-referrer',
       cache: 'no-store',
     });
-    if (!res.ok) return;
+    if (!res.ok) { reportClientError('quote_failed'); return; }
     const data = await res.json();
     const raw = data && typeof data.hitokoto === 'string' ? data.hitokoto : '';
-    // 返回为空/只有格式字符时保留内置句，不把标题区清空
-    if (!applyWordmarkQuote(raw) && !wordmarkQuoteText) applyFallbackQuote();
-  } catch {
-    // 超时或网络失败：内置句已经显示，无需再处理
+    // 返回为空/只有格式字符时保留已有句子（缓存或内置），不把标题区清空
+    if (applyWordmarkQuote(raw)) cacheQuote(wordmarkQuoteText);
+    else if (!wordmarkQuoteText) applyFallbackQuote();
+  } catch (err) {
+    // 超时/被用户隐藏页面时不计入故障；其余网络失败记为 quote_failed
+    if (!(err && err.name === 'AbortError' && document.hidden)) reportClientError('quote_failed');
     if (!wordmarkQuoteText) applyFallbackQuote();
   }
   finally { if (timer) clearTimeout(timer); }
@@ -2669,34 +2832,70 @@ function markBooted() {
   try { sessionStorage.removeItem('shuxin-boot-retry'); } catch { }
 }
 
+const updateBar = document.getElementById('updateBar');
+const updateBtn = document.getElementById('updateBtn');
+const updateDismiss = document.getElementById('updateDismiss');
+if (updateBtn) updateBtn.addEventListener('click', () => location.reload());
+if (updateDismiss) updateDismiss.addEventListener('click', () => { if (updateBar) updateBar.hidden = true; });
+
 loadConfig();
 loadWordmarkQuote();
 
 (async function boot() {
-  // 二次打开走本地缓存，字体（几百 KB）不用再下一次
+  // 二次打开走本地缓存，字体（几百 KB）不用再下一次；检测到新版本时显示刷新条
   if ('serviceWorker' in navigator && location.protocol === 'https:') {
-    navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' }).then(r => r.update()).catch(() => { });
+    navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' }).then(reg => {
+      try { reg.update().catch(() => { }); } catch { }
+      const reveal = () => { const bar = document.getElementById('updateBar'); if (bar) bar.hidden = false; };
+      if (reg.waiting && navigator.serviceWorker.controller) { reportClientError('sw_updated'); reveal(); }
+      reg.addEventListener('updatefound', () => {
+        const nw = reg.installing;
+        if (!nw) return;
+        nw.addEventListener('statechange', () => {
+          if (nw.state === 'installed' && navigator.serviceWorker.controller) {
+            reportClientError('sw_updated');
+            reveal();
+          }
+        });
+      });
+    }).catch(() => reportClientError('sw_register_failed'));
   }
   // 字体不阻塞首屏：先用系统兜底字体画出来，字体到了再重绘一次；
   // 最多等 1 秒，慢网也不会卡在封面出现之前
   let fontDone = false;
   const fontReady = (async () => {
     try {
-      if (!document.fonts || !document.fonts.load) return;
+      if (!document.fonts || !document.fonts.load) { reportClientError('font_failed'); return; }
+      let rejected = false;
       await Promise.race([
-        document.fonts.load('12px "Fusion Pixel"'),
+        document.fonts.load('12px "Fusion Pixel"').catch(() => { rejected = true; }),
         new Promise(r => setTimeout(r, 1000)),
       ]);
       fontDone = true;
-      if (document.fonts.check && document.fonts.check('12px "Fusion Pixel"')) {
+      const fontOk = !!(document.fonts.check && document.fonts.check('12px "Fusion Pixel"'));
+      if (fontOk) {
         paintThumbs();
         if (state.mode === 'compose') paintAll();
         scheduleFitWordmarkQuote();
+      } else {
+        // 加载明确失败才记为 font_failed；只是超过 1 秒仍在下载时，等字体就绪后再重绘
+        if (rejected) reportClientError('font_failed');
+        if (document.fonts.ready) {
+          document.fonts.ready.then(() => {
+            if (document.fonts.check && document.fonts.check('12px "Fusion Pixel"')) {
+              paintThumbs();
+              if (state.mode === 'compose') paintAll();
+              scheduleFitWordmarkQuote();
+            }
+          }).catch(() => { });
+        }
       }
-    } catch { }
+    } catch { reportClientError('font_failed'); }
   })();
   paintThumbs();
   paintAll();
+  // 树形模块不阻塞首屏：首次交互或空闲时再加载
+  scheduleTreeLoad();
   // 分组交错：封面一组、底部按钮一组、阅读按钮一组
   setStagger('.fronts .swatch');
   setStagger('.under .pill');
@@ -2706,6 +2905,10 @@ loadWordmarkQuote();
   layout();
   syncCardA11y();
   markBooted();
+  if (navigator.onLine === false) {
+    reportClientError('offline_start');
+    setTimeout(() => toast('当前处于离线状态；页面还能看，生成链接和打开信件需要联网', false, 3200), 700);
+  }
   void fontReady;
   void fontDone;
 

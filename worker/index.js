@@ -28,7 +28,7 @@ const EXPORT_MAX = 1000;         // 一次最多导出多少封
 const ADMIN_EXPORT_COOLDOWN = 30; // 同一后台会话两次导出最短间隔（秒）
 const ADMIN_BATCH_COOLDOWN = 5;   // 同一后台会话两次批量操作最短间隔（秒）
 const HSTS = 'max-age=31536000; includeSubDomains';
-const APP_VERSION = '50'; // 与 public/index.html 的 ?v= 保持一致，/api/health 与发版冒烟用
+const APP_VERSION = '51'; // 与 public/index.html 的 ?v= 保持一致，/api/health 与发版冒烟用
 
 // 启动脚本已移到 js/boot.js，公开页不再需要 script-src 'unsafe-inline'
 const PUBLIC_CSP =
@@ -186,6 +186,10 @@ export class Counters {
       }
       return reply({ ok: false, error: 'id_failed' }, 500);
     }
+    if (url.pathname === '/ping') {
+      // 健康探针：只确认对象可响应，不读写存储，不产生额外持久化数据
+      return reply({ ok: true, time: nowSec });
+    }
     if (url.pathname === '/value') {
       const base = Math.max(0, Math.floor(Number(body.base) || 0));
       const rec = await storage.get('views');
@@ -266,11 +270,23 @@ const adminJson = (obj, status = 200, extra = {}) => new Response(JSON.stringify
 const TURNSTILE_VERIFY_URL = 'https://challenges.cloudflare.com/turnstile/v0/siteverify';
 const TURNSTILE_ACTION = 'create_letter';
 
-function turnstileSettings(env) {
+function turnstileStatus(env) {
   const siteKey = typeof env.TURNSTILE_SITE_KEY === 'string' ? env.TURNSTILE_SITE_KEY.trim() : '';
   const secret = typeof env.TURNSTILE_SECRET === 'string' ? env.TURNSTILE_SECRET.trim() : '';
-  if (!siteKey || !secret) return null;
-  return { siteKey, secret };
+  return {
+    enabled: !!(siteKey && secret),
+    siteKey: !!siteKey,
+    secret: !!secret,
+    partial: !!(!!siteKey !== !!secret),
+  };
+}
+function turnstileSettings(env) {
+  const st = turnstileStatus(env);
+  if (!st.enabled) return null;
+  return {
+    siteKey: typeof env.TURNSTILE_SITE_KEY === 'string' ? env.TURNSTILE_SITE_KEY.trim() : '',
+    secret: typeof env.TURNSTILE_SECRET === 'string' ? env.TURNSTILE_SECRET.trim() : '',
+  };
 }
 
 async function verifyTurnstile(env, token, ip) {
@@ -367,6 +383,63 @@ function bumpErrorMetric(env, ctx, code) {
   if (ctx && typeof ctx.waitUntil === 'function') {
     try { ctx.waitUntil(task); } catch { }
   }
+}
+
+/* 读取某前缀下的按天分类计数（接口异常、客户端上报共用，近似诊断值） */
+async function readMetricPrefix(env, prefix) {
+  const out = {};
+  try {
+    let cursor;
+    for (let page = 0; page < 5; page++) {
+      const r = await env.LETTERS.list({ prefix, limit: 1000, cursor });
+      const ks = (r && r.keys) || [];
+      for (const k of ks) {
+        const code = k.name.slice(prefix.length);
+        if (!code) continue;
+        const n = Number(await env.LETTERS.get(k.name)) || 0;
+        if (n > 0) out[code] = n;
+      }
+      if (!r || r.list_complete || !r.cursor) break;
+      cursor = r.cursor;
+    }
+  } catch { }
+  return out;
+}
+
+/* 客户端错误聚合上报：只接受短代码 + 次数，不含任何正文/链接/个人信息。
+   KV 写入为近似计数，按 IP 每分钟限 30 次、单次最多 12 个代码，只用于诊断。 */
+const CLIENT_METRIC_CODES = /^[a-z][a-z0-9_]{1,31}$/;
+async function clientTelemetry(req, env, ctx) {
+  const parsed = await readBody(req, 4096);
+  if (parsed.tooLarge) return json({ error: 'too_large' }, 413);
+  const body = parsed.body;
+  if (!body || typeof body !== 'object' || !Array.isArray(body.events)) return json({ error: 'bad_request' }, 400);
+  if (body.events.length > 12) return json({ error: 'too_many' }, 413);
+  const ip = await requestIpKey(env, req, 'telemetry-ip');
+  const minute = Math.floor(Date.now() / 60000);
+  const rlKey = 'rl:tel:' + ip + ':' + minute;
+  let hits = 0;
+  try {
+    hits = Number(await env.LETTERS.get(rlKey)) || 0;
+    if (hits >= 30) return json({ ok: true, limited: true });
+    await env.LETTERS.put(rlKey, String(hits + 1), { expirationTtl: 120 });
+  } catch { }
+  const counts = new Map();
+  for (const item of body.events) {
+    const code = item && typeof item.code === 'string' ? item.code.toLowerCase() : '';
+    if (!CLIENT_METRIC_CODES.test(code)) continue;
+    const n = Math.max(1, Math.min(10, Math.floor(Number(item.n) || 1)));
+    counts.set(code, Math.min(10, (counts.get(code) || 0) + n));
+  }
+  const day = new Date().toISOString().slice(0, 10);
+  await Promise.all([...counts].map(async ([code, n]) => {
+    const key = 'metric:client:' + day + ':' + code;
+    try {
+      const cur = Number(await env.LETTERS.get(key)) || 0;
+      await env.LETTERS.put(key, String(Math.min(99999, cur + n)), { expirationTtl: METRIC_TTL });
+    } catch { }
+  }));
+  return json({ ok: true });
 }
 
 function bufToB64u(bytes) {
@@ -559,14 +632,18 @@ function inspectJpeg(u8) {
     const segLen = (u8[i] << 8) | u8[i + 1];
     if (segLen < 2 || i + segLen > u8.length) return null;
     if (isSof(marker)) {
-      if (segLen < 7) return null;
+      if (segLen < 8) return null;
+      if (u8[i + 2] !== 8) return null; // 只接受 8 位精度
       const h = (u8[i + 3] << 8) | u8[i + 4];
       const w = (u8[i + 5] << 8) | u8[i + 6];
-      if (!w || !h) return null;
+      const comps = u8[i + 7];
+      if (!w || !h || comps < 1 || comps > 4 || segLen < 8 + comps * 3) return null;
+      if (w !== PHOTO_W || h !== PHOTO_H) return null;
       dims = { w, h };
     }
     i += segLen;
     if (marker === 0xda) {
+      if (segLen < 6) return null;
       sawSOS = true;
       // 熵编码数据：跳过 FF00 填充与 RSTn，遇到下一个段或 EOI 回到外层
       while (i < u8.length) {
@@ -584,46 +661,86 @@ function inspectJpeg(u8) {
     }
   }
   if (!dims || !sawSOS || !sawEOI) return null;
+  // EOI 之后只允许极少量 0 填充（部分编码器会补一个 0x00），拒绝把其他数据藏在尾部
+  if (u8.length - i > 2) return null;
+  for (let k = i; k < u8.length; k++) if (u8[k] !== 0) return null;
   return dims;
 }
 
-function inspectWebp(u8) {
+/* WebP 容器与码流头校验（Worker 运行时没有可用的图片解码器，无法完整熵解码）：
+   - 严格匹配 RIFF 总长度、chunk 边界、奇数长度填充与结尾，不允许未知 chunk、动图；
+   - VP8（有损）：校验关键帧标记、版本、首分区大小在 chunk 范围内、起始码、尺寸等于 120×160；
+   - VP8L（无损）：校验签名 0x2f、版本 0、尺寸等于 120×160，且至少带 1 字节熵编码数据；
+   - VP8X：禁止保留位/动画位，画布尺寸必须与码流尺寸一致，且不超过 120×160 像素预算；
+   - ALPH 只允许配合 VP8 使用一次；元数据 chunk 体积上限 64KB。 */
+export function inspectWebp(u8) {
   if (u8.length < 30) return null;
   if (chunkType(u8, 0) !== 'RIFF' || chunkType(u8, 8) !== 'WEBP') return null;
   const riffSize = u32le(u8, 4);
-  // RIFF 总长度必须与实际文件相符（允许末尾 1 字节对齐填充）
-  if (riffSize + 8 > u8.length || riffSize + 8 < u8.length - 1) return null;
-  let off = 12, dims = null, chunks = 0;
-  while (off + 8 <= riffSize + 8) {
+  if (riffSize + 8 !== u8.length) return null;
+  let off = 12, dims = null, canvas = null, chunks = 0, imageChunks = 0;
+  let seenImage = false, seenAlpha = false;
+  while (off + 8 <= u8.length) {
     const fourcc = chunkType(u8, off);
     const size = u32le(u8, off + 4);
     const dataStart = off + 8;
     const dataEnd = dataStart + size;
-    if (dataEnd > riffSize + 8) return null;
+    if (dataEnd > u8.length || dataEnd < dataStart) return null;
+    if (!/^[A-Za-z0-9 ]{4}$/.test(fourcc)) return null;
     if (fourcc === 'VP8X') {
-      if (size < 10 || dataEnd > u8.length) return null;
+      // VP8X 必须是第一个 chunk，只能出现一次
+      if (seenImage || seenAlpha || canvas || chunks !== 0 || off !== 12 || size < 10) return null;
+      const flags = u8[dataStart];
+      if (flags & 0xc1) return null; // 保留位必须为 0
+      if (flags & 0x02) return null; // 不接受动画 WebP
       const w = 1 + (u8[dataStart + 4] | (u8[dataStart + 5] << 8) | (u8[dataStart + 6] << 16));
       const h = 1 + (u8[dataStart + 7] | (u8[dataStart + 8] << 8) | (u8[dataStart + 9] << 16));
-      if (!w || !h) return null;
-      dims = { w, h };
+      if (!w || !h || w > PHOTO_W || h > PHOTO_H) return null;
+      canvas = { w, h };
+    } else if (fourcc === 'ALPH') {
+      if (seenImage || seenAlpha || size < 1 || !canvas) return null;
+      seenAlpha = true;
     } else if (fourcc === 'VP8 ') {
-      if (size < 10 || u8[dataStart + 3] !== 0x9d || u8[dataStart + 4] !== 0x01 || u8[dataStart + 5] !== 0x2a) return null;
+      if (seenImage || size < 10) return null;
+      const tag = u8[dataStart] | (u8[dataStart + 1] << 8) | (u8[dataStart + 2] << 16);
+      if (tag & 1) return null; // 必须是关键帧
+      if (((tag >> 1) & 7) > 3) return null;
+      const firstPart = (tag >> 5) & 0x7ffff;
+      if (firstPart < 1 || firstPart > size - 10) return null;
+      if (u8[dataStart + 3] !== 0x9d || u8[dataStart + 4] !== 0x01 || u8[dataStart + 5] !== 0x2a) return null;
       const w = (u8[dataStart + 6] | (u8[dataStart + 7] << 8)) & 0x3fff;
       const h = (u8[dataStart + 8] | (u8[dataStart + 9] << 8)) & 0x3fff;
-      if (!w || !h) return null;
+      if (!w || !h || w > PHOTO_W || h > PHOTO_H) return null;
       if (!dims) dims = { w, h };
+      imageChunks++;
+      seenImage = true;
     } else if (fourcc === 'VP8L') {
-      if (size < 5 || u8[dataStart] !== 0x2f) return null;
+      if (seenImage || size < 6 || u8[dataStart] !== 0x2f) return null;
       const bits = u32le(u8, dataStart + 1);
+      if ((bits >>> 29) !== 0) return null; // 版本必须是 0
       const w = (bits & 0x3fff) + 1;
       const h = ((bits >>> 14) & 0x3fff) + 1;
-      if (!w || !h) return null;
+      if (!w || !h || w > PHOTO_W || h > PHOTO_H) return null;
       if (!dims) dims = { w, h };
+      imageChunks++;
+      seenImage = true;
+    } else if (fourcc === 'ICCP' || fourcc === 'EXIF' || fourcc === 'XMP ') {
+      // 元数据 chunk 只在扩展格式（有 VP8X）里允许，且限制大小避免把照片当任意存储
+      if (!canvas || size > 64 * 1024) return null;
+    } else {
+      return null;
     }
     chunks++;
-    off = dataEnd + (size & 1);
+    if (size & 1) {
+      if (dataEnd >= u8.length || u8[dataEnd] !== 0) return null;
+      off = dataEnd + 1;
+    } else {
+      off = dataEnd;
+    }
   }
-  if (!dims || !chunks || off < riffSize + 8) return null;
+  if (!dims || !imageChunks || off !== u8.length) return null;
+  if (canvas && (canvas.w !== dims.w || canvas.h !== dims.h)) return null;
+  if (seenAlpha && !canvas) return null;
   return dims;
 }
 
@@ -809,7 +926,12 @@ function defaultAdminMeta(id, letterMeta, brief) {
 /* Cloudflare KV 单条 metadata 上限 1024 字节；索引只放列表所需的短字段，
    超限时优先裁摘要、再清空收件人/署名，保证写入不会因 metadata 过大失败。 */
 const KV_META_LIMIT = 1024;
-function fitIndexMeta(rec) {
+/* metadata 超预算策略（明确落地，不依赖 KV 兜底报错）：
+   1. 先按比例截断摘要 s；
+   2. 仍超出则清空收件人 to / 署名 f；
+   3. 仍超出则丢弃摘要 s；
+   4. 若固定字段本身仍超过 1024 字节（理论不会发生），直接抛错拒绝这次写入，绝不写入超限 metadata。 */
+export function fitIndexMeta(rec) {
   const meta = indexMeta(rec);
   const enc = new TextEncoder();
   const sizeOf = m => enc.encode(JSON.stringify(m)).length;
@@ -825,6 +947,7 @@ function fitIndexMeta(rec) {
   }
   if (sizeOf(slim) > KV_META_LIMIT) { slim.to = ''; slim.f = ''; }
   if (sizeOf(slim) > KV_META_LIMIT) slim.s = '';
+  if (sizeOf(slim) > KV_META_LIMIT) throw new Error('index_meta_overflow');
   return slim;
 }
 
@@ -1332,19 +1455,34 @@ async function createLetter(req, env, ctx) {
 async function readLetter(id, req, env, ctx) {
   const got = await env.LETTERS.getWithMetadata('letter:' + id, 'arrayBuffer');
   const meta = got.metadata;
-  if (!got.value || !meta) return json({ error: 'missing' }, 404);
-  if (meta.r) return json({ error: 'revoked' }, 410);
+  if (!got.value || !meta) {
+    bumpErrorMetric(env, ctx, 'view.invalid_id');
+    return json({ error: 'missing' }, 404);
+  }
+  if (meta.r) {
+    bumpErrorMetric(env, ctx, 'view.revoked');
+    return json({ error: 'revoked' }, 410);
+  }
 
   const now = Math.floor(Date.now() / 1000);
-  if (meta.e && now > meta.e) return json({ error: 'expired' }, 410);
+  if (meta.e && now > meta.e) {
+    bumpErrorMetric(env, ctx, 'view.expired');
+    return json({ error: 'expired' }, 410);
+  }
 
   let views = await currentViews(env, id, Number(await env.LETTERS.get('views:' + id)) || 0);
   // 限次信（“只看一次”等）在服务端交付时原子消费：不再依赖前端事后调用 /opened，
   // 绕过页面直接反复 GET 也会消耗次数；/opened 对限次信不再累加，无法替别人刷掉次数。
   if (meta.m) {
     const consumed = await consumeView(env, id, meta, now);
-    if (consumed.limit) return json({ error: 'limit' }, 410);
-    if (!consumed.ok) return json({ error: 'internal' }, 503);
+    if (consumed.limit) {
+      bumpErrorMetric(env, ctx, 'view.limit');
+      return json({ error: 'limit' }, 410);
+    }
+    if (!consumed.ok) {
+      bumpErrorMetric(env, ctx, 'view.internal');
+      return json({ error: 'internal' }, 503);
+    }
     views = consumed.views;
   }
 
@@ -1433,18 +1571,30 @@ async function openLetter(id, req, env, ctx) {
 
   const got = await env.LETTERS.getWithMetadata('letter:' + id, 'arrayBuffer');
   const meta = got.metadata;
-  if (!got.value || !meta) return json({ error: 'missing' }, 404);
-  if (meta.r) return json({ error: 'revoked' }, 410);
+  if (!got.value || !meta) {
+    bumpErrorMetric(env, ctx, 'open.invalid_id');
+    return json({ error: 'missing' }, 404);
+  }
+  if (meta.r) {
+    bumpErrorMetric(env, ctx, 'open.revoked');
+    return json({ error: 'revoked' }, 410);
+  }
 
   const now = Math.floor(Date.now() / 1000);
-  if (meta.e && now > meta.e) return json({ error: 'expired' }, 410);
+  if (meta.e && now > meta.e) {
+    bumpErrorMetric(env, ctx, 'open.expired');
+    return json({ error: 'expired' }, 410);
+  }
 
   const storedViews = Number(await env.LETTERS.get('views:' + id)) || 0;
 
   // 限次信在 GET 交付时已原子消费，这里不再累加，避免重复计数或被人无凭证刷掉次数
   if (meta.m != null) {
     const views = await currentViews(env, id, storedViews);
-    if (views >= Number(meta.m)) return json({ error: 'limit' }, 410);
+    if (views >= Number(meta.m)) {
+      bumpErrorMetric(env, ctx, 'open.limit');
+      return json({ error: 'limit' }, 410);
+    }
     return json({ views, maxViews: meta.m, consumedAtDelivery: true });
   }
 
@@ -1454,7 +1604,10 @@ async function openLetter(id, req, env, ctx) {
       r = await counterCall(env, 'view:' + id, '/open', { base: storedViews, max: meta.m == null ? null : Number(meta.m) });
     } catch { r = null; }
     if (r) {
-      if (r.limit) return json({ error: 'limit' }, 410);
+      if (r.limit) {
+        bumpErrorMetric(env, ctx, 'open.limit');
+        return json({ error: 'limit' }, 410);
+      }
       if (!r.ok) return json({ error: 'internal' }, 503);
       const next = Math.max(0, Number(r.views) || 0);
       await mirrorOpen(env, id, meta, next, now);
@@ -1480,14 +1633,20 @@ async function openLetter(id, req, env, ctx) {
 }
 
 /* ---------- 撤回 ---------- */
-async function revokeLetter(id, req, env) {
+async function revokeLetter(id, req, env, ctx) {
   const parsed = await readBody(req, 4096);
   if (parsed.tooLarge) return json({ error: 'too_large' }, 413);
   const body = parsed.body;
   const key = body && String(body.key || '');
   const got = await env.LETTERS.getWithMetadata('letter:' + id, 'arrayBuffer');
-  if (!got.value || !got.metadata) return json({ error: 'missing' }, 404);
-  if (!(await ownerMatches(key, got.metadata.o))) return json({ error: 'forbidden' }, 403);
+  if (!got.value || !got.metadata) {
+    bumpErrorMetric(env, ctx, 'revoke.invalid_id');
+    return json({ error: 'missing' }, 404);
+  }
+  if (!(await ownerMatches(key, got.metadata.o))) {
+    bumpErrorMetric(env, ctx, 'revoke.forbidden');
+    return json({ error: 'forbidden' }, 403);
+  }
 
   const opts = { metadata: { ...got.metadata, r: 1 } };
   // 永久的信撤回后也要有个清理期限，不然会一直留在 KV 里
@@ -1501,14 +1660,20 @@ async function revokeLetter(id, req, env) {
 }
 
 /* ---------- 管理 ---------- */
-async function manageLetter(id, req, env) {
+async function manageLetter(id, req, env, ctx) {
   const parsed = await readBody(req, 4096);
   if (parsed.tooLarge) return json({ error: 'too_large' }, 413);
   const body = parsed.body;
   const key = body && typeof body.key === 'string' ? body.key : '';
   const got = await env.LETTERS.getWithMetadata('letter:' + id, 'arrayBuffer');
-  if (!got.value || !got.metadata) return json({ error: 'missing' }, 404);
-  if (!(await ownerMatches(key, got.metadata.o))) return json({ error: 'forbidden' }, 403);
+  if (!got.value || !got.metadata) {
+    bumpErrorMetric(env, ctx, 'manage.invalid_id');
+    return json({ error: 'missing' }, 404);
+  }
+  if (!(await ownerMatches(key, got.metadata.o))) {
+    bumpErrorMetric(env, ctx, 'manage.forbidden');
+    return json({ error: 'forbidden' }, 403);
+  }
 
   const kvViews = Number(await env.LETTERS.get('views:' + id)) || 0;
   const views = await currentViews(env, id, kvViews);
@@ -2698,6 +2863,162 @@ async function adminAuditList(env, url) {
   return adminJson({ items: rows, nextCursor, scannedPages: pages });
 }
 
+const HEALTH_SNAPSHOT_KEY = 'admin:health:snapshot';
+const HEALTH_SNAPSHOT_TTL = 7 * 86400;
+const ERROR_SPIKE_TOTAL = 25;
+const ERROR_SPIKE_SINGLE = 10;
+const CLIENT_SPIKE_TOTAL = 50;
+const CLIENT_SPIKE_SINGLE = 20;
+
+function metricTotals(counts) {
+  let total = 0, max = 0;
+  const rows = counts && typeof counts === 'object' ? counts : {};
+  for (const k of Object.keys(rows)) {
+    const n = Number(rows[k]) || 0;
+    total += n;
+    if (n > max) max = n;
+  }
+  return { total, max };
+}
+
+/* 后台运行健康：把 DO 降级、Turnstile 未启用、metadata 预算、索引扫描截断、
+   清理队列积压、接口/客户端错误突增汇总成一组问题列表，供后台直接查看与外部探测。 */
+function buildAdminHealth(input) {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const day = new Date(nowSec * 1000).toISOString().slice(0, 10);
+  const issues = [];
+  const add = (level, code, message) => issues.push({ level, code, message });
+  const kvOk = input.kvOk !== false;
+  if (!kvOk) add('error', 'kv_unavailable', 'KV 读取失败，信件读写与后台功能可能不可用。');
+  const countersBound = !!input.countersBound;
+  const countersReachable = input.countersReachable !== false;
+  if (!countersBound) add('warn', 'counters_unbound', '未绑定 Durable Object 计数器，打开次数与创建限流为近似值。');
+  else if (!countersReachable) add('warn', 'counters_degraded', 'Durable Object 计数器不可达，已回退 KV 近似计数。');
+  const ts = input.turnstile || { enabled: false, siteKey: false, secret: false, partial: false };
+  if (!ts.enabled) {
+    if (ts.partial) add('warn', 'turnstile_partial', 'Turnstile 只配置了 siteKey / secret 其中一项，当前未启用，人机验证已跳过。');
+    else add('warn', 'turnstile_disabled', '当前未启用 Turnstile，创建信件不做人机验证。');
+  }
+  const idx = input.index || {};
+  if (idx.available !== false) {
+    const metaBytes = Number(idx.metaMaxBytes) || 0;
+    const budget = Number(idx.metaBudget) || KV_META_LIMIT;
+    if (metaBytes > budget) {
+      add('error', 'index_meta_over_budget', '索引 metadata 最大 ' + metaBytes + '/' + budget + ' 字节（记录 ' + (idx.metaMaxId || '未知') + '），超过 KV 上限，写入会按策略截断或拒绝。');
+    } else if (metaBytes > Math.floor(budget * 0.8)) {
+      add('warn', 'index_meta_near_budget', '索引 metadata 最大 ' + metaBytes + '/' + budget + ' 字节（记录 ' + (idx.metaMaxId || '未知') + '），接近 KV 上限，超限会先截断摘要、再清空姓名。');
+    }
+    if (idx.truncated) add('warn', 'index_scan_truncated', '统计只扫描了前 ' + (Number(idx.scannedPages) || 50) + ' 页索引（约 5 万条），总数与分类计数可能偏少。');
+  }
+  const purgePending = Number(input.pendingPurges) || 0;
+  if (purgePending > 20) add('error', 'purge_backlog', '待重试清理队列积压 ' + purgePending + ' 项。');
+  else if (purgePending > 0) add('warn', 'purge_backlog', '待重试清理队列有 ' + purgePending + ' 项，下次总览或清理时会继续重试。');
+  const errs = metricTotals(input.errors);
+  if (errs.total >= ERROR_SPIKE_TOTAL || errs.max >= ERROR_SPIKE_SINGLE) {
+    add('error', 'error_spike', '今日接口异常计数突增：共 ' + errs.total + ' 次，单项最高 ' + errs.max + ' 次。');
+  }
+  const clients = metricTotals(input.clientErrors);
+  if (clients.total >= CLIENT_SPIKE_TOTAL || clients.max >= CLIENT_SPIKE_SINGLE) {
+    add('warn', 'client_error_spike', '今日客户端上报错误偏多：共 ' + clients.total + ' 次，单项最高 ' + clients.max + ' 次。');
+  }
+  let status = 'ok';
+  if (!kvOk) status = 'down';
+  else if (issues.some(i => i.level === 'error') || issues.some(i => i.level === 'warn')) status = 'degraded';
+  return {
+    status,
+    checkedAt: nowSec,
+    version: APP_VERSION,
+    kvOk,
+    counters: {
+      bound: countersBound,
+      reachable: countersBound ? countersReachable : false,
+      viewsApproximate: !(countersBound && countersReachable),
+    },
+    turnstile: ts,
+    index: idx.available === false ? { available: false } : {
+      available: true,
+      metaMaxBytes: Number(idx.metaMaxBytes) || 0,
+      metaMaxId: idx.metaMaxId || null,
+      metaBudget: Number(idx.metaBudget) || KV_META_LIMIT,
+      truncated: !!idx.truncated,
+      scannedPages: Number(idx.scannedPages) || 0,
+      snapshotAt: Number(idx.snapshotAt) || null,
+    },
+    purge: { pending: purgePending, retried: Number(input.purgeRetried) || 0 },
+    errors: {
+      date: input.errorsDate || day,
+      counts: input.errors && typeof input.errors === 'object' ? input.errors : {},
+      total: errs.total,
+      max: errs.max,
+      spike: errs.total >= ERROR_SPIKE_TOTAL || errs.max >= ERROR_SPIKE_SINGLE,
+    },
+    clientErrors: {
+      date: input.clientDate || input.errorsDate || day,
+      counts: input.clientErrors && typeof input.clientErrors === 'object' ? input.clientErrors : {},
+      total: clients.total,
+      max: clients.max,
+      spike: clients.total >= CLIENT_SPIKE_TOTAL || clients.max >= CLIENT_SPIKE_SINGLE,
+    },
+    issues,
+  };
+}
+
+async function probeCounters(env) {
+  if (!countersAvailable(env)) return { bound: false, reachable: false };
+  let timer = 0;
+  try {
+    const timeout = new Promise((_, rej) => { timer = setTimeout(() => rej(new Error('timeout')), 1500); });
+    try {
+      const r = await Promise.race([counterCall(env, 'health:probe', '/ping', {}), timeout]);
+      return { bound: true, reachable: !!(r && r.ok) };
+    } finally { clearTimeout(timer); }
+  } catch { return { bound: true, reachable: false }; }
+}
+
+/* 轻量健康接口（后台登录后可见）：实时探测 KV/DO，结合最近一次总览快照，
+   不必每次重新扫描全部索引即可判断降级情况。 */
+async function adminHealth(env) {
+  let kvOk = true;
+  try { await env.LETTERS.get('health:probe'); } catch { kvOk = false; }
+  const pc = await probeCounters(env);
+  const ts = turnstileStatus(env);
+  const day = new Date().toISOString().slice(0, 10);
+  let errors = {}, clientErrors = {};
+  try { errors = await readMetricPrefix(env, 'metric:err:' + day + ':'); } catch { }
+  try { clientErrors = await readMetricPrefix(env, 'metric:client:' + day + ':'); } catch { }
+  let pendingPurges = 0;
+  try {
+    const r = await env.LETTERS.list({ prefix: 'admin:purgeq:', limit: 100 });
+    pendingPurges = ((r && r.keys) || []).length;
+  } catch { }
+  let snap = null;
+  try {
+    const raw = await env.LETTERS.get(HEALTH_SNAPSHOT_KEY);
+    if (raw) snap = JSON.parse(raw);
+  } catch { }
+  const health = buildAdminHealth({
+    kvOk,
+    countersBound: pc.bound,
+    countersReachable: pc.reachable,
+    turnstile: ts,
+    index: snap ? {
+      available: true,
+      metaMaxBytes: snap.indexMetaMaxBytes,
+      metaMaxId: snap.indexMetaMaxId,
+      metaBudget: KV_META_LIMIT,
+      truncated: !!snap.truncated,
+      scannedPages: snap.scannedPages,
+      snapshotAt: snap.at,
+    } : { available: false },
+    pendingPurges,
+    errors,
+    clientErrors,
+    errorsDate: day,
+    clientDate: day,
+  });
+  return adminJson(health);
+}
+
 async function adminStats(env, ctx) {
   const indexing = await ensureAdminBoot(env, ctx);
   let purgeQueue = { retried: 0, pending: 0 };
@@ -2706,7 +3027,7 @@ async function adminStats(env, ctx) {
   let pages = 0;
   let total = 0, plain = 0, encrypted = 0, revoked = 0, expired = 0, highRisk = 0, latestCreated = 0;
   let reviewed = 0, unreviewed = 0, encryptedUnreviewed = 0, purgeable = 0;
-  let latestAccessed = 0, maxIndexMetaBytes = 0;
+  let latestAccessed = 0, maxIndexMetaBytes = 0, indexMetaMaxId = null;
   let complete = false;
   const nowSec = Math.floor(Date.now() / 1000);
   const enc = new TextEncoder();
@@ -2734,7 +3055,10 @@ async function adminStats(env, ctx) {
       // 监控索引 metadata 体积（KV 限制 1024 字节），字段继续增多时提前在后台提示
       try {
         const bytes = enc.encode(JSON.stringify(m)).length;
-        if (bytes > maxIndexMetaBytes) maxIndexMetaBytes = bytes;
+        if (bytes > maxIndexMetaBytes) {
+          maxIndexMetaBytes = bytes;
+          indexMetaMaxId = typeof m.i === 'string' ? m.i : null;
+        }
       } catch { }
     }
     if (!res || res.list_complete || !res.cursor) { complete = true; break; }
@@ -2744,22 +3068,44 @@ async function adminStats(env, ctx) {
   // 50 页（约 5 万条）还没扫完时总数/分类计数偏少，明确标 truncated，后台页面提示
   const truncated = !complete;
 
-  // 当日接口异常分类计数（近似，只用于诊断）
+  // 当日接口异常 / 客户端上报分类计数（近似，只用于诊断）
   const errorsDate = new Date().toISOString().slice(0, 10);
-  const errors = {};
+  const errors = await readMetricPrefix(env, 'metric:err:' + errorsDate + ':');
+  const clientErrors = await readMetricPrefix(env, 'metric:client:' + errorsDate + ':');
+  const countersBound = countersAvailable(env);
+  const countersReachable = countersBound ? (await probeCounters(env)).reachable : false;
+  const health = buildAdminHealth({
+    kvOk: true,
+    countersBound,
+    countersReachable,
+    turnstile: turnstileStatus(env),
+    index: {
+      available: true,
+      metaMaxBytes: maxIndexMetaBytes,
+      metaMaxId: indexMetaMaxId,
+      metaBudget: KV_META_LIMIT,
+      truncated,
+      scannedPages: pages,
+      snapshotAt: nowSec,
+    },
+    pendingPurges: purgeQueue.pending,
+    purgeRetried: purgeQueue.retried,
+    errors,
+    clientErrors,
+    errorsDate,
+    clientDate: errorsDate,
+  });
+  // 保存轻量快照给 /admin/api/health 使用，避免每次健康探测都重扫 50 页索引
   try {
-    let ec;
-    for (let ep = 0; ep < 5; ep++) {
-      const r = await env.LETTERS.list({ prefix: 'metric:err:' + errorsDate + ':', limit: 1000, cursor: ec });
-      const ks = (r && r.keys) || [];
-      for (const k of ks) {
-        const code = k.name.slice(('metric:err:' + errorsDate + ':').length);
-        const n = Number(await env.LETTERS.get(k.name)) || 0;
-        if (code && n > 0) errors[code] = n;
-      }
-      if (!r || r.list_complete || !r.cursor) break;
-      ec = r.cursor;
-    }
+    await env.LETTERS.put(HEALTH_SNAPSHOT_KEY, JSON.stringify({
+      at: nowSec,
+      indexMetaMaxBytes: maxIndexMetaBytes,
+      indexMetaMaxId,
+      truncated,
+      scannedPages: pages,
+      pendingPurges: purgeQueue.pending,
+      total,
+    }), { expirationTtl: HEALTH_SNAPSHOT_TTL });
   } catch { }
 
   return adminJson({
@@ -2778,13 +3124,18 @@ async function adminStats(env, ctx) {
     truncated,
     scannedPages: pages,
     indexMetaMaxBytes: maxIndexMetaBytes,
+    indexMetaMaxId,
     indexMetaBudget: KV_META_LIMIT,
     pendingPurges: purgeQueue.pending,
     backfill: await backfillStatus(env),
     errors,
     errorsDate,
-    viewsApproximate: !countersAvailable(env),
-    counters: countersAvailable(env),
+    clientErrors,
+    clientErrorsDate: errorsDate,
+    health,
+    turnstile: health.turnstile,
+    viewsApproximate: !(countersBound && countersReachable),
+    counters: countersBound,
     indexing,
   });
 }
@@ -2818,6 +3169,7 @@ async function handleAdminApi(req, env, url, ctx) {
     return adminJson({ ok: true }, 200, { 'set-cookie': adminCookie('', 0, req) });
   }
   if (p === '/admin/api/stats' && req.method === 'GET') return adminStats(env, ctx);
+  if (p === '/admin/api/health' && req.method === 'GET') return adminHealth(env);
   if (p === '/admin/api/letters' && req.method === 'GET') return adminListLetters(env, url, ctx);
   if (p === '/admin/api/audit' && req.method === 'GET') return adminAuditList(env, url);
   if (p === '/admin/api/export' && req.method === 'GET') return adminExport(env, url, sessionNonce(req));
@@ -2969,7 +3321,7 @@ function managePage(id) {
   <button class="ghost" id="back">回到首页</button>
   <p class="msg" id="msg" role="status"></p>
 </div>
-<script src="/js/manage.js?v=50"></script>
+<script src="/js/manage.js?v=51"></script>
 </body></html>`;
   return new Response(html, {
     headers: {
@@ -3063,7 +3415,15 @@ export default {
     if (p === '/api/config') {
       if (req.method !== 'GET' && req.method !== 'HEAD') return allowOnly('GET, HEAD');
       const conf = turnstileSettings(env);
-      return json({ turnstile: conf ? { siteKey: conf.siteKey } : null });
+      return json({
+        turnstile: conf ? { siteKey: conf.siteKey } : null,
+        counters: countersAvailable(env),
+        version: APP_VERSION,
+      });
+    }
+    if (p === '/api/telemetry') {
+      if (req.method !== 'POST') return allowOnly('POST');
+      return clientTelemetry(req, env, ctx);
     }
     if (p === '/api/letters') {
       if (req.method === 'POST') return createLetter(req, env, ctx);
@@ -3085,13 +3445,13 @@ export default {
     m = p.match(/^\/api\/letters\/([a-z0-9]{6,16})\/revoke\/?$/);
     if (m) {
       if (req.method !== 'POST') return allowOnly('POST');
-      return revokeLetter(m[1], req, env);
+      return revokeLetter(m[1], req, env, ctx);
     }
 
     m = p.match(/^\/api\/letters\/([a-z0-9]{6,16})\/manage\/?$/);
     if (m) {
       if (req.method !== 'POST') return allowOnly('POST');
-      return manageLetter(m[1], req, env);
+      return manageLetter(m[1], req, env, ctx);
     }
 
     m = p.match(/^\/s\/([a-z0-9]{6,16})\/?$/);

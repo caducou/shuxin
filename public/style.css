@@ -517,6 +517,11 @@ body::after{
   .app[data-mode="read"] .card-box{top:47%}
   .read-dock{bottom:max(72px,calc(env(safe-area-inset-bottom) + 64px))}
 }
+/* 高屏桌面：纵向空间充足时再收紧一档阅读节奏，避免信纸与底部按钮之间留白过大 */
+@media (min-width:640px) and (min-height:900px){
+  .app[data-mode="read"] .card-box{top:50%}
+  .read-dock{bottom:max(96px,calc(env(safe-area-inset-bottom) + 88px))}
+}
 
 @media (prefers-reduced-motion:reduce){
   /* 让入场动画一帧放完就直接停；否则无限循环的动画在 .01ms 下会空转 */
@@ -807,6 +812,8 @@ body::after{
 .pass-hint{margin:-2px 0 0;padding:0 6px;width:100%;font-size:10.5px;line-height:1.65;color:rgba(38,40,44,.66);text-align:left}
 .link-meta{margin:-2px 0 0;padding:0 4px;font-size:10.5px;line-height:1.65;color:rgba(38,40,44,.66);text-align:center}
 .link-meta.warn{color:#a63b28}
+/* 生成链接前的风险提示：链接即访问权限、有效期/只看一次/撤回规则前置 */
+.share-risk{margin:0;padding:0 4px;font-size:11px;line-height:1.65;color:rgba(38,40,44,.68);text-align:center;min-width:0;overflow-wrap:anywhere}
 .share-opts .pill,.share-link .pill{height:42px}
 .share .pill:not(.strong){
   background:rgba(255,255,255,.92);
@@ -876,6 +883,22 @@ body::after{
    否则动画会把 translate(-50%,-50%) 一起覆盖，面板会从旁边滑进来 */
 @keyframes popIn{from{opacity:0;translate:0 10px}}
 .share,.lock,.broken{animation:popIn var(--dur-normal) var(--ease-out) both}
+
+/* 新版本可用时的底部提示条：用户主动点击才刷新，不打断写信草稿 */
+.update-bar{
+  position:fixed;left:50%;bottom:max(18px,env(safe-area-inset-bottom));transform:translateX(-50%);
+  z-index:40;display:flex;align-items:center;gap:10px;max-width:calc(100vw - 24px);
+  padding:8px 12px;border-radius:999px;background:rgba(34,37,42,.94);color:#f3f1ec;
+  font-size:12px;line-height:1.2;letter-spacing:.02em;
+  box-shadow:0 12px 34px rgba(10,12,16,.35),inset 0 0 0 1px rgba(255,255,255,.1);
+}
+.update-bar[hidden]{display:none}
+.update-bar button{
+  flex:none;height:28px;padding:0 10px;border-radius:14px;font:inherit;font-size:11.5px;
+  color:inherit;background:rgba(255,255,255,.12);box-shadow:inset 0 0 0 1px rgba(255,255,255,.16);cursor:pointer;
+}
+.update-bar #updateBtn{background:rgba(243,241,236,.92);color:#1b1d20;font-weight:600;box-shadow:none}
+.update-bar button:focus-visible{outline:2px solid rgba(243,241,236,.7);outline-offset:2px}
 
 /* 脚本没下来时的兜底：宁可说一句人话，也别让用户对着一张白纸 */
 .boot-fail{
@@ -954,6 +977,7 @@ body::after{
   .help-foot{color:rgba(234,232,227,.66)}
   .help-foot a{border-bottom-color:rgba(234,232,227,.28)}
   .leave .leave-note{color:var(--ink-soft)}
+  .share-risk{color:rgba(234,232,227,.68)}
   .leave-actions .pill:not(.strong){background:rgba(255,255,255,.09);box-shadow:inset 0 0 0 1px rgba(255,255,255,.16)}
   .leave-actions .pill:not(.strong):hover{background:rgba(255,255,255,.15)}
   .share-note{color:rgba(234,232,227,.88);background:rgba(34,37,42,.9);box-shadow:0 4px 14px rgba(0,0,0,.28)}

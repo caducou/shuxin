@@ -61,11 +61,19 @@ test('新信打开页面会展示树与信纸，隐私页不含密码宣传', as
   expect(body).not.toMatch(/密码|密文|上锁/);
 });
 
+test('首页分享前风险提示与更新条就位，tree.js 不阻塞首屏', async ({ page }) => {
+  await page.goto('/');
+  await expect(page.locator('html')).toHaveAttribute('data-booted', '1');
+  await expect(page.locator('#shareRisk')).toContainText('链接就是钥匙');
+  await expect(page.locator('#updateBar')).toBeHidden();
+  await expect(page.locator('link[rel="modulepreload"][href*="tree.js"]')).toHaveCount(0);
+});
+
 test('健康检查返回当前前端版本', async ({ request }) => {
   const res = await request.get('/api/health');
   expect(res.status()).toBe(200);
   const j = await res.json();
   expect(j.ok).toBe(true);
   expect(j.kv).toBe(true);
-  expect(String(j.version)).toBe('48');
+  expect(String(j.version)).toBe('51');
 });

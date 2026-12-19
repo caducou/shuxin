@@ -105,6 +105,19 @@ export function adminPage(nonce) {
   .stats-note{margin:-6px 0 16px;font-size:11px;line-height:1.65;color:rgba(35,38,43,.6)}
   .stats-warn{margin:-6px 0 16px;padding:8px 10px;border-radius:8px;background:#fdf1e0;color:#7a4d0c;font-size:12px;line-height:1.6}
   .session-warn{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:0 0 12px;padding:10px 12px;border-radius:10px;background:#fff4e5;border:1px solid rgba(180,120,20,.25);color:#7a4d0c;font-size:12px;line-height:1.6}
+  .health{margin:0 0 14px;padding:12px 14px;border-radius:12px;background:#fff;border:1px solid rgba(35,38,43,.07)}
+  .health-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:6px}
+  .health-head h2{margin:0;font-size:13px;font-weight:600;letter-spacing:.06em;display:flex;align-items:center;gap:8px}
+  .health-pill{display:inline-block;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:400;letter-spacing:0;background:#eef1f4;color:#4b5560}
+  .health-pill[data-status="ok"]{background:#e7f5ec;color:#1e6b3a}
+  .health-pill[data-status="degraded"]{background:#fdf1e0;color:#7a4d0c}
+  .health-pill[data-status="down"]{background:#fde8e4;color:#9b2f24}
+  .health-issues{margin:4px 0 6px;padding:0 0 0 16px;font-size:12px;line-height:1.7;color:rgba(35,38,43,.72)}
+  .health-issues li[data-level="error"]{color:#9b2f24}
+  .health-issues li[data-level="warn"]{color:#7a4d0c}
+  .health-issues li[data-level="info"]{color:rgba(35,38,43,.62)}
+  .health-issues:empty::before{content:"没有发现需要处理的问题";color:rgba(35,38,43,.55)}
+  .health-meta{margin:0;font-size:11px;line-height:1.65;color:rgba(35,38,43,.55)}
   .batch-scope{font-size:11px;color:rgba(35,38,43,.5);white-space:nowrap}
   .filters{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px 10px}
   .filters label{display:flex;flex-direction:column;gap:4px;font-size:11px;color:rgba(35,38,43,.58)}
@@ -177,6 +190,15 @@ export function adminPage(nonce) {
   <p class="stats-note">信件数量按列表索引统计；打开次数由阅读端显示后上报，配置 Durable Object 时为<b>原子计数</b>（回退 KV 环境仍为近似值）。后台列表读取计数镜像，极端情况下可能短暂滞后，仅用于“只看一次”等次数限制，不作为精确审计依据。统计每次最多扫描 50 页（约 5 万条），超出会提示“未覆盖全部信件”。</p>
   <p class="stats-warn" id="statsWarn" role="status" hidden></p>
   <p class="stats-note" id="errorMetrics" aria-live="polite">今日接口异常计数（近似）：加载中…</p>
+
+  <section class="health" id="healthCard" aria-labelledby="healthTitle">
+    <div class="health-head">
+      <h2 id="healthTitle">运行健康 <span class="health-pill" id="healthPill" data-status="loading">加载中</span></h2>
+      <button class="btn ghost sm" id="healthRefresh" type="button">刷新健康状态</button>
+    </div>
+    <ul class="health-issues" id="healthIssues" aria-live="polite"></ul>
+    <p class="health-meta" id="healthMeta">等待总览数据…</p>
+  </section>
 
   <section class="panel" aria-label="筛选">
     <h2>筛选与搜索</h2>
@@ -529,6 +551,43 @@ export function adminPage(nonce) {
     runSearch();
   }
 
+  /* ---------- 运行健康 ---------- */
+  function renderHealth(h){
+    var pill = $('#healthPill'), list = $('#healthIssues'), meta = $('#healthMeta');
+    if (!h || !pill || !list || !meta) return;
+    var st = h.status === 'ok' ? 'ok' : h.status === 'down' ? 'down' : 'degraded';
+    pill.dataset.status = st;
+    pill.textContent = st === 'ok' ? '正常' : st === 'down' ? '不可用' : '需关注';
+    list.textContent = '';
+    (h.issues || []).forEach(function(it){
+      var li = document.createElement('li');
+      li.dataset.level = it.level || 'info';
+      var prefix = it.level === 'error' ? '异常：' : it.level === 'warn' ? '提醒：' : '说明：';
+      li.textContent = prefix + (it.message || it.code || '');
+      list.appendChild(li);
+    });
+    var ts = h.turnstile || {};
+    var tsText = ts.enabled ? 'Turnstile 已启用' : (ts.partial ? 'Turnstile 配置不完整（当前未启用）' : '当前未启用 Turnstile');
+    var c = h.counters || {};
+    var cText = c.bound ? (c.reachable ? 'DO 计数器正常' : 'DO 计数器不可达，已回退近似计数') : '未绑定 DO 计数器（近似计数）';
+    var idx = h.index || {};
+    var idxText = idx.available === false
+      ? '索引快照未生成（打开一次总览后生成）'
+      : '索引 metadata 最大 ' + (Number(idx.metaMaxBytes) || 0) + '/' + (Number(idx.metaBudget) || 1024) + ' 字节' +
+        (idx.metaMaxId ? '（记录 ' + idx.metaMaxId + '）' : '') + (idx.truncated ? ' · 扫描已截断' : '');
+    meta.textContent = [
+      tsText, cText, idxText,
+      '清理队列 ' + ((h.purge && h.purge.pending) || 0) + ' 项',
+      '版本 v' + (h.version || '')
+    ].join(' · ');
+  }
+  function loadHealth(){
+    return api('/admin/api/health').then(function(h){
+      renderHealth(h);
+      return h;
+    }).catch(function(e){ say('listMsg', '健康状态加载失败：' + errLabel(e), true); });
+  }
+
   /* ---------- 总览 ---------- */
   function loadStats(){
     var seq = ++state.statsSeq;
@@ -545,7 +604,7 @@ export function adminPage(nonce) {
           warns.push('统计未覆盖全部信件：本次只扫描了前 ' + (d.scannedPages || 50) + ' 页索引（上限约 5 万条），总数、未加密/已加密、风险与审核等数字可能偏少；规模更大时需改用独立计数器或迁移 D1。');
         }
         if (metaWarn) {
-          warns.push('索引 metadata 最大已到 ' + metaMax + '/' + metaBudget + ' 字节，接近 KV 单条 metadata 上限，请精简索引字段或把大字段移到独立 value。');
+          warns.push('索引 metadata 最大已到 ' + metaMax + '/' + metaBudget + ' 字节' + (d.indexMetaMaxId ? '（记录 ' + d.indexMetaMaxId + '）' : '') + '，接近 KV 单条 metadata 上限；超限时会先截断摘要、再清空姓名，必要时拒绝写入。');
         }
         sw.hidden = warns.length === 0;
         sw.textContent = warns.join(' ');
@@ -560,8 +619,12 @@ export function adminPage(nonce) {
         metricText += ' · 索引 metadata 最大 ' + (Number(d.indexMetaMaxBytes) || 0) + '/' + (Number(d.indexMetaBudget) || 1024) + ' 字节';
         metricText += d.viewsApproximate ? ' · 未绑定原子计数器，打开次数为近似值' : ' · 打开次数由 Durable Object 原子计数';
         if (d.pendingPurges) metricText += ' · 待重试清理 ' + d.pendingPurges + ' 项';
+        var ce = d.clientErrors || {};
+        var ckeys = Object.keys(ce).sort();
+        if (ckeys.length) metricText += ' · 客户端上报（近似）：' + ckeys.map(function(k){ return k + ' ×' + ce[k]; }).join('，');
         em.textContent = metricText;
       }
+      renderHealth(d.health);
       var box = $('#stats');
       box.textContent = '';
       var cards = [
@@ -1372,6 +1435,7 @@ export function adminPage(nonce) {
     }, 350);
   }
 
+  $('#healthRefresh').addEventListener('click', function(){ loadHealth(); });
   loadStats();
   loadList(null);
   loadAudit('', '');

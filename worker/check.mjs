@@ -170,10 +170,11 @@ ok(!/UPLOAD_TYPES\s*=\s*new Set\(/.test(app), '前端不应再用固定 MIME 白
 ok(app.includes('charCount') && worker.includes('[...cleanBody].length > MAX_BODY') && worker.includes('[...normalizeName(v)].length <= MAX_NAME'),
   '字数应按 Unicode 码点计数，emoji 不被 UTF-16 克扣');
 ok(!/id="letter"[^>]*maxlength=/.test(html), '正文 textarea 不应保留按 UTF-16 计数的原生 maxlength');
-ok(html.includes('rel="modulepreload"') && html.includes('js/art.js?v=') && html.includes('js/tree.js?v='),
-  '首页应为 art/tree 模块加 modulepreload');
-ok(app.includes("document.fonts.load('12px \"Fusion Pixel\"')") && app.includes('Promise.race') && app.includes('markBooted();\n  void fontReady'),
-  '首屏字体不应阻塞绘制，字体到达后再重绘');
+ok(html.includes('rel="modulepreload"') && html.includes('js/art.js?v=') && !html.includes('js/tree.js?v='),
+  '首页应只预加载首屏模块，tree.js 改为按需动态加载');
+ok(app.includes("document.fonts.load('12px \"Fusion Pixel\"')") && app.includes('Promise.race') &&
+  app.includes('document.fonts.ready') && app.includes('void fontReady') && app.includes("reportClientError('font_failed')"),
+  '首屏字体不应阻塞绘制，字体到达后再重绘并记录加载失败');
 ok(app.includes('--kb-inset') && app.includes('--vv-h') && app.includes('--vv-top') &&
   /var\(--kb-inset/.test(read('style.css')) && /var\(--vv-h/.test(read('style.css')),
   '分享密码框与解锁面板缺少软键盘避让');
@@ -201,7 +202,8 @@ ok(adminPageSrc.includes('role="alert"') && adminPageSrc.includes('retryAfter'),
 ok(worker.includes('function normalizeName') && worker.includes('out.to = normalizeName'), 'Worker 缺少名称空白规范化');
 ok(worker.includes('pendingOpens') && worker.includes('pendingOpens.get(id)'), 'Worker 打开计数缺少 isolate 内并发占位');
 ok(worker.includes('MAX_SCAN_PAGES') && worker.includes('scannedPages'), 'Worker 后台筛选分页缺少扫描上限与扫描段数返回');
-ok(worker.includes('viewsApproximate: !countersAvailable(env)'), 'Worker 统计缺少原子计数/回退近似标记');
+ok(worker.includes('viewsApproximate: !(countersBound && countersReachable)') && worker.includes('const countersBound = countersAvailable(env)') && worker.includes('probeCounters(env)'),
+  'Worker 统计缺少原子计数/DO 可达性/回退近似标记');
 ok(adminPageSrc.includes('配置 Durable Object 时为<b>原子计数</b>') && adminPageSrc.includes('不作为精确审计依据'), '后台页面缺少原子计数口径或审计提示');
 ok(read('privacy.html').includes('不作为精确审计依据') && !/密码|密文|加密信|解密/.test(read('privacy.html')),
   '隐私政策缺少近似计数口径或仍含信件密码/密文说明');
@@ -267,7 +269,8 @@ ok(worker.includes("p === '/robots.txt'") && read('robots.txt').includes('Disall
   '缺少 robots.txt 路由或规则');
 ok(worker.includes('async function validatePhoto') && worker.includes('inspectPng') && worker.includes('DecompressionStream') && worker.includes('inspectWebp'),
   '照片校验缺少 PNG CRC/解压或 WebP 结构校验');
-ok(worker.includes('viewsApproximate: !countersAvailable(env)'), '统计接口未按是否配置原子计数标记 viewsApproximate');
+ok(worker.includes('viewsApproximate: !(countersBound && countersReachable)') && worker.includes('viewsApproximate: !(countersBound && countersReachable)'),
+  '统计接口未按原子计数与 DO 可达性标记 viewsApproximate');
 ok(app.includes("DRAFT_KEY = 'shuxin-draft-v1'") && app.includes('sessionStorage.setItem(DRAFT_KEY') && app.includes('sessionStorage.removeItem(DRAFT_KEY)'),
   '前端缺少 sessionStorage 草稿持久化');
 ok(app.includes('function draftPayload') && app.includes('if (pass)') && app.includes('enc: 1, theme: state.theme'), '加密草稿应只保留封面主题与选项');
@@ -407,6 +410,36 @@ ok((html.match(/data-name="/g) || []).length >= 7 && read('style.css').includes(
   '主题色块缺少可见名称');
 ok(read('style.css').includes('.app[data-mode="read"] .card-box{top:47%}') &&
   /\.read-dock\{bottom:max\(72px/.test(read('style.css')), '桌面阅读纵向间距未收紧');
+
+// 第十三轮：运维健康/遥测/分类指标/照片与元数据加固/分享提示/缓存与按需加载
+ok(worker.includes('async function adminHealth') && worker.includes('function buildAdminHealth') &&
+  worker.includes('probeCounters') && worker.includes('indexMetaMaxId') && worker.includes('clientErrors') &&
+  worker.includes("turnstile_partial") && worker.includes("index_meta_over_budget"), 'Worker 缺少运行健康/DO 探针/metadata 预算告警');
+ok(worker.includes("p === '/admin/api/health'") && worker.includes('export function fitIndexMeta') &&
+  worker.includes('index_meta_overflow') && worker.includes('export function inspectWebp') &&
+  worker.includes("if (riffSize + 8 !== u8.length) return null") && worker.includes('firstPart < 1 || firstPart > size - 10'),
+  'Worker 缺少健康接口或 metadata/WebP 加固策略');
+ok(worker.includes('async function clientTelemetry') && worker.includes("p === '/api/telemetry'") &&
+  worker.includes("metric:client:") && worker.includes('CLIENT_METRIC_CODES') && worker.includes("view.invalid_id") &&
+  worker.includes("open.invalid_id") && worker.includes("revoke.forbidden"), 'Worker 缺少客户端上报或无效访问分类指标');
+const admin13 = read('worker/admin-page.js');
+ok(admin13.includes('id="healthCard"') && admin13.includes('id="healthRefresh"') && admin13.includes('function renderHealth') &&
+  admin13.includes('当前未启用 Turnstile') && admin13.includes('indexMetaMaxId') && admin13.includes('clientErrors'),
+  '后台缺少运行健康视图或 Turnstile 未启用提示');
+ok(html.includes('id="shareRisk"') && html.includes('id="updateBar"') && html.includes('id="updateBtn"') &&
+  !html.includes('js/tree.js?v=') && app.includes('function ensureFx') &&
+  app.includes("import('./tree.js?v=51')") && app.includes('function scheduleTreeLoad'),
+  '首页缺少分享前提示/更新条，或 tree.js 未改为按需加载');
+ok(app.includes('QUOTE_CACHE_KEY') && app.includes('readCachedQuote') && app.includes('flushTelemetry') &&
+  app.includes("fetch('/api/telemetry'") && app.includes('updatefound') && app.includes('unlock_failed') &&
+  app.includes('font_failed') && app.includes('long_link_fallback'), '前端缺少一言缓存/遥测/更新检测');
+ok(read('public/sw.js').includes('shuxin-v36') && read('public/sw.js').includes('OFFLINE_HTML') &&
+  read('public/sw.js').includes("statusText: 'offline'"), 'Service Worker 缺少离线降级');
+ok(read('privacy.html').includes('短代码计数') && read('privacy.html').includes('sessionStorage'),
+  '隐私说明缺少客户端上报或一言缓存口径');
+ok(read('style.css').includes('@media (min-width:640px) and (min-height:900px)') &&
+  read('style.css').includes('.app[data-mode="read"] .card-box{top:50%}') &&
+  read('style.css').includes('.read-dock{bottom:max(96px'), '高屏桌面阅读纵向节奏未进一步收紧');
 
 if (fails.length) {
   console.error('自检失败：');
