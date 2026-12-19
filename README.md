@@ -250,7 +250,7 @@ npm test               # Worker 单测（866 条断言，含第十五轮后台�
 npm run check          # 发版自检：版本号一致性、关键文件（含 package-lock.json 与 public/js 新模块）、前后端主题清单/文案一致、PWA manifest、SW 预缓存覆盖、安全头（含 COOP）、Wrangler 配置、第十四～十六轮工程断言
 npm run lint           # ESLint 9：Worker、public/js、Service Worker、E2E 与配置（未使用变量/空 catch/事件名/DOM 竞态等）
 npm run test:e2e       # Playwright（本地自动拉起 Turnstile mock 8788、Worker 8787、Turnstile Worker 8789）
-npm run monitor        # 线上持续健康检查（见上文，需 MONITOR_ADMIN_PASSWORD 才查后台运行健康）
+npm run monitor        # 线上持续健康检查（见上文，需 MONITOR_ADMIN_PASSWORD 才查后台运行健康；后台已加 Cloudflare Access，需同时配 CF_ACCESS_CLIENT_ID / CF_ACCESS_CLIENT_SECRET Service Token）
 npm run admin:hash -- '你的管理员密码'   # 生成带盐 PBKDF2 哈希
 ```
 
@@ -318,7 +318,7 @@ npm run admin:hash -- '你的管理员密码'   # 生成带盐 PBKDF2 哈希
 - 自动化：所有 workflow 都显式声明最小权限（普通 job 仅 `contents: read`，`preview.yml` 为评论另加 `pull-requests: write`）。
   - `.github/workflows/ci.yml`：push / PR 时跑 `npm run lint`（ESLint 9 flat config，覆盖 Worker、`public/js`、SW 与 E2E 脚本）、`npm test`、`npm run check`、版本门禁、`wrangler deploy --dry-run`，以及 Playwright E2E（`mobile-chromium` 390/360px + `desktop-chromium` 视觉基线，本地自动拉起 Turnstile mock 与两个 `wrangler dev`）。
   - `.github/workflows/deploy.yml`：push 到 main（或手动）时用 `CLOUDFLARE_API_TOKEN` / `CLOUDFLARE_ACCOUNT_ID` 部署，部署前跑 lint 与单测/自检，部署后自动冒烟。
-  - `.github/workflows/preview.yml`：PR 上 `wrangler versions upload --preview-alias --var PREVIEW_READONLY:1` 上传不切流量的预览版本；预览域（`*.workers.dev`）或 `PREVIEW_READONLY=1` 时所有非 GET/HEAD 的 `/api*`、`/admin/api*` 请求直接返回 `403 { "error": "preview_readonly" }` 和 `x-shuxin-preview: readonly`，预览页面不能创建/撤回/清理信件、写遥测或登录后台，不会污染生产 KV/DO；生产域 `caducous.indevs.in` 与本地 `localhost/127.0.0.1` 正常可写。
+  - `.github/workflows/preview.yml`：PR 上 `wrangler versions upload --config wrangler.preview.toml --preview-alias ...` 上传不切流量的预览版本，`LETTERS` 绑定独立预览 KV `shuxin-letters-preview` 并注入 `PREVIEW_READONLY=1`；预览域（`*.workers.dev`）或 `PREVIEW_READONLY=1` 时所有非 GET/HEAD 的 `/api*`、`/admin/api*` 请求直接返回 `403 { "error": "preview_readonly" }` 和 `x-shuxin-preview: readonly`，预览页面不能创建/撤回/清理信件、写遥测或登录后台，不会污染生产 KV/DO；生产域 `caducous.indevs.in` 与本地 `localhost/127.0.0.1` 正常可写。
   - `.github/workflows/backup.yml`：每周日 UTC 03:17 自动备份生产 KV 并加密上传（见下节）。
   - `.github/workflows/monitor.yml`：每 30 分钟运行 `worker/monitor.mjs` 持续检查线上健康（见下节）。
   - `.github/workflows/rollback.yml`：按版本 ID 一键回滚并冒烟。
@@ -340,8 +340,11 @@ npm run admin:hash -- '你的管理员密码'   # 生成带盐 PBKDF2 哈希
 
 - `worker/monitor.mjs`（`npm run monitor`，`.github/workflows/monitor.yml` 每 30 分钟跑一次）会：检查 `GET /api/health` 的 HTTP 状态、`kv`、`counters` 与线上/仓库版本一致；检查 `GET /api/config` 版本一致；检查首页可访问；如配置了 `MONITOR_ADMIN_PASSWORD`（或 `ADMIN_PASSWORD`）Secret，则登录后台并请求 `GET /admin/api/health`，要求 `status === 'ok'` 且 `issues` 为空——把 `counters_degraded`、`index_meta_near_budget`/`index_meta_over_budget`、`index_scale_near_limit`、`index_scan_truncated`、`purge_backlog`、错误/遥测突增、Turnstile 未启用或半配置都纳入失败输出；失败时退出码 1，workflow 变红触发通知并在 step summary 列出告警项。后台健康页的手动巡检可继续使用。
 - KV 索引扩容阈值：`worker/index.js` 定义 `INDEX_SCALE_WARN = 40000`。后台总览/健康快照会统计已扫描信件量 `letterCount`（来自快照 `total`）并随 `health.index` 返回 `letterCount` 与 `scaleWarnAt`；达到阈值时后台健康产生 `index_scale_near_limit` 告警（含“迁移 D1 或 Durable Object 有序索引”建议），`renderHealth` 的索引行也会显示“已扫描约 N 封”。当前列表/统计/导出仍依赖 KV prefix list 与游标分页（`scanCapped` / `scannedPages` / `truncated` 标记继续保留），长期方案是迁移 D1 或 DO 有序索引。
-- Cloudflare WAF 与后台访问策略（控制台侧建议，应用层限流之外的第二道防线）：公开传播后在 Zone → Security → WAF 自定义规则/速率限制中对 `POST /api/letters`（如每 IP 每分钟 10 次、每小时 30 次）、`POST /api/letters/:id/opened`（每 IP 每分钟 60 次）、`POST /admin/api/login`（每 IP 每分钟 5 次并直接 block 超过阈值）配置速率规则；对 `/admin`、`/admin/*`、`/admin/api/*` 叠加 Cloudflare Access / IP 白名单或仅允许管理员所在地区；对异常 UA、空 UA、已知爬虫/扫描器指纹做挑战或拦截。Worker 内已有创建 IP 小时限流、打开上报 IP 分钟限流与登录失败锁定，但属于应用层基础防护；WAF 规则需在 Cloudflare 控制台/API 配置，仓库无法单独完成。
-- 多环境绑定分离（部署建议）：仓库提交的 `wrangler.toml` 中 `account_id` 与 KV namespace ID 仅作为本地开发默认绑定，不代表生产唯一值。多环境（生产 / 预览 / 恢复演练）部署时建议：用 GitHub Environments 或 Variables 分别保存 `CLOUDFLARE_ACCOUNT_ID`、`KV_NAMESPACE_ID`（备份 workflow 已支持 `secrets.KV_NAMESPACE_ID || vars.KV_NAMESPACE_ID`）；预览环境创建独立 KV namespace 并通过 `wrangler versions upload` 的绑定/独立环境配置注入，恢复演练始终指向隔离 namespace；本地通过 `--env`/临时配置或环境变量覆盖，避免 Account ID / KV ID 在环境之间混用。仓库默认值只用于本地 `wrangler dev` 与单测模拟。
+- Cloudflare WAF 与后台访问策略（已配置）：当前 Zone 为 Free 套餐，速率限制阶段只允许 1 条规则且周期/缓解时间只能是 10 秒（`period: 10`、`mitigation_timeout: 10`）。唯一规则 `shuxin: leaked credential check + POST /api/letters & /admin/api/login flood limit (5/10s per IP)` 在保留原有泄漏凭据检查的同时，对 `POST /api/letters` 与 `POST /admin/api/login` 合计限制每 IP 每 10 秒 5 次，超过直接 block 10 秒；`POST /api/letters/:id/opened` 仍依赖 Worker 内 Durable Object 的原子限流（每 IP 每分钟 30 次），创建另有每 IP 每小时 15 封的 Worker 限流，登录失败 5 次锁 15 分钟。升级付费套餐后可把三个端点拆成独立规则并放宽窗口。
+- Cloudflare Access 后台保护（已配置）：Access 应用 `shuxin admin panel` 保护 `caducous.indevs.in/admin`（同时覆盖 `/admin/*` 与 `/admin/api/*`），策略只允许账号邮箱 `2724959306@qq.com` 通过内置 One-time PIN 邮箱验证，会话 24 小时；未登录访问 `/admin` 或 `/admin/api/*` 会 302 跳转到 `xj34.cloudflareaccess.com`。自动化监控若需检查后台健康，要在 Zero Trust → Access → Service Auth 创建 Service Token 并加入该应用策略，然后在监控环境变量配置 `CF_ACCESS_CLIENT_ID` / `CF_ACCESS_CLIENT_SECRET`（`worker/monitor.mjs` 已支持并会在被 Access 拦截时给出明确提示）。
+- 多环境 KV 隔离（已配置）：生产 `LETTERS` = `b5fdd394bfea4afabb7cc1179b10a6fb`（`shuxin-letters`）；预览专用 `994def0cfbba46e198b0ff3421a4dd7d`（`shuxin-letters-preview`，由 `wrangler.preview.toml` 绑定并注入 `PREVIEW_READONLY=1`，`preview.yml` 使用 `--config wrangler.preview.toml` 上传版本）；恢复演练专用 `5e129d949c1d45649b99843655e1e51c`（`shuxin-letters-restore`，只用于 `backup.mjs restore` 演练，禁止指向生产 namespace）。预览版本只读中间件已在本地预览配置与单测验证（写接口 403 `preview_readonly`），隔离版本通过 Cloudflare API 核对绑定为预览 KV。
+- Cloudflare 账号域名设置核对：Bot Fight Mode 与 JavaScript Detections 均保持关闭（`fight_mode: false`、`enable_js: false`）；Worker Secret 名称包含 `ADMIN_PASSWORD_HASH`、`ADMIN_SESSION_SECRET`、`TURNSTILE_SECRET`（Secret 值不可也不应通过 API 读取，按交接记录线上哈希已是 PBKDF2-SHA256 ≤ 10 万次迭代）。
+- 多环境绑定分离（已配置）：生产 `wrangler.toml` 绑定 `shuxin-letters`（`b5fdd394bfea4afabb7cc1179b10a6fb`）；预览使用 `wrangler.preview.toml` 绑定 `shuxin-letters-preview`（`994def0cfbba46e198b0ff3421a4dd7d`）并注入 `PREVIEW_READONLY=1`；恢复演练使用 `shuxin-letters-restore`（`5e129d949c1d45649b99843655e1e51c`），演练时把 `KV_NAMESPACE_ID` 指向它而不是生产 ID。备份 workflow 继续从 `secrets.KV_NAMESPACE_ID || vars.KV_NAMESPACE_ID` 取生产 ID；预览上传不切生产流量、不改生产绑定。
 
 ### 第十轮：审查清单修复
 

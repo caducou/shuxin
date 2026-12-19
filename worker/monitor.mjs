@@ -14,6 +14,13 @@ const base = (process.argv[2] || process.env.MONITOR_URL || 'https://caducous.in
 const html = readFileSync(join(root, 'public/index.html'), 'utf8');
 const localVersion = (/(?:style\.css|js\/app\.js)\?v=(\d+)/.exec(html) || [])[1] || '';
 const adminPassword = process.env.MONITOR_ADMIN_PASSWORD || process.env.ADMIN_PASSWORD || '';
+// 后台 /admin* 已由 Cloudflare Access 保护（邮箱一次性验证）；自动化检查需配置 Access Service Token。
+// 在 Cloudflare Zero Trust → Access → Service Auth 创建 Token，并把它加入后台 Access 应用的 Bypass/Allow 策略。
+const accessClientId = process.env.CF_ACCESS_CLIENT_ID || '';
+const accessClientSecret = process.env.CF_ACCESS_CLIENT_SECRET || '';
+const accessHeaders = (accessClientId && accessClientSecret)
+  ? { 'CF-Access-Client-Id': accessClientId, 'CF-Access-Client-Secret': accessClientSecret }
+  : {};
 const failures = [];
 const notes = [];
 const ok = (cond, passMsg, failMsg) => { if (cond) notes.push('ok ' + passMsg); else failures.push(failMsg); };
@@ -61,9 +68,14 @@ async function main() {
     try {
       const login = await request('/admin/api/login', {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers: { ...accessHeaders, 'content-type': 'application/json' },
         body: JSON.stringify({ password: adminPassword }),
       }, 12000);
+      if (String(login.res.url || '').includes('cloudflareaccess.com') || /<html/i.test(login.text.slice(0, 200))) {
+        failures.push(accessHeaders
+          ? '后台登录被 Cloudflare Access 拦截：请确认 Service Token 已加入 Access 应用策略'
+          : '后台 /admin* 已由 Cloudflare Access 保护：请配置 CF_ACCESS_CLIENT_ID / CF_ACCESS_CLIENT_SECRET（Service Token）');
+      } else {
       const setCookies = typeof login.res.headers.getSetCookie === 'function'
         ? login.res.headers.getSetCookie()
         : [login.res.headers.get('set-cookie') || ''];
@@ -71,7 +83,7 @@ async function main() {
       if (login.res.status !== 200 || !cookie) {
         failures.push(`后台登录失败：HTTP ${login.res.status} ${login.text.slice(0, 160)}`);
       } else {
-        const ah = await request('/admin/api/health', { headers: { cookie } }, 12000);
+        const ah = await request('/admin/api/health', { headers: { ...accessHeaders, cookie } }, 12000);
         const body = ah.json || {};
         const issues = Array.isArray(body.issues) ? body.issues : [];
         ok(ah.res.status === 200 && body.status === 'ok' && issues.length === 0,
@@ -79,6 +91,7 @@ async function main() {
           `后台运行健康异常：status=${body.status || ah.res.status}；` +
             issues.map(i => `[${i.level}] ${i.code}: ${i.message}`).join('；'));
         for (const i of issues) notes.push(`issue [${i.level}] ${i.code}: ${i.message}`);
+      }
       }
     } catch (err) {
       failures.push('后台健康检查请求失败/超时：' + (err && err.message));

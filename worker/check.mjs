@@ -467,8 +467,11 @@ for (const wf of ['deploy.yml', 'rollback.yml', 'backup.yml', 'monitor.yml']) {
   ok(src.includes('permissions:') && src.includes('contents: read'), `.github/workflows/${wf} 缺少最小权限`);
 }
 const pv14 = read('.github/workflows/preview.yml');
-ok(pv14.includes('pull-requests: write') && pv14.includes('contents: read') && pv14.includes('PREVIEW_READONLY:1'),
-  'preview.yml 缺少最小权限或预览只读变量');
+const pvCfg14 = read('wrangler.preview.toml');
+ok(pv14.includes('pull-requests: write') && pv14.includes('contents: read') && pv14.includes('wrangler.preview.toml') &&
+  pvCfg14.includes('PREVIEW_READONLY = "1"') && pvCfg14.includes('994def0cfbba46e198b0ff3421a4dd7d') &&
+  !pvCfg14.includes('b5fdd394bfea4afabb7cc1179b10a6fb'),
+  'preview.yml / wrangler.preview.toml 缺少最小权限、预览只读变量或独立预览 KV 绑定');
 ok(existsSync(join(root, 'eslint.config.mjs')) && existsSync(join(root, 'playwright.config.mjs')) &&
   existsSync(join(root, 'tests/e2e/flows.spec.mjs')) && existsSync(join(root, 'tests/e2e/a11y.spec.mjs')) &&
   existsSync(join(root, 'tests/e2e/pwa.spec.mjs')) && existsSync(join(root, 'tests/e2e/visual.spec.mjs')) &&

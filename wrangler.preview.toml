@@ -1,0 +1,29 @@
+# 预览环境专用配置：与 wrangler.toml 同名的 Worker，但 LETTERS 绑定到独立 KV
+# （shuxin-letters-preview），并强制 PREVIEW_READONLY=1。
+# 用于 .github/workflows/preview.yml 的 `wrangler versions upload --config wrangler.preview.toml`，
+# 不会影响生产部署（wrangler deploy 默认读取 wrangler.toml）。
+name = "shuxin"
+main = "worker/index.js"
+compatibility_date = "2025-09-01"
+account_id = "79f718ec939e3c6f3be2d8be28f959f7"
+
+[assets]
+directory = "public"
+binding = "ASSETS"
+
+[[kv_namespaces]]
+binding = "LETTERS"
+id = "994def0cfbba46e198b0ff3421a4dd7d"
+
+[[durable_objects.bindings]]
+name = "COUNTERS"
+class_name = "Counters"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Counters"]
+
+[vars]
+RATE_LIMIT = "15"
+PREVIEW_READONLY = "1"
+TURNSTILE_SITE_KEY = "0x4AAAAAAG2vNWtBer_f28Me"
