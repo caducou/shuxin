@@ -197,6 +197,7 @@ export function adminPage(nonce) {
           <option value="maple">枫红</option>
           <option value="snow">雪林</option>
           <option value="wave">海浪</option>
+          <option value="custom">自定义</option>
         </select>
       </label>
       <label>是否加密
@@ -375,7 +376,7 @@ export function adminPage(nonce) {
     s = String(s == null ? '' : s);
     return s.length > n ? s.slice(0, n) + '…' : s;
   }
-  var THEME = { leaves:'绿叶', petals:'粉樱', ginkgo:'银杏', maple:'枫红', snow:'雪林', wave:'海浪' };
+  var THEME = { leaves:'绿叶', petals:'粉樱', ginkgo:'银杏', maple:'枫红', snow:'雪林', wave:'海浪', custom:'自定义' };
   var STATUS = { normal:'正常', revoked:'已撤回', expired:'已过期', limit:'超限' };
   var RISK = { none:'无', low:'低', medium:'中', high:'高' };
   var ACTION = {

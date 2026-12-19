@@ -1,5 +1,5 @@
-import { CARD, byId, paintCover, paintSwatch, paintPaper, pixelatePhoto } from './art.js?v=46';
-import { Fx, clamp, lerp } from './tree.js?v=46';
+import { CARD, byId, paintCover, paintSwatch, paintPaper, pixelatePhoto } from './art.js?v=47';
+import { Fx, clamp, lerp } from './tree.js?v=47';
 
 const $ = s => document.querySelector(s);
 const app = $('#app');
@@ -521,7 +521,7 @@ function paintAll() {
     paintCover(frontArt, theme);
   }
   frontArt.setAttribute('aria-label', state.photo ? '信的封面，附上的照片' : '信的封面');
-  paintPaper(paperArt, theme);
+  paintPaper(paperArt, theme, { photo: state.photo ? state.photo.canvas : null });
   document.querySelectorAll('.swatch[data-theme]').forEach(btn => {
     btn.setAttribute('aria-pressed', String(!state.photo && btn.dataset.theme === state.theme));
   });
@@ -1101,8 +1101,8 @@ async function commit() {
   card.style.opacity = '0';
   // 卡片落进碎纸机、碎成像素、堆成小丘、从丘里长成树
   try {
-    await fx.shred({ rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height }, source: shot, theme: byId(state.theme), seed: Date.now() % 9999 });
-    await fx.grow({ theme: byId(state.theme), seed: Date.now() % 9973, photo: state.photo ? state.photo.canvas : null, fromHeap: true });
+    await fx.shred({ rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height }, source: shot, theme: byId(state.theme), seed: randomSeed() });
+    await fx.grow({ theme: byId(state.theme), seed: randomSeed(), photo: state.photo ? state.photo.canvas : null, fromHeap: true });
   } catch (err) {
     recoverFromCommit();
     return;
@@ -1947,7 +1947,8 @@ async function growReader() {
   // 横屏时卡片被摆在偏左的位置，树也要跟着挪，否则树在中间、卡片在左边
   const landscape = window.innerWidth > window.innerHeight && window.innerHeight < 560;
   const bx = landscape ? window.innerWidth * .32 : window.innerWidth / 2;
-  await fx.grow({ theme: th, seed: 4242 + th.id.length * 17, baseX: bx, baseY: window.innerHeight * .93, photo: state.photo ? state.photo.canvas : null });
+  // 每次打开/再长一次都用新的种子，树形在受控范围内随机变化
+  await fx.grow({ theme: th, seed: randomSeed(), baseX: bx, baseY: window.innerHeight * .93, photo: state.photo ? state.photo.canvas : null });
   resetDrag();
   cancelTilt();
   card.classList.remove('gone');
@@ -2371,6 +2372,15 @@ window.addEventListener('pagehide', () => {
 document.addEventListener('visibilitychange', () => {
   if (document.hidden && draftTimer && state.mode === 'compose' && !state.remote) saveDraft();
 });
+
+/* 树形随机种子：每次撕开/再长都不同，配合 tree.js 里的受控树形参数，既随机又保持端正 */
+function randomSeed() {
+  try {
+    const buf = new Uint32Array(1);
+    crypto.getRandomValues(buf);
+    return (buf[0] % 1000000) + 1;
+  } catch { return ((Math.random() * 1000000) | 0) + 1; }
+}
 
 /* 顶部字标右侧的一句一言（hitokoto.cn 公开接口）：纯装饰，请求失败就保持空白，不阻塞启动。
    短句放得下就静态显示；超出可用宽度时复制一份首尾相接，匀速向左循环滚动。 */

@@ -445,7 +445,9 @@ export function paintPaper(canvas, theme, opts = {}) {
   const ctx = canvas.getContext('2d');
   ctx.clearRect(0, 0, w, h);
   const pp = theme.paper;
-  const plain = theme.kind === 'snow' || theme.kind === 'wave' || opts.plain;
+  const plain = !!opts.plain;
+  // 自定义照片：边缘装饰用照片本身的像素颜色来拼，而不是固定的季节花纹
+  const photo = opts.photo && opts.photo.width && opts.photo.height ? opts.photo : null;
 
   // 纸底
   ctx.fillStyle = pp.bg;
@@ -464,7 +466,10 @@ export function paintPaper(canvas, theme, opts = {}) {
   ctx.fillStyle = g;
   ctx.fillRect(0, 0, w, h);
 
-  if (!plain) drawBorder(ctx, theme, R);
+  if (!plain) {
+    if (photo) drawPhotoBorder(ctx, theme, R, photo);
+    else drawBorder(ctx, theme, R);
+  }
 
   // 标题
   ctx.save();
@@ -483,6 +488,8 @@ export function paintPaper(canvas, theme, opts = {}) {
     if (theme.motif === 'petal') flower(ctx, x, y, pp.mid, pp.ink, R);
     else if (theme.motif === 'ginkgo') ginkgo(ctx, x, y, pp.mid, pp.ink, R);
     else if (theme.motif === 'maple') maple(ctx, x, y, pp.mid, pp.ink, R);
+    else if (theme.motif === 'snow') snowflake(ctx, x, y, pp.mid, pp.ink, R, false);
+    else if (theme.motif === 'wave') shell(ctx, x, y, pp.mid, pp.ink, R);
     else leaf(ctx, x, y, 2, pp.mid, pp.ink, R);
   };
   orn((w / 2 - tw / 2 - 30) / 2, (CARD.headerY + 2) / 2);
@@ -509,8 +516,16 @@ export function paintPaper(canvas, theme, opts = {}) {
   return canvas;
 }
 
-/* 边框：沿四边随机长叶子，角落更密 */
+/* 边框入口：四个季节主题沿用叶子/花瓣/银杏/枫叶边框；雪林与海浪使用专属装饰；
+   用户上传照片时用照片像素颜色拼出边缘装饰。 */
 function drawBorder(ctx, theme, R) {
+  if (theme.motif === 'snow') return drawSnowBorder(ctx, theme, R);
+  if (theme.motif === 'wave') return drawWaveBorder(ctx, theme, R);
+  return drawStandardBorder(ctx, theme, R);
+}
+
+/* 边框：沿四边随机长叶子，角落更密 */
+function drawStandardBorder(ctx, theme, R) {
   const pp = theme.paper;
   const { w, h } = CARD;
   const cell = 2, cols = w / cell, rows = h / cell;
@@ -572,6 +587,323 @@ function drawBorder(ctx, theme, R) {
       else if (motif === 'ginkgo') ginkgo(ctx, x, y, shade[1 + (i % 3)], pp.ink, R);
       else if (motif === 'maple') maple(ctx, x, y, shade[1 + (i % 3)], pp.ink, R);
       else leaf(ctx, x, y, 1 + (i % 2), shade[1 + (i % 3)], pp.ink, R);
+    }
+  });
+}
+
+/* ---------- 雪林 / 海浪 / 自定义照片的信纸边框 ---------- */
+const SNOWFLAKE = [
+  '...b...',
+  'a..b..a',
+  '.a.b.a.',
+  '..bbb..',
+  '.a.b.a.',
+  'a..b..a',
+  '...b...',
+];
+const SNOWFLAKE_SMALL = [
+  '..b..',
+  'a.b.a',
+  '.bbb.',
+  'a.b.a',
+  '..b..',
+];
+const SHELL = [
+  '..b..',
+  '.bab.',
+  'baaab',
+  'baaab',
+  '.bbb.',
+];
+const FOAM = [
+  '.aaa.',
+  'a...a',
+  'a...a',
+  '.aaa.',
+];
+const DROP = [
+  '.b.',
+  'bab',
+  '.b.',
+];
+
+function snowflake(ctx, x, y, c, ink, R, big) {
+  stamp(ctx, big ? SNOWFLAKE : SNOWFLAKE_SMALL, x, y, c, ink, R, 1);
+  if (big) pxCell(ctx, x + 3, y + 3, '#ffffff', 2);
+}
+function shell(ctx, x, y, c, ink, R) {
+  stamp(ctx, SHELL, x, y, c, ink, R, 1);
+  pxCell(ctx, x + 2, y + 1, rgba(ink, .35), 2);
+}
+function foamRing(ctx, x, y, c, ink, R) {
+  stamp(ctx, FOAM, x, y, c, ink, R, 1);
+}
+function drop(ctx, x, y, c, ink, R) {
+  stamp(ctx, DROP, x, y, c, ink, R, 1);
+}
+
+/* 雪林：冷色边缘、霜枝、雪花与雪屑，角落堆得更厚 */
+function drawSnowBorder(ctx, theme, R) {
+  const pp = theme.paper;
+  const { w, h } = CARD;
+  const cell = 2, cols = w / cell, rows = h / cell;
+  const band = 10;
+  const shade = [pp.pale, pp.lite, pp.mid, pp.mid, pp.ink];
+
+  // 霜枝：比叶子边框的枝条更直、更淡
+  ctx.fillStyle = rgba(pp.mid, .42);
+  const twig = (x0, y0, x1, y1, amp) => {
+    const n = 58;
+    for (let i = 0; i <= n; i++) {
+      const t = i / n;
+      const x = lerp(x0, x1, t) + Math.sin(t * 7.1) * amp;
+      const y = lerp(y0, y1, t) + Math.cos(t * 6.3) * amp;
+      ctx.fillRect(Math.round(x / cell) * cell, Math.round(y / cell) * cell, cell, cell);
+    }
+  };
+  twig(6, 6, w - 6, 6, 2);
+  twig(6, 8, 6, h - 8, 2);
+  twig(w - 6, 8, w - 6, h - 8, 2);
+  twig(8, h - 6, w - 8, h - 6, 2);
+
+  // 贴边的一圈薄雪与冰晶像素
+  for (let y = 0; y < rows; y++) {
+    for (let x = 0; x < cols; x++) {
+      const d = Math.min(x, y, cols - 1 - x, rows - 1 - y);
+      if (d > 5) continue;
+      const p = d === 0 ? .88 : d === 1 ? .72 : d === 2 ? .55 : d === 3 ? .38 : d === 4 ? .2 : .09;
+      if (R() > p) continue;
+      ctx.fillStyle = d < 2 ? shade[3] : d < 3 ? shade[2] : d < 5 ? shade[1] : shade[0];
+      ctx.fillRect(x * cell, y * cell, cell, cell);
+    }
+  }
+
+  // 雪花、雪屑与小冰棱
+  for (let k = 0; k < 185; k++) {
+    const edge = Math.floor(R() * 4);
+    const depth = Math.pow(R(), 1.7) * band;
+    let cx, cy;
+    if (edge === 0) { cx = R() * cols; cy = depth; }
+    else if (edge === 1) { cx = cols - depth; cy = R() * rows; }
+    else if (edge === 2) { cx = R() * cols; cy = rows - depth; }
+    else { cx = depth; cy = R() * rows; }
+    const pick = R();
+    const c = shade[1 + Math.floor(R() * 3)];
+    if (pick < .42) snowflake(ctx, cx, cy, c, pp.ink, R, R() < .38);
+    else if (pick < .68) {
+      // 两颗并在一起的雪粒
+      ctx.fillStyle = R() < .5 ? '#ffffff' : shade[0];
+      const n = 1 + Math.floor(R() * 3);
+      for (let i = 0; i < n; i++) {
+        ctx.fillRect(Math.round((cx + (R() - .5) * 3) * cell), Math.round((cy + (R() - .5) * 2) * cell), cell, cell);
+      }
+    } else if (pick < .86) {
+      // 短冰棱
+      ctx.fillStyle = R() < .5 ? '#ffffff' : shade[1];
+      const len = 2 + Math.floor(R() * 2);
+      for (let i = 0; i < len; i++) {
+        ctx.fillRect(Math.round(cx * cell + i * cell), Math.round(cy * cell + (i % 2) * cell), cell, cell);
+      }
+    } else {
+      drop(ctx, cx, cy, c, pp.ink, R);
+    }
+  }
+
+  // 四角的雪簇：雪花更密一点，角落更饱满
+  [[2, 2.5], [cols - 8, 2], [2, rows - 8], [cols - 8, rows - 8]].forEach(([cx, cy], idx) => {
+    for (let i = 0; i < 9; i++) {
+      const x = cx + 1 + (R() - .5) * 9, y = cy + 1 + (R() - .5) * 9;
+      const c = shade[1 + (i % 3)];
+      if (i % 3 === 0) snowflake(ctx, x, y, c, pp.ink, R, true);
+      else if (i % 3 === 1) snowflake(ctx, x, y, c, pp.ink, R, false);
+      else {
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(Math.round(x * cell), Math.round(y * cell), cell, cell);
+        ctx.fillRect(Math.round(x * cell) + cell, Math.round(y * cell), cell, cell);
+      }
+    }
+  });
+}
+
+/* 海浪：双层波纹边线、浪花泡沫、贝壳与水珠 */
+function drawWaveBorder(ctx, theme, R) {
+  const pp = theme.paper;
+  const { w, h } = CARD;
+  const cell = 2, cols = w / cell, rows = h / cell;
+  const band = 10;
+  const shade = [pp.pale, pp.lite, pp.mid, pp.mid, pp.ink];
+
+  // 贴边的波纹线
+  const waveLine = (x0, y0, x1, y1, phase, amp, color) => {
+    ctx.fillStyle = color;
+    const n = 120;
+    for (let i = 0; i <= n; i++) {
+      const t = i / n;
+      let x = lerp(x0, x1, t), y = lerp(y0, y1, t);
+      if (y0 === y1) y += Math.sin(t * 26 + phase) * amp;
+      else x += Math.sin(t * 26 + phase) * amp;
+      ctx.fillRect(Math.round(x / cell) * cell, Math.round(y / cell) * cell, cell, cell);
+    }
+  };
+  waveLine(4, 6, w - 4, 6, 0, 2.2, rgba(pp.mid, .5));
+  waveLine(4, 8, w - 4, 8, 1.7, 2.2, rgba(pp.lite, .55));
+  waveLine(5, 10, 5, h - 10, .7, 2.2, rgba(pp.mid, .5));
+  waveLine(7, 10, 7, h - 10, 2.2, 2.2, rgba(pp.lite, .55));
+  waveLine(w - 5, 10, w - 5, h - 10, 2.4, 2.2, rgba(pp.mid, .5));
+  waveLine(w - 7, 10, w - 7, h - 10, .9, 2.2, rgba(pp.lite, .55));
+  waveLine(4, h - 6, w - 4, h - 6, 1.1, 2.2, rgba(pp.mid, .5));
+  waveLine(4, h - 8, w - 4, h - 8, 2.8, 2.2, rgba(pp.lite, .55));
+
+  // 边缘浪花带：外深内浅
+  for (let y = 0; y < rows; y++) {
+    for (let x = 0; x < cols; x++) {
+      const d = Math.min(x, y, cols - 1 - x, rows - 1 - y);
+      if (d > 5) continue;
+      const p = d === 0 ? .86 : d === 1 ? .68 : d === 2 ? .5 : d === 3 ? .34 : d === 4 ? .18 : .08;
+      if (R() > p) continue;
+      ctx.fillStyle = R() < .1 ? '#ffffff' : (d < 2 ? shade[3] : d < 3 ? shade[2] : d < 5 ? shade[1] : shade[0]);
+      ctx.fillRect(x * cell, y * cell, cell, cell);
+    }
+  }
+
+  // 贝壳、泡沫环、水珠和小浪
+  for (let k = 0; k < 175; k++) {
+    const edge = Math.floor(R() * 4);
+    const depth = Math.pow(R(), 1.7) * band;
+    let cx, cy;
+    if (edge === 0) { cx = R() * cols; cy = depth; }
+    else if (edge === 1) { cx = cols - depth; cy = R() * rows; }
+    else if (edge === 2) { cx = R() * cols; cy = rows - depth; }
+    else { cx = depth; cy = R() * rows; }
+    const pick = R();
+    const c = shade[1 + Math.floor(R() * 3)];
+    if (pick < .28) shell(ctx, cx, cy, c, pp.ink, R);
+    else if (pick < .55) foamRing(ctx, cx, cy, R() < .5 ? '#ffffff' : shade[0], pp.ink, R);
+    else if (pick < .78) drop(ctx, cx, cy, c, pp.ink, R);
+    else {
+      // 小浪：三四个浅色像素搭出弧线
+      ctx.fillStyle = R() < .5 ? '#ffffff' : shade[2];
+      const n = 3 + Math.floor(R() * 3);
+      for (let i = 0; i < n; i++) {
+        const dx = R() < .5 ? i : -i;
+        ctx.fillRect(Math.round((cx + dx) * cell), Math.round((cy + Math.abs(i - 1) * .35) * cell), cell, cell);
+      }
+    }
+  }
+
+  // 四角贝壳与泡沫簇
+  [[2, 2.5], [cols - 7, 2], [2, rows - 8], [cols - 7, rows - 7]].forEach(([cx, cy]) => {
+    for (let i = 0; i < 9; i++) {
+      const x = cx + 1 + (R() - .5) * 9, y = cy + 1 + (R() - .5) * 9;
+      const c = shade[1 + (i % 3)];
+      if (i % 3 === 0) shell(ctx, x, y, c, pp.ink, R);
+      else if (i % 3 === 1) foamRing(ctx, x, y, R() < .5 ? '#ffffff' : shade[1], pp.ink, R);
+      else drop(ctx, x, y, c, pp.ink, R);
+    }
+  });
+}
+
+function rgbToHex(r, g, b) {
+  return '#' + [r, g, b].map(v => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0')).join('');
+}
+
+/* 自定义照片：沿四边把照片像素按位置铺成一小圈拼贴，再用同色像素叶片/小花做点缀，
+   让内页边缘装饰和用户自己上传的照片是同一套颜色。 */
+function drawPhotoBorder(ctx, theme, R, photo) {
+  const pp = theme.paper;
+  const { w, h } = CARD;
+  const cell = 2, cols = w / cell, rows = h / cell;
+  const band = 10;
+
+  let data;
+  try {
+    const pw = photo.width, ph = photo.height;
+    const pd = photo.getContext('2d').getImageData(0, 0, pw, ph).data;
+    data = { w: pw, h: ph, d: pd };
+  } catch {
+    return drawStandardBorder(ctx, theme, R);
+  }
+  const sample = (u, v) => {
+    const x = Math.max(0, Math.min(data.w - 1, Math.round(u * (data.w - 1))));
+    const y = Math.max(0, Math.min(data.h - 1, Math.round(v * (data.h - 1))));
+    const o = (y * data.w + x) * 4;
+    return rgbToHex(data.d[o], data.d[o + 1], data.d[o + 2]);
+  };
+
+  // 枝条用纸的墨色轻轻勾一层，避免照片颜色太花时边缘散掉
+  ctx.fillStyle = rgba(pp.ink, .28);
+  const vine = (x0, y0, x1, y1, amp) => {
+    const n = 60;
+    for (let i = 0; i <= n; i++) {
+      const t = i / n;
+      const x = lerp(x0, x1, t) + Math.sin(t * 9.1) * amp;
+      const y = lerp(y0, y1, t) + Math.cos(t * 7.3) * amp;
+      ctx.fillRect(Math.round(x / cell) * cell, Math.round(y / cell) * cell, cell, cell);
+    }
+  };
+  vine(6, 6, w - 6, 6, 2.5);
+  vine(6, 8, 6, h - 8, 2.5);
+  vine(w - 6, 8, w - 6, h - 8, 2.5);
+  vine(8, h - 6, w - 8, h - 6, 2.5);
+
+  // 贴边像素带：直接取照片对应位置的像素，铺成 2×2 的拼贴边
+  for (let y = 0; y < rows; y++) {
+    for (let x = 0; x < cols; x++) {
+      const d = Math.min(x, y, cols - 1 - x, rows - 1 - y);
+      if (d > 5) continue;
+      const p = d === 0 ? .88 : d === 1 ? .68 : d === 2 ? .46 : d === 3 ? .3 : d === 4 ? .16 : .07;
+      if (R() > p) continue;
+      const c = sample(x / cols, y / rows);
+      ctx.fillStyle = c;
+      ctx.fillRect(x * cell, y * cell, cell, cell);
+    }
+  }
+
+  // 用照片像素颜色做叶片、小花与小块拼贴
+  for (let k = 0; k < 180; k++) {
+    const edge = Math.floor(R() * 4);
+    const depth = Math.pow(R(), 1.7) * band;
+    let cx, cy;
+    if (edge === 0) { cx = R() * cols; cy = depth; }
+    else if (edge === 1) { cx = cols - depth; cy = R() * rows; }
+    else if (edge === 2) { cx = R() * cols; cy = rows - depth; }
+    else { cx = depth; cy = R() * rows; }
+    const c = sample(cx / cols, cy / rows);
+    const pick = R();
+    if (pick < .18) {
+      // 一小块照片像素拼贴（保留照片原本的相邻像素）
+      const gx = Math.round(cx), gy = Math.round(cy);
+      const rw = 2 + Math.floor(R() * 3), rh = 2 + Math.floor(R() * 2);
+      for (let yy = 0; yy < rh; yy++) {
+        for (let xx = 0; xx < rw; xx++) {
+          if (R() < .2) continue;
+          const x = gx + xx, y = gy + yy;
+          if (x < 0 || y < 0 || x >= cols || y >= rows) continue;
+          ctx.fillStyle = sample(x / cols, y / rows);
+          ctx.fillRect(x * cell, y * cell, cell, cell);
+        }
+      }
+    } else if (pick < .52) leaf(ctx, cx, cy, R() < .5 ? 2 : 1, c, pp.ink, R);
+    else if (pick < .68) flower(ctx, cx, cy, c, pp.ink, R);
+    else {
+      // 单颗或两颗照片像素
+      ctx.fillStyle = c;
+      ctx.fillRect(Math.round(cx * cell), Math.round(cy * cell), cell, cell);
+      if (R() < .55) ctx.fillRect(Math.round(cx * cell) + cell, Math.round(cy * cell), cell, cell);
+    }
+  }
+
+  // 四角照片色花簇
+  [[2, 2.5], [cols - 7, 2], [2, rows - 8], [cols - 7, rows - 7]].forEach(([cx, cy]) => {
+    for (let i = 0; i < 9; i++) {
+      const x = cx + 1 + (R() - .5) * 9, y = cy + 1 + (R() - .5) * 9;
+      const c = sample(clamp(x / cols), clamp(y / rows));
+      if (i % 3 === 0) leaf(ctx, x, y, 2, c, pp.ink, R);
+      else if (i % 3 === 1) flower(ctx, x, y, c, pp.ink, R);
+      else {
+        ctx.fillStyle = c;
+        ctx.fillRect(Math.round(x * cell), Math.round(y * cell), cell, cell);
+      }
     }
   });
 }

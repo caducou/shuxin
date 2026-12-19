@@ -109,11 +109,18 @@ for (const t of frontThemes) {
 }
 const themeSelectRaw = (adminPageSrc.match(/<select id="fTheme">([\s\S]*?)<\/select>/) || [])[1] || '';
 const selectThemes = [...themeSelectRaw.matchAll(/<option value="([a-z0-9]+)">([^<]+)<\/option>/g)].map(m => ({ id: m[1], name: m[2] }));
-ok(selectThemes.map(t => t.id).sort().join(',') === frontIds, '后台主题筛选选项与前端主题集合不一致');
+const selectBuiltin = selectThemes.filter(t => t.id !== 'custom');
+ok(selectBuiltin.map(t => t.id).sort().join(',') === frontIds &&
+  selectThemes.some(t => t.id === 'custom' && t.name === '自定义'),
+  '后台主题筛选选项与前端主题集合不一致（应额外包含自定义）');
 ok(adminPageSrc.includes('stat-btn') && adminPageSrc.includes('applyQuickFilter'), '后台统计卡片缺少快捷筛选');
 ok(adminPageSrc.includes('加密待审核') && adminPageSrc.includes('已过期'), '后台统计卡片缺少审核/过期项');
 ok(/setNoteBusy/.test(adminPageSrc), '后台备注按钮缺少防重复提交');
 for (const t of selectThemes) {
+  if (t.id === 'custom') {
+    ok(t.name === '自定义', '后台主题筛选中自定义文案应为「自定义」');
+    continue;
+  }
   const ft = frontThemes.find(x => x.id === t.id);
   ok(ft && ft.name === t.name, `后台主题筛选文案不一致：${t.id} 前端「${ft && ft.name}」/ 后台「${t.name}」`);
 }
@@ -303,6 +310,28 @@ ok(tests.includes('DO 并发发号不应撞号') && tests.includes('超过 50 �
   tests.includes('会话接口应返回 expiresAt 与 remainingSec') && tests.includes('补建应修复 admin:meta 缺失字段') &&
   tests.includes('收件人应去除零宽字符') && tests.includes('主站创建/撤回缺少请求序号与旧响应丢弃'),
   'worker/test.mjs 缺少第八轮用例');
+
+// 第九轮：受控随机树形、自定义照片主题、雪林/海浪/照片内页边框
+const artSrc = read('js/art.js');
+const treeSrc = read('js/tree.js');
+ok(artSrc.includes('function drawSnowBorder') && artSrc.includes('function drawWaveBorder') && artSrc.includes('function drawPhotoBorder'),
+  '信纸缺少雪林/海浪/照片边框绘制');
+ok(!artSrc.includes("theme.kind === 'snow' || theme.kind === 'wave'"), '雪林与海浪内页不应再跳过装饰');
+ok(artSrc.includes('getImageData(0, 0, pw, ph)') && artSrc.includes('sample(x / cols, y / rows)') &&
+  app.includes('paintPaper(paperArt, theme, { photo: state.photo ? state.photo.canvas : null })'),
+  '自定义照片内页边框未使用照片像素');
+ok(treeSrc.includes('const shape = {') && treeSrc.includes('shape.lean') && treeSrc.includes('clamp(ca, .38, Math.PI - .38)') &&
+  treeSrc.includes('clamp(cx + Math.cos(ca) * segLen, 12, this.w - 12)') && treeSrc.includes('spread = .32 + R() * .18'),
+  '树形缺少受控随机参数或边界限制');
+ok(app.includes('function randomSeed') && app.includes('seed: randomSeed()') && !app.includes('4242 + th.id.length * 17'),
+  '长树未使用随机种子');
+ok(worker.includes('customTheme') && worker.includes('customTheme: hasPhoto') && worker.includes('p: rec.customTheme ? 1 : 0') &&
+  worker.includes("f.theme === 'custom'") && worker.includes('letterHasPhoto'),
+  '后台缺少自定义照片主题记录/筛选/补建识别');
+ok(adminPageSrc.includes('<option value="custom">自定义</option>') && adminMap.custom === '自定义',
+  '后台筛选/显示缺少自定义主题');
+ok(tests.includes('上传照片的信件后台列表主题应为“自定义”') && tests.includes('树形缺少受控随机参数或边界限制') &&
+  tests.includes('雪林/海浪/照片内页边框缺失'), 'worker/test.mjs 缺少第九轮用例');
 
 if (fails.length) {
   console.error('自检失败：');

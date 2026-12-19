@@ -708,6 +708,8 @@ function indexMeta(rec) {
     m: rec.maxViews == null ? null : rec.maxViews,
     x: rec.locked ? 1 : 0,
     t: rec.theme || 'leaves',
+    // 自定义上传照片的信件在后台主题列显示“自定义”，同时保留原主题用于内页/树色
+    p: rec.customTheme ? 1 : 0,
     to: rec.locked ? '' : normalizeName(rec.to || ''),
     f: rec.locked ? '' : normalizeName(rec.from || ''),
     r: rec.revoked ? 1 : 0,
@@ -731,6 +733,7 @@ function defaultAdminMeta(id, letterMeta, brief) {
     revoked: !!lm.r,
     locked,
     theme: lm.t || (brief && brief.t) || 'leaves',
+    customTheme: false,
     to: locked ? '' : normalizeName(lm.to || (brief && brief.to) || ''),
     from: locked ? '' : normalizeName(lm.f || (brief && brief.f) || ''),
     snippet: locked ? '' : normalizeSnippet(lm.s || (brief && brief.s) || ''),
@@ -787,6 +790,7 @@ function normalizeAdminMeta(rec, id) {
     revoked: !!rec.revoked,
     locked: !!rec.locked,
     theme: typeof rec.theme === 'string' && rec.theme ? rec.theme : 'leaves',
+    customTheme: !!rec.customTheme,
     to: rec.locked ? '' : normalizeName(typeof rec.to === 'string' ? rec.to : ''),
     from: rec.locked ? '' : normalizeName(typeof rec.from === 'string' ? rec.from : ''),
     snippet: rec.locked ? '' : normalizeSnippet(typeof rec.snippet === 'string' ? rec.snippet : ''),
@@ -805,6 +809,16 @@ function normalizeAdminMeta(rec, id) {
   return out;
 }
 
+/* 旧记录补建时判断这封信是否带自定义照片：只读载荷，不读取/不返回正文 */
+async function letterHasPhoto(env, id) {
+  try {
+    const got = await env.LETTERS.getWithMetadata('letter:' + id, 'arrayBuffer');
+    if (!got.value || (got.metadata && got.metadata.x)) return false;
+    const d = JSON.parse(await gunzipText(got.value));
+    return !!(d && typeof d.p === 'string' && d.p);
+  } catch { return false; }
+}
+
 function keepFor(rec) {
   if (rec.revoked) return { expiration: Math.floor(Date.now() / 1000) + KEEP_AFTER_EXPIRY };
   return rec.expiresAt ? { expiration: rec.expiresAt + KEEP_AFTER_EXPIRY } : {};
@@ -816,10 +830,10 @@ function keepFor(rec) {
 const BACKFILL_META_KEY = 'admin:backfill';
 const BACKFILL_LOCK_KEY = 'admin:backfill:lock';
 const BACKFILL_STATE_TTL = 7 * 86400;
-const ADMIN_META_KEYS = ['id', 'createdAt', 'expiresAt', 'revoked', 'locked', 'theme', 'to', 'from', 'snippet',
+const ADMIN_META_KEYS = ['id', 'createdAt', 'expiresAt', 'revoked', 'locked', 'theme', 'customTheme', 'to', 'from', 'snippet',
   'viewCount', 'maxViews', 'risk', 'adminNote', 'flaggedAt', 'updatedAt', 'lastAccessAt',
   'ipHash', 'userAgentHash', 'createdAtIso', 'reviewedAt'];
-const INDEX_META_KEYS = ['i', 'c', 'e', 'm', 'x', 't', 'to', 'f', 'r', 'risk', 'rv', 'v', 'a', 's'];
+const INDEX_META_KEYS = ['i', 'c', 'e', 'm', 'x', 't', 'p', 'to', 'f', 'r', 'risk', 'rv', 'v', 'a', 's'];
 
 function indexMetaComplete(m) {
   return !!(m && typeof m === 'object' && INDEX_META_KEYS.every(k => Object.prototype.hasOwnProperty.call(m, k)));
@@ -929,6 +943,10 @@ async function runBackfill(env) {
           } catch { }
         }
         if (existing) {
+          // 旧记录没有 customTheme 字段时，读取一次载荷确认是否上传过自定义照片
+          if (rawObj && !Object.prototype.hasOwnProperty.call(rawObj, 'customTheme')) {
+            existing.customTheme = await letterHasPhoto(env, id);
+          }
           // 核对索引 metadata 是否缺少字段；旧记录字段不全时用规范化后的默认值重建
           let idxOk = false;
           try {
@@ -944,6 +962,7 @@ async function runBackfill(env) {
         } else {
           const rec = await getAdminMeta(env, id, k.metadata || null);
           if (!rec) continue;
+          rec.customTheme = await letterHasPhoto(env, id);
           rec.viewCount = Number(await env.LETTERS.get('views:' + id)) || 0;
           await saveAdminMeta(env, id, rec, keepFor(rec));
         }
@@ -1145,13 +1164,14 @@ async function createLetter(req, env, ctx) {
   };
 
   // 没加密时顺手留一点摘要，给社交预览和 /m 页用；加密时不碰正文
-  let to = '', from = '', snippet = '';
+  let to = '', from = '', snippet = '', hasPhoto = false;
   if (!enc) {
     try {
       const d = JSON.parse(cleanPayload);
       to = String(d.to || '').slice(0, 16);
       from = String(d.from || '').slice(0, 16);
       snippet = normalizeSnippet(d.m || '').slice(0, 48);
+      hasPhoto = !!(typeof d.p === 'string' && d.p);
       meta.to = to;
       meta.f = from;
       meta.s = snippet;
@@ -1174,6 +1194,8 @@ async function createLetter(req, env, ctx) {
     revoked: false,
     locked: !!enc,
     theme,
+    // 上传了自己的照片：后台主题显示“自定义”，底层主题仍保留用于纸色/树色
+    customTheme: hasPhoto,
     to: enc ? '' : to,
     from: enc ? '' : from,
     snippet: enc ? '' : snippet,
@@ -1616,7 +1638,8 @@ function publicRow(rec, views) {
     createdAtIso: rec.createdAtIso,
     expiresAt: rec.expiresAt,
     encrypted: !!rec.locked,
-    theme: rec.theme,
+    theme: rec.customTheme ? 'custom' : rec.theme,
+    customTheme: !!rec.customTheme,
     to: rec.locked ? '' : rec.to,
     from: rec.locked ? '' : rec.from,
     snippet: rec.locked ? '' : rec.snippet,
@@ -1683,7 +1706,14 @@ async function reviewedAtOf(env, id, m) {
 }
 
 async function adminEntryMatches(env, id, m, f, now) {
-  if (f.theme && m.t !== f.theme) return false;
+  if (f.theme) {
+    const isCustom = m.p === 1 || m.p === true || !!m.customTheme;
+    if (f.theme === 'custom') {
+      if (!isCustom) return false;
+    } else if (isCustom || m.t !== f.theme) {
+      return false;
+    }
+  }
   if (f.enc !== '' && String(m.x || 0) !== f.enc) return false;
   if (f.risk && (m.risk || 'none') !== f.risk) return false;
   if (f.to && !normalizeName(m.to || '').toLowerCase().includes(f.to)) return false;
@@ -1763,6 +1793,7 @@ async function adminListLetters(env, url, ctx) {
         c: m.c, e: m.e, x: m.x, t: m.t, r: m.r, to: m.to, f: m.f, s: m.s, m: m.m,
       }, null);
     }
+    if (m.p === 1) rec.customTheme = true;
     if (m.r) rec.revoked = true;
     // 列表展示用索引里的同步值即可（详情仍读 views 键）；旧索引缺 v 时回退读键
     const views = m.v !== undefined && m.v !== null
@@ -1880,6 +1911,7 @@ async function adminExport(env, url, nonce) {
     const raw = await env.LETTERS.get('admin:meta:' + id);
     if (raw) { try { rec = normalizeAdminMeta(JSON.parse(raw), id); } catch { } }
     if (!rec) rec = defaultAdminMeta(id, m, null);
+    if (m.p === 1) rec.customTheme = true;
     if (m.r) rec.revoked = true;
     const views = m.v !== undefined && m.v !== null
       ? Number(m.v) || 0
@@ -2002,6 +2034,7 @@ async function adminGetLetter(id, env) {
   } catch { payload = null; }
 
   const hasPhoto = !!(payload && typeof payload.p === 'string' && payload.p);
+  if (hasPhoto) { detail.theme = 'custom'; detail.customTheme = true; }
   return adminJson({
     ...detail,
     encrypted: false,
@@ -2674,7 +2707,7 @@ function managePage(id) {
   <button class="ghost" id="back">回到首页</button>
   <p class="msg" id="msg" role="status"></p>
 </div>
-<script src="/js/manage.js?v=46"></script>
+<script src="/js/manage.js?v=47"></script>
 </body></html>`;
   return new Response(html, {
     headers: {

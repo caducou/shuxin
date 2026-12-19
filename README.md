@@ -165,7 +165,7 @@ Workers 运行时 WebCrypto 的 PBKDF2 迭代上限是 **10 万次**（超过会
 
 ### 数据与兼容
 
-- 创建新信时同时写入 `admin:meta:<id>` 与 `admin:idx:<倒序时间>:<id>`（索引 metadata 里带可筛选的紧凑字段：主题 `t`、加密 `x`、撤回 `r`、风险 `risk`、审核 `rv`、最大打开次数 `m`、最近同步的打开次数 `v` 与最近访问 `a`，后续筛选/列表不必再逐个读 `admin:meta` 或 `views:`）。加密信不写 `to / from / snippet`，只保留密文存在标记、主题、时间、次数与风险。
+- 创建新信时同时写入 `admin:meta:<id>` 与 `admin:idx:<倒序时间>:<id>`（索引 metadata 里带可筛选的紧凑字段：主题 `t`、自定义照片标记 `p`、加密 `x`、撤回 `r`、风险 `risk`、审核 `rv`、最大打开次数 `m`、最近同步的打开次数 `v` 与最近访问 `a`，后续筛选/列表不必再逐个读 `admin:meta` 或 `views:`）。加密信不写 `to / from / snippet`，只保留密文存在标记、主题、时间、次数与风险。
 - 每次成功打开（`POST /api/letters/:id/opened`）会把 `viewCount` 与 `lastAccessAt` 回写进 `admin:meta:<id>`，后台详情也会显示「最近打开」。
 - IP 与 UA 只保存 SHA-256 截断哈希，后台详情也只显示截断后的哈希，不展示原始 IP。
 - 旧信没有 `admin:meta` / `admin:idx`：后台详情会从原 `letter` metadata 与 `meta:<id>` 兜底读取，默认 `risk=none`、备注为空。
@@ -256,6 +256,7 @@ npm run admin:hash -- '你的管理员密码'   # 生成带盐 PBKDF2 哈希
 
 ## 细节
 
+- 树形随机：每次撕开或阅读页再长一次都用新的随机种子；主干高矮/微倾、高位侧枝与低位侧枝的长度和张角在受控区间内小幅变化，分叉角度/长度也收窄范围，并把枝条角度与坐标夹在画面内，保证每次形态不同但端正、不越界、不垂枝。
 - 卡片尺寸固定 300×400，布局用 CSS 变量 `--s` 按视口缩放；宽屏卡片偏左、缩略图竖排；横屏按钮移到右侧。页面声明 `interactive-widget=resizes-visual`，打开软键盘时不再缩小信纸和按钮（布局基准用键盘弹出前的布局视口，兼容把 `innerHeight` 一起缩小的内核）；写信阶段只把信纸按需轻轻上提，让正文输入区完整露在键盘上方，同时给顶部字标和「写好了」按钮留出净空、互不遮挡，收起键盘后回到默认位置。
 - 所有像素画都用 2px 网格落笔，缩略图直接从封面裁切。
 - 树枝递归生成；挂到树上时卡片改用一张烘焙快照，压在枝叶之上；落枝有回弹，开信时卡片会先抬起再摆正。
@@ -287,14 +288,15 @@ npm run admin:hash -- '你的管理员密码'   # 生成带盐 PBKDF2 哈希
 - 卡片倾斜改为目标值 + 当前值，由一条 UI RAF 每帧按 `1 - exp(-14·dt)` 收敛，背景柔光同源；鼠标离开/失焦后自然回正。写信前整张卡片可按住拖拽（位移 ±18%/10%/6% 有界，随横向位移倾斜 ±3.2°），松手用弹簧（刚度 170、阻尼 18）带初速回弹；拖拽用指针捕获，触屏不触发倾斜；翻面写字、阅读、上锁、忙碌与减少动效时禁用拖拽；松手后补发的 click 会被吞掉，不会误触翻面。写信前卡片带 `tabindex/role/button`，Tab 可聚焦、Enter/空格翻开写信。
 - 减少动效：碎纸和生长不播动画、树静态一帧，入场延迟归零、拖拽/倾斜/阵风全部关闭，装饰性的循环动画用 `animation:none` 停掉。
 - 空闲不烧 CPU：没有树的时候不跑 `requestAnimationFrame`，切到后台直接停（UI 的倾斜/拖拽 RAF 也一起停）；树长完后树干烘焙、叶片按颜色合批、30fps 按时间节流重绘（`now - lastDraw < 31ms`，不依赖刷新率），阵风与吹叶期间恢复 60fps。
-- 前后端主题 ID（`leaves / petals / ginkgo / maple / snow / wave`）与名称（绿叶 / 粉樱 / 银杏 / 枫红 / 雪林 / 海浪）由 `npm run check` 做一致性校验，后台筛选与标签、首页按钮文案必须与 `js/art.js` 对齐。
+- 前后端主题 ID（`leaves / petals / ginkgo / maple / snow / wave`）与名称（绿叶 / 粉樱 / 银杏 / 枫红 / 雪林 / 海浪）由 `npm run check` 做一致性校验，后台筛选与标签、首页按钮文案必须与 `js/art.js` 对齐；后台主题筛选额外包含 `custom`（自定义）用于筛选上传过自定义照片的信件。
+- 信纸（信封内页）六种内置主题都有四周边缘装饰：绿叶/粉樱/银杏/枫红沿用叶、花瓣、银杏、枫叶边框，雪林使用霜枝、雪花与雪屑边框，海浪使用波纹、浪花、贝壳与水珠边框；上传自定义照片后，内页边缘装饰改为从照片本身取色——沿边铺一圈照片像素拼贴，再用同色像素叶片/小花点缀。后台列表/详情/导出会把上传过照片的信件主题显示为“自定义”（底层主题仍保留用于纸色与树色），`theme=custom` 可筛选照片信、内置主题筛选会排除照片信；旧记录在补建索引时会读取载荷自动补上 `customTheme` 与索引 `p` 标记。
 - 收信人或署名留空时，阅读端显示「亲爱的朋友」，也不画那根孤零零的破折号。
 - 首页有 PWA `manifest.webmanifest`（含 `id: "/"`）与 180/192/512 像素树图标，以及 512 的 `maskable` 适配图；隐私说明在 `/privacy`，首页左下角和帮助弹窗都有入口。
 - 打开次数语义：阅读页完整渲染（树长完）后上报，不等用户点开卡片；加密信在密码正确、本地解密渲染后才上报。
 
 ## 发版注意
 
-- `_headers` 给 `/js/*`、`/style.css`、`/fonts/*` 设了 `immutable` 长缓存，靠 URL 上的 `?v=` 换版本。**改前端必须同步改版本号**：`index.html` 里的 `style.css?v=` / `app.js?v=` / `boot.js?v=` / `boot-legacy.js?v=`，`js/app.js` 里 import 的 `art.js?v=` / `tree.js?v=`，以及 `worker/index.js` 里管理页引用的 `manage.js?v=`；`npm run check` 会检查这些版本号是否一致。**每次更新静态资源时同步提升 `sw.js` 的 `CACHE`（`shuxin-vN`）**，否则图片/图标这类 cache-first 资源可能暂时拿到旧版本（当前 `shuxin-v31`）；`PRECACHE` 预缓存 `og.png`（页面 `og:image` 实际声明）。
+- `_headers` 给 `/js/*`、`/style.css`、`/fonts/*` 设了 `immutable` 长缓存，靠 URL 上的 `?v=` 换版本。**改前端必须同步改版本号**：`index.html` 里的 `style.css?v=` / `app.js?v=` / `boot.js?v=` / `boot-legacy.js?v=`，`js/app.js` 里 import 的 `art.js?v=` / `tree.js?v=`，以及 `worker/index.js` 里管理页引用的 `manage.js?v=`；`npm run check` 会检查这些版本号是否一致。**每次更新静态资源时同步提升 `sw.js` 的 `CACHE`（`shuxin-vN`）**，否则图片/图标这类 cache-first 资源可能暂时拿到旧版本（当前 `shuxin-v32`）；`PRECACHE` 预缓存 `og.png`（页面 `og:image` 实际声明）。
 - 发布新代码前确认线上 `ADMIN_PASSWORD_HASH` 已是 `pbkdf2-sha256$` 且迭代次数不超过 10 万（本轮已把线上 Secret 轮换为 10 万次 PBKDF2，原密码不变）；新代码已移除旧版无盐 SHA-256 兼容路径，未轮换就部署会锁死后台。
 - `wrangler.toml` 新增 `COUNTERS` Durable Object 绑定与 `new_sqlite_classes = ["Counters"]` 迁移（tag `v1`）；首次部署会自动创建迁移，旧 KV 数据无需搬迁，已有 `views:<id>` 会在该信第一次打开时作为 DO 计数基数继续累加。
 - 公开页面（首页、`/s/:id`、`/privacy`、`/m/:id`）都带限制型 CSP：`default-src 'self'`，脚本只允许同源、Cloudflare Web Analytics 信标与 Turnstile（`https://challenges.cloudflare.com`，同时放行 `connect-src` 与 `frame-src`），`connect-src` 另放行首页字标旁一言短句的公开接口 `https://v1.hitokoto.cn`（启动兜底和管理页脚本都已拆成独立文件，**不再保留 `script-src 'unsafe-inline'`**；后台页面用 nonce CSP），样式、连接、字体、`data:`/`blob:` 图片也限制在同源与 CF 信标；同时带 HSTS、`nosniff`、`Referrer-Policy: no-referrer` 与 `Cross-Origin-Opener-Policy: same-origin`（`_headers` 与 Worker 兜底响应都已补上）。

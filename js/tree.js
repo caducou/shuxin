@@ -792,15 +792,34 @@ export class Fx {
       });
     };
 
+    // 树形在受控范围内随机：主干高矮、微倾、两侧枝长短/张角、低位侧枝都有小幅变化，
+    // 但每一步都夹在安全区间内，避免出现歪向一边、断枝或越出画面的树。
+    const shape = {
+      lean: (R() - .5) * .1,                         // 主干左右微倾 ±0.05 rad
+      trunkLen: .26 + R() * .04,                     // 主干高度 0.26–0.30 H
+      highY: .125 + R() * .035,                      // 高位侧枝的高度
+      highAngL: .66 + R() * .14,                     // 左侧枝张角 0.66–0.80
+      highAngR: .66 + R() * .14,
+      highLenL: .16 + R() * .035,                    // 左侧枝长度
+      highLenR: .16 + R() * .035,
+      lowY: .055 + R() * .035,
+      lowAngL: .94 + R() * .12,
+      lowAngR: .94 + R() * .12,
+      lowLenL: .095 + R() * .03,
+      lowLenR: .095 + R() * .03,
+    };
+
     const branch = (x, y, ang, len, wid, depth, t0, t1) => {
-      // 每一段自身再弯两次，枝条才有弧线
+      // 每一段自身再弯两次，枝条才有弧线；弯曲幅度有限，枝条不会突然拐弯
       const parts = depth >= 3 ? 3 : 2;
       let cx = x, cy = y, ca = ang, t = t0;
       for (let k = 0; k < parts; k++) {
-        ca += (R() - .5) * .22 + (k === 0 ? 0 : (R() - .5) * .12);
+        ca += (R() - .5) * .16 + (k === 0 ? 0 : (R() - .5) * .1);
+        // 枝条朝向保持在向上张开的大区间里，不会垂到地面或横向戳出画面
+        ca = clamp(ca, .38, Math.PI - .38);
         const segLen = len / parts;
-        const nx = cx + Math.cos(ca) * segLen;
-        const ny = cy - Math.sin(ca) * segLen;
+        const nx = clamp(cx + Math.cos(ca) * segLen, 12, this.w - 12);
+        const ny = Math.max(14, cy - Math.sin(ca) * segLen);
         segs.push({ x1: cx, y1: cy, x2: nx, y2: ny, w: wid * (1 - k * .1), t0: t, t1: t + (t1 - t0) / parts });
         cx = nx; cy = ny; t += (t1 - t0) / parts;
         if (depth <= 3) leafAt(cx, cy, t, depth, 16);
@@ -818,21 +837,22 @@ export class Fx {
       }
       const kids = depth >= 3 ? 2 : (R() < .8 ? 2 : 1);
       for (let k = 0; k < kids; k++) {
-        const spread = .34 + R() * .3;
+        // 分叉角度和长度在较窄的区间内变化：有随机感，但树冠不会一边倒或过稀
+        const spread = .32 + R() * .18;
         const dir = kids === 1 ? (R() < .5 ? -1 : 1) : (k === 0 ? -1 : 1);
-        const na = ca + dir * spread;
-        const nl = len * (.6 + R() * .14);
+        const na = clamp(ca + dir * spread, .42, Math.PI - .42);
+        const nl = len * (.59 + R() * .12);
         const nt = lerp(t0, t1, .42 + k * .1);
         branch(cx, cy, na, nl, Math.max(1.3, wid * .58), depth - 1, nt, Math.min(1, nt + (t1 - nt) * 1.3));
       }
     };
 
-    branch(bx, by, Math.PI / 2 + (R() - .5) * .08, H * .27, 13, 4, 0, .34);
-    branch(bx + (R() - .5) * 4, by - H * .14, Math.PI / 2 + .72, H * .18, 6, 3, .14, .4);
-    branch(bx + (R() - .5) * 4, by - H * .2, Math.PI / 2 - .74, H * .17, 6, 3, .2, .46);
+    branch(bx, by, Math.PI / 2 + shape.lean, H * shape.trunkLen, 13, 4, 0, .34);
+    branch(bx + (R() - .5) * 4, by - H * shape.highY, Math.PI / 2 + shape.highAngL, H * shape.highLenL, 6, 3, .14, .4);
+    branch(bx + (R() - .5) * 4, by - H * (shape.highY + .05), Math.PI / 2 - shape.highAngR, H * shape.highLenR, 6, 3, .2, .46);
     // 两根低位侧枝，别让树干下半截空着
-    branch(bx, by - H * .13, Math.PI / 2 + .98, H * .11, 4.5, 2, .26, .58);
-    branch(bx, by - H * .06, Math.PI / 2 - 1.02, H * .12, 4.5, 2, .3, .62);
+    branch(bx, by - H * (shape.highY - .01), Math.PI / 2 + shape.lowAngL, H * shape.lowLenL, 4.5, 2, .26, .58);
+    branch(bx, by - H * (shape.lowY), Math.PI / 2 - shape.lowAngR, H * shape.lowLenR, 4.5, 2, .3, .62);
 
     // 顺着枝条补叶子：只在枝条附近撒，树冠才不会出现悬空的叶团
     const anchors = [];

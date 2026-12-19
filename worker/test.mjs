@@ -2176,6 +2176,80 @@ async function testRound8ConsistencyAndResilience() {
     '后台列表应带补建进度信息');
 }
 
+
+async function testRound9TreePaperTheme() {
+  // 1) 自定义上传照片的信件：后台主题显示/筛选/详情/导出均为“自定义”
+  const env = await adminEnv();
+  const photoL = await create(env, { to: '照片', from: '阿树', m: '这是一封带照片的信。', p: PHOTO120 }, { theme: 'leaves' });
+  const plainL = await create(env, { to: '普通', from: '阿树', m: '这是一封普通信。' }, { theme: 'leaves' });
+  await eq(photoL.res.status, 200, '带照片的信应创建成功');
+  await eq(plainL.res.status, 200, '普通信应创建成功');
+  const { cookie } = await loginAdmin(env);
+  const H = adminHeaders(cookie);
+
+  const list = await (await call(env, '/admin/api/letters?limit=20', { headers: H })).json();
+  const pr = list.items.find(x => x.id === photoL.data.id);
+  const nr = list.items.find(x => x.id === plainL.data.id);
+  await eq(pr.theme, 'custom', '上传照片的信件后台列表主题应为“自定义”');
+  await eq(pr.customTheme, true, '上传照片的信件应带 customTheme 标记');
+  await eq(nr.theme, 'leaves', '没有照片的信件后台主题保持原主题');
+
+  const onlyCustom = await (await call(env, '/admin/api/letters?theme=custom', { headers: H })).json();
+  ok(onlyCustom.items.length === 1 && onlyCustom.items[0].id === photoL.data.id, '按“自定义”主题筛选只返回照片信');
+  const onlyLeaves = await (await call(env, '/admin/api/letters?theme=leaves', { headers: H })).json();
+  ok(onlyLeaves.items.length === 1 && onlyLeaves.items[0].id === plainL.data.id, '按内置主题筛选应排除自定义照片信');
+
+  const detail = await (await call(env, '/admin/api/letters/' + photoL.data.id, { headers: H })).json();
+  await eq(detail.theme, 'custom', '照片信详情主题应显示自定义');
+  ok(detail.hasPhoto === true, '照片信详情仍标记 hasPhoto');
+
+  const expJson = await (await call(env, '/admin/api/export?format=json&theme=custom', { headers: H })).json();
+  ok(expJson.count === 1 && expJson.items[0].theme === 'custom', '导出 JSON 中照片信主题为自定义');
+  const expCsv = await (await call(env, '/admin/api/export?format=csv&theme=custom', { headers: H })).text();
+  ok(expCsv.includes(',custom,'), '导出 CSV 中照片信主题为自定义');
+
+  const adminHtml = await (await call(env, '/admin', { headers: H })).text();
+  ok(adminHtml.includes('<option value="custom">自定义</option>') && adminHtml.includes("custom:'自定义'"),
+    '后台筛选与主题映射应包含“自定义”');
+
+  // 2) 旧记录缺 customTheme / p 字段：补建时读取载荷识别照片并修复
+  const envOld = await adminEnv();
+  const oldPhoto = await create(envOld, { to: '旧照片', from: '树', m: '旧照片信补建。', p: PHOTO120 });
+  const oldId = oldPhoto.data.id;
+  const rawOld = JSON.parse(await envOld.LETTERS.get('admin:meta:' + oldId));
+  delete rawOld.customTheme;
+  await envOld.LETTERS.put('admin:meta:' + oldId, JSON.stringify(rawOld));
+  const oldIdxKeys = (await envOld.LETTERS.list({ prefix: 'admin:idx:' })).keys;
+  const oldIdxKey = oldIdxKeys.find(k => k.metadata && k.metadata.i === oldId).name;
+  const oldIdxMeta = { ...oldIdxKeys.find(k => k.metadata && k.metadata.i === oldId).metadata };
+  delete oldIdxMeta.p;
+  await envOld.LETTERS.put(oldIdxKey, '', { metadata: oldIdxMeta });
+  const { cookie: oldCookie } = await loginAdmin(envOld);
+  await call(envOld, '/admin/api/backfill', { method: 'POST', headers: adminHeaders(oldCookie), body: {} });
+  const fixedOld = JSON.parse(await envOld.LETTERS.get('admin:meta:' + oldId));
+  await eq(fixedOld.customTheme, true, '补建应从载荷识别旧照片信并补上 customTheme');
+  const fixedIdx = (await envOld.LETTERS.list({ prefix: 'admin:idx:' })).keys
+    .find(k => k.metadata && k.metadata.i === oldId).metadata;
+  await eq(fixedIdx.p, 1, '补建应修复索引 metadata 的 p 标记');
+
+  // 3) 前端视觉与树形随机静态断言
+  const artSrc = readFileSync(new URL('../js/art.js', import.meta.url), 'utf8');
+  const treeSrc = readFileSync(new URL('../js/tree.js', import.meta.url), 'utf8');
+  const appSrc = readFileSync(new URL('../js/app.js', import.meta.url), 'utf8');
+  ok(artSrc.includes('function drawSnowBorder') && artSrc.includes('function drawWaveBorder') &&
+    artSrc.includes('function drawPhotoBorder') &&
+    appSrc.includes('paintPaper(paperArt, theme, { photo: state.photo ? state.photo.canvas : null })'),
+    '雪林/海浪/照片内页边框缺失');
+  ok(!artSrc.includes("theme.kind === 'snow' || theme.kind === 'wave'"), '雪林与海浪不应再走无装饰的 plain 内页');
+  ok(artSrc.includes('getImageData(0, 0, pw, ph)') && artSrc.includes('sample(x / cols, y / rows)'),
+    '照片内页边框应从上传图片取像素颜色');
+  ok(treeSrc.includes('const shape = {') && treeSrc.includes('shape.lean') && treeSrc.includes('shape.highAngL') &&
+    treeSrc.includes('clamp(ca, .38, Math.PI - .38)') && treeSrc.includes('clamp(cx + Math.cos(ca) * segLen, 12, this.w - 12)') &&
+    treeSrc.includes('spread = .32 + R() * .18'), '树形缺少受控随机参数或边界限制');
+  ok(appSrc.includes('function randomSeed') && appSrc.includes('seed: randomSeed()') &&
+    !appSrc.includes('4242 + th.id.length * 17'), '长树应每次使用新的随机种子');
+}
+
 /* ---------- 跑 ---------- */
 const suites = [
   ['有效期白名单', testExpires],
@@ -2204,6 +2278,7 @@ const suites = [
   ['第五轮：索引计数同步/缺键筛选/过期残片/表单与语义', testRound5IndexAndSemantics],
   ['第七轮：Durable Object 原子计数/照片结构/robots/草稿与 PWA', testRound7CountersDraftPwa],
   ['第八轮：数据一致性/Unicode/导出/会话/错误指标/补建进度', testRound8ConsistencyAndResilience],
+  ['第九轮：受控随机树形/自定义主题/内页边框', testRound9TreePaperTheme],
 ];
 
 for (const [name, fn] of suites) {
