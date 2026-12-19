@@ -124,11 +124,12 @@ Cloudflare KV
 
 `/privacy`（`privacy.html`）是面向普通用户的公开隐私说明，首页左下角与帮助弹窗都有入口。内容包括：
 
-- 未加密信件保存正文、收件人、署名、照片和元数据，管理员后台可以查看；加密信件只保存密文信封，后台无法查看或解密。
+- 信件保存正文、收件人、署名、照片和元数据，管理员后台可以查看。
 - 保留期限：1/7/30 天（旧永久信不再新增，已有记录继续兼容）；过期或撤回后再保留 30 天清理；审计日志 180 天；管理员会话 1 小时。
 - 管理员可批量标记风险/备注/审核/撤回、按筛选导出元数据（不含正文与照片），以及执行物理清理；清理后信件与后台记录立即删除，但对应审计日志保留 180 天。
 - 管理员访问范围、审计记录字段、撤回方式（分享面板 / 管理链接 / 管理员撤回）。
-- 密码信件的保护边界（密码不出浏览器、忘记无法恢复、拿到链接和密码的人仍可查看）以及长链接 `#l=` 与短链预览的差别。
+- 长链接 `#l=` 与短链预览的差别。
+- 应监管要求尽量减少引导用户使用密码：帮助弹窗不再提及密码/密文，隐私说明不再描述密码信件与密文边界；密码功能仍保留，入口仍收在分享面板右下角极淡小字里，点击才展开。
 
 ## 管理员监管后台
 
@@ -293,7 +294,7 @@ npm run admin:hash -- '你的管理员密码'   # 生成带盐 PBKDF2 哈希
 
 ## 发版注意
 
-- `_headers` 给 `/js/*`、`/style.css`、`/fonts/*` 设了 `immutable` 长缓存，靠 URL 上的 `?v=` 换版本。**改前端必须同步改版本号**：`index.html` 里的 `style.css?v=` / `app.js?v=` / `boot.js?v=` / `boot-legacy.js?v=`，`js/app.js` 里 import 的 `art.js?v=` / `tree.js?v=`，以及 `worker/index.js` 里管理页引用的 `manage.js?v=`；`npm run check` 会检查这些版本号是否一致。**每次更新静态资源时同步提升 `sw.js` 的 `CACHE`（`shuxin-vN`）**，否则图片/图标这类 cache-first 资源可能暂时拿到旧版本（当前 `shuxin-v30`）；`PRECACHE` 预缓存 `og.png`（页面 `og:image` 实际声明）。
+- `_headers` 给 `/js/*`、`/style.css`、`/fonts/*` 设了 `immutable` 长缓存，靠 URL 上的 `?v=` 换版本。**改前端必须同步改版本号**：`index.html` 里的 `style.css?v=` / `app.js?v=` / `boot.js?v=` / `boot-legacy.js?v=`，`js/app.js` 里 import 的 `art.js?v=` / `tree.js?v=`，以及 `worker/index.js` 里管理页引用的 `manage.js?v=`；`npm run check` 会检查这些版本号是否一致。**每次更新静态资源时同步提升 `sw.js` 的 `CACHE`（`shuxin-vN`）**，否则图片/图标这类 cache-first 资源可能暂时拿到旧版本（当前 `shuxin-v31`）；`PRECACHE` 预缓存 `og.png`（页面 `og:image` 实际声明）。
 - 发布新代码前确认线上 `ADMIN_PASSWORD_HASH` 已是 `pbkdf2-sha256$` 且迭代次数不超过 10 万（本轮已把线上 Secret 轮换为 10 万次 PBKDF2，原密码不变）；新代码已移除旧版无盐 SHA-256 兼容路径，未轮换就部署会锁死后台。
 - `wrangler.toml` 新增 `COUNTERS` Durable Object 绑定与 `new_sqlite_classes = ["Counters"]` 迁移（tag `v1`）；首次部署会自动创建迁移，旧 KV 数据无需搬迁，已有 `views:<id>` 会在该信第一次打开时作为 DO 计数基数继续累加。
 - 公开页面（首页、`/s/:id`、`/privacy`、`/m/:id`）都带限制型 CSP：`default-src 'self'`，脚本只允许同源、Cloudflare Web Analytics 信标与 Turnstile（`https://challenges.cloudflare.com`，同时放行 `connect-src` 与 `frame-src`），`connect-src` 另放行首页字标旁一言短句的公开接口 `https://v1.hitokoto.cn`（启动兜底和管理页脚本都已拆成独立文件，**不再保留 `script-src 'unsafe-inline'`**；后台页面用 nonce CSP），样式、连接、字体、`data:`/`blob:` 图片也限制在同源与 CF 信标；同时带 HSTS、`nosniff`、`Referrer-Policy: no-referrer` 与 `Cross-Origin-Opener-Policy: same-origin`（`_headers` 与 Worker 兜底响应都已补上）。

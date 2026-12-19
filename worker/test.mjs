@@ -1928,6 +1928,10 @@ async function testRound8ConsistencyAndResilience() {
   ok(privacy.includes('照片校验边界') && privacy.includes('不做完整图像解码') &&
     privacy.includes('接口异常计数') && privacy.includes('管理链接和密钥只在生成时出现一次'),
     '隐私页缺少照片校验边界、异常计数或管理链接丢失说明');
+  ok(!privacy.includes('密码') && !privacy.includes('密文') && !privacy.includes('加密') && !privacy.includes('解密'),
+    '隐私页应删除信件密码/密文相关内容');
+  ok(html.includes('class="help-foot"') && !html.includes('加了密码的信件') && !html.includes('只存密文') &&
+    !html.includes('密码不会离开你的浏览器'), '帮助弹窗应删除密码/密文说明');
   ok(adminSrc.includes('照片仅按文件头与结构校验') && adminSrc.includes('不做完整图像解码或重采样'),
     '后台详情缺少照片校验边界提示');
 

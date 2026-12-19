@@ -166,7 +166,10 @@ ok(worker.includes('pendingOpens') && worker.includes('pendingOpens.get(id)'), '
 ok(worker.includes('MAX_SCAN_PAGES') && worker.includes('scannedPages'), 'Worker 后台筛选分页缺少扫描上限与扫描段数返回');
 ok(worker.includes('viewsApproximate: !countersAvailable(env)'), 'Worker 统计缺少原子计数/回退近似标记');
 ok(adminPageSrc.includes('配置 Durable Object 时为<b>原子计数</b>') && adminPageSrc.includes('不作为精确审计依据'), '后台页面缺少原子计数口径或审计提示');
-ok(read('privacy.html').includes('不作为精确审计依据') && read('privacy.html').includes('不会设置管理后门'), '隐私政策缺少近似计数或加密审核边界说明');
+ok(read('privacy.html').includes('不作为精确审计依据') && !/密码|密文|加密信|解密/.test(read('privacy.html')),
+  '隐私政策缺少近似计数口径或仍含信件密码/密文说明');
+ok(html.includes('class="help-foot"') && !html.includes('加了密码的信件') && !html.includes('只存密文') &&
+  !html.includes('密码不会离开你的浏览器'), '帮助弹窗不应再描述密码或密文');
 ok(/property="og:image" content="https:\/\/caducous\.indevs\.in\/og\.png"/.test(html), '首页 og:image 应指向 PNG 兜底图');
 ok(/property="og:image:type" content="image\/png"/.test(html), 'og:image:type 应为 image/png');
 ok(tests.includes('照片格式 ${mime} 应被拒绝'), 'worker/test.mjs 缺少照片格式拒绝用例');
