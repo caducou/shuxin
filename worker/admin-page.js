@@ -491,6 +491,7 @@ export function adminPage(nonce) {
         ['已加密', d.encrypted, { encrypted: '1' }],
         ['已撤回', d.revoked, { status: 'revoked' }],
         ['已过期', d.expired || 0, { status: 'expired' }],
+        ['过期残片', d.purgeable || 0, null],
         ['高风险', d.highRisk, { risk: 'high' }],
         ['已审核', d.reviewed, { reviewed: '1' }],
         ['未审核', d.unreviewed, { reviewed: '0' }],
@@ -739,6 +740,7 @@ export function adminPage(nonce) {
       var lock = el('div', 'locked-box');
       lock.appendChild(el('b', '', '信件已加密，服务端无法查看正文'));
       lock.appendChild(el('div', '', '后台只展示元数据与密文存在状态，不提供解密入口，也不设后门。如需内容审核，只能依据举报/申诉或要求写信人配合，无法读取密文。'));
+      lock.appendChild(el('div', 'muted', '人工审核：不可（端到端加密，服务端无解密入口）'));
       lock.appendChild(el('div', 'muted', '密文存在：' + (d.hasCiphertext ? '是' : '否')));
       box.appendChild(lock);
     } else {
@@ -976,16 +978,24 @@ export function adminPage(nonce) {
       state.detail = null;
       state.detailId = null;
       var tail = '';
+      var skipped = 0;
       if (d.failCount) {
         var reasons = {};
         (d.results || []).forEach(function(r){
           if (!r.ok) reasons[r.error || 'failed'] = (reasons[r.error || 'failed'] || 0) + 1;
         });
-        var labels = { note_too_long: '备注合并后超过 1000 字', not_found: '未找到', audit_failed: '审计写入失败', internal: '内部错误' };
+        // “未找到”属于跳过（信可能已被清理），与真正的失败分开展示
+        skipped = reasons.not_found || 0;
+        delete reasons.not_found;
+        var labels = { note_too_long: '备注合并后超过 1000 字', audit_failed: '审计写入失败', internal: '内部错误' };
         var parts = Object.keys(reasons).map(function(k){ return (labels[k] || k) + ' ×' + reasons[k]; });
         if (parts.length) tail = '（' + parts.join('，') + '）';
       }
-      say('batchMsg', label + '：成功 ' + d.okCount + ' 封，失败 ' + d.failCount + ' 封' + tail, d.failCount > 0);
+      var failed = Math.max(0, d.failCount - skipped);
+      var summary = label + '：成功 ' + d.okCount + ' 封';
+      if (skipped) summary += '，跳过（未找到）' + skipped + ' 封';
+      summary += '，失败 ' + failed + ' 封' + tail;
+      say('batchMsg', summary, failed > 0);
       return loadList(state.stack[state.stack.length - 1]).then(function(){
         loadStats();
         loadAudit('', $('#auditAction').value);

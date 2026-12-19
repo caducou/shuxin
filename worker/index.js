@@ -422,6 +422,10 @@ function indexMeta(rec) {
     r: rec.revoked ? 1 : 0,
     risk: rec.risk || 'none',
     rv: rec.reviewedAt || 0,
+    // 打开次数与最近访问时间也放进索引 metadata：后台按“次数用完”筛选、列表和导出
+    // 先用这里的同步值，旧索引没有 v 号时才回退读 views 键，减少逐封 KV 读取。
+    v: Number(rec.viewCount) || 0,
+    a: Number(rec.lastAccessAt) || 0,
     s: rec.locked ? '' : (rec.snippet || ''),
   };
 }
@@ -1246,7 +1250,10 @@ async function adminEntryMatches(env, id, m, f, now) {
     if (m.r) st = 'revoked';
     else if (m.e && now > m.e) st = 'expired';
     else if (m.m) {
-      const v = Number(await env.LETTERS.get('views:' + id)) || 0;
+      // 优先用索引 metadata 里的近似打开次数（打开上报会同步写回）；旧索引缺 v 才回退读键
+      const v = m.v !== undefined && m.v !== null
+        ? Number(m.v) || 0
+        : (Number(await env.LETTERS.get('views:' + id)) || 0);
       st = v >= m.m ? 'limit' : 'normal';
     } else st = 'normal';
     if (st !== f.status) return false;
@@ -1300,7 +1307,10 @@ async function adminListLetters(env, url, ctx) {
       }, null);
     }
     if (m.r) rec.revoked = true;
-    const views = Number(await env.LETTERS.get('views:' + id)) || 0;
+    // 列表展示用索引里的同步值即可（详情仍读 views 键）；旧索引缺 v 时回退读键
+    const views = m.v !== undefined && m.v !== null
+      ? Number(m.v) || 0
+      : (Number(await env.LETTERS.get('views:' + id)) || 0);
     return publicRow(rec, views);
   }));
 
@@ -1414,7 +1424,9 @@ async function adminExport(env, url, nonce) {
     if (raw) { try { rec = normalizeAdminMeta(JSON.parse(raw), id); } catch { } }
     if (!rec) rec = defaultAdminMeta(id, m, null);
     if (m.r) rec.revoked = true;
-    const views = Number(await env.LETTERS.get('views:' + id)) || 0;
+    const views = m.v !== undefined && m.v !== null
+      ? Number(m.v) || 0
+      : (Number(await env.LETTERS.get('views:' + id)) || 0);
     const r = publicRow(rec, views);
     return {
       id: r.id,
@@ -1927,7 +1939,7 @@ async function adminStats(env, ctx) {
   let cursorIn;
   let pages = 0;
   let total = 0, plain = 0, encrypted = 0, revoked = 0, expired = 0, highRisk = 0, latestCreated = 0;
-  let reviewed = 0, unreviewed = 0, encryptedUnreviewed = 0;
+  let reviewed = 0, unreviewed = 0, encryptedUnreviewed = 0, purgeable = 0;
   const nowSec = Math.floor(Date.now() / 1000);
   while (pages < 50) {
     const res = await env.LETTERS.list({ prefix: 'admin:idx:', limit: 1000, cursor: cursorIn });
@@ -1939,6 +1951,8 @@ async function adminStats(env, ctx) {
       if (m.x) encrypted++; else plain++;
       if (m.r) revoked++;
       else if (m.e && nowSec > Number(m.e)) expired++;
+      // 过期已超过 30 天保留窗口却仍留在索引里的“过期残片”，正常会被 KV TTL 清掉
+      if (m.e && Number(m.e) + KEEP_AFTER_EXPIRY < nowSec) purgeable++;
       if (m.risk === 'high') highRisk++;
       if (Number(m.rv) > 0) reviewed++;
       else {
@@ -1964,6 +1978,7 @@ async function adminStats(env, ctx) {
     encryptedUnreviewed,
     latestCreated: latestCreated || null,
     latestAccessed: last,
+    purgeable,
     viewsApproximate: true,
     indexing,
   });
@@ -2137,7 +2152,7 @@ function managePage(id) {
   <button class="ghost" id="back">回到首页</button>
   <p class="msg" id="msg" role="status"></p>
 </div>
-<script src="/js/manage.js?v=37"></script>
+<script src="/js/manage.js?v=38"></script>
 </body></html>`;
   return new Response(html, {
     headers: {

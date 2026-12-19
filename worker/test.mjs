@@ -1621,6 +1621,50 @@ async function testRound4Turnstile() {
   }
 }
 
+async function testRound5IndexAndSemantics() {
+  const env = await adminEnv();
+  const { cookie } = await loginAdmin(env);
+  const H = adminHeaders(cookie);
+  const one = await create(env, { to: '索引', from: '测试', m: '看看 metadata 同步。' }, { maxViews: 1 });
+  const id = one.data.id;
+  const opened = await call(env, '/api/letters/' + id + '/opened', { method: 'POST' });
+  await eq(opened.status, 200, '打开上报成功');
+
+  // 打开次数与最近访问时间同步进索引 metadata
+  const idxKey = [...env.LETTERS.map.keys()].find(k => k.startsWith('admin:idx:') && k.endsWith(':' + id));
+  ok(!!idxKey, '能找到 admin:idx 索引 key');
+  const ent = env.LETTERS.map.get(idxKey);
+  await eq(ent.metadata.v, 1, '索引 metadata 同步打开次数 v=1');
+  ok(ent.metadata.a > 0, '索引 metadata 同步最近访问时间 a');
+
+  // 删除 views 键后仍能按 metadata 识别“次数用完”，证明筛选不再逐封读 views
+  await env.LETTERS.delete('views:' + id);
+  const lim = await (await call(env, '/admin/api/letters?status=limit', { headers: H })).json();
+  ok(lim.items.some(x => x.id === id), '缺 views 键时 status=limit 仍由索引 metadata 命中');
+  const norm = await (await call(env, '/admin/api/letters?status=normal', { headers: H })).json();
+  ok(!norm.items.some(x => x.id === id), '次数用完的信不出现在 status=normal');
+
+  // 过期残片：把索引里的过期时间推到 30 天保留窗口之前，统计应计入 purgeable
+  const nowSec = Math.floor(Date.now() / 1000);
+  await env.LETTERS.put(idxKey, ent.value, { metadata: { ...ent.metadata, e: nowSec - 40 * 86400 } });
+  const st = await (await call(env, '/admin/api/stats', { headers: H })).json();
+  ok(st.purgeable >= 1, '统计返回过期残片数 purgeable', String(st.purgeable));
+  await eq(st.viewsApproximate, true, '统计仍标记打开次数为近似值');
+
+  // 后台页面的批量跳过汇总、过期残片与加密复核提示
+  const page = await (await call(env, '/admin', { headers: H })).text();
+  ok(page.includes('过期残片') && page.includes('跳过（未找到）') && page.includes('人工审核：不可'), '后台页面缺少新增提示或统计');
+  const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  const appSrc = readFileSync(new URL('../js/app.js', import.meta.url), 'utf8');
+
+  // 首页语义：mobile-web-app-capable、按钮显式 type、分享与密码锁表单
+  ok(html.includes('<meta name="mobile-web-app-capable" content="yes" />'), '首页缺少 mobile-web-app-capable');
+  const btns = html.match(/<button\b[^>]*>/g) || [];
+  ok(btns.length > 0 && btns.every(t => /\btype=/.test(t)), '首页按钮都应显式声明 type');
+  ok(html.includes('<form class="share-opts" id="shareOpts" novalidate>') && html.includes('<form class="lock" id="lockPanel"'), '首页应把分享选项与密码锁改成表单');
+  ok(appSrc.includes("shareOpts.addEventListener('submit'") && appSrc.includes("lockPanel.addEventListener('submit'"), '前端缺少表单提交处理');
+}
+
 /* ---------- 跑 ---------- */
 const suites = [
   ['有效期白名单', testExpires],
@@ -1646,6 +1690,7 @@ const suites = [
   ['第二轮加固：方法限制/请求体上限/状态筛选/登录限流', testRound2Hardening],
   ['第三轮打磨：照片白名单/加密字段/名称规范化/并发打开/稀疏分页/后台撤回', testRound3Polish],
   ['第四轮：Turnstile 人机验证（配置/校验/失败不计额/CSP）', testRound4Turnstile],
+  ['第五轮：索引计数同步/缺键筛选/过期残片/表单与语义', testRound5IndexAndSemantics],
 ];
 
 for (const [name, fn] of suites) {

@@ -52,7 +52,8 @@ for (const f of [
 const precacheBlock = (sw.match(/const PRECACHE = \[([\s\S]*?)\];/) || [])[1] || '';
 const precache = [...precacheBlock.matchAll(/'([^']+)'/g)].map(m => m[1]);
 ok(precache.length > 0, 'sw.js 缺少 PRECACHE 列表');
-ok(precache.includes('./og.webp'), 'sw.js 预缓存缺少 ./og.webp');
+ok(precache.includes('./og.png'), 'sw.js 预缓存缺少 ./og.png');
+ok(!precache.includes('./og.webp'), 'sw.js 不应再预缓存页面未声明的 og.webp');
 for (const p of [
   './index.html', './privacy.html', './js/app.js', './js/art.js', './js/tree.js',
   './js/boot.js', './js/boot-legacy.js', './icon-180.png', './icon-192.png',
@@ -127,6 +128,17 @@ ok(/Cross-Origin-Opener-Policy:\s*same-origin/i.test(headers), '_headers 缺少 
 ok(/\/og\.webp[\s\S]*?Cache-Control:\s*public/.test(headers), '_headers 缺少 og.webp 缓存规则');
 ok(/rel="preload"[^>]*fonts\/fusion-pixel-12-hans\.woff2[^>]*as="font"/.test(html), '首页缺少字体预加载');
 ok(/property="og:image:type"/.test(html), '首页缺少 og:image:type');
+ok(/<meta name="mobile-web-app-capable" content="yes" \/>/.test(html), '首页缺少 mobile-web-app-capable');
+const btnTags = html.match(/<button\b[^>]*>/g) || [];
+ok(btnTags.length > 0 && btnTags.every(t => /\btype=/.test(t)), '首页按钮都应显式声明 type，避免放进表单后被当成提交按钮');
+ok(/<form class="share-opts" id="shareOpts" novalidate>/.test(html) && /id="makeLinkBtn" type="submit"/.test(html), '分享选项应包在表单里并支持提交');
+ok(/<form class="lock" id="lockPanel" role="dialog"/.test(html) && /id="unlockBtn" type="submit"/.test(html), '密码锁应包在表单里并支持回车提交');
+ok(app.includes("shareOpts.addEventListener('submit'") && app.includes("lockPanel.addEventListener('submit'") && app.includes('function startMakeLink'), '前端缺少表单提交处理');
+ok(/@media \(max-width:640px\)\{[\s\S]*?\.pass-field input,\.by-hand\{font-size:16px\}/.test(read('style.css')), '移动端输入框字号应为 16px 以避免 iOS 聚焦缩放');
+ok(worker.includes('v: Number(rec.viewCount) || 0') && worker.includes('a: Number(rec.lastAccessAt) || 0'), '索引 metadata 缺少打开次数/最近访问字段');
+ok(worker.includes('m.v !== undefined && m.v !== null'), '后台筛选/列表未优先使用索引里的打开次数');
+ok(worker.includes('purgeable') && adminPageSrc.includes('过期残片'), '总览缺少过期残片统计');
+ok(adminPageSrc.includes('跳过（未找到）') && adminPageSrc.includes('人工审核：不可'), '后台缺少批量跳过汇总或加密复核提示');
 ok(/id="lockErr" role="alert"/.test(html), '解锁错误提示缺少 role=alert');
 ok(/id="linkMeta" aria-live="polite"/.test(html), '长链接提示缺少 aria-live');
 ok(/id="fileInput" accept="image\/jpeg,image\/png,image\/webp"/.test(html), '文件选择 accept 应与服务端白名单一致（JPG/PNG/WebP）');

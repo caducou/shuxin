@@ -1,5 +1,5 @@
-import { CARD, byId, paintCover, paintSwatch, paintPaper, pixelatePhoto } from './art.js?v=37';
-import { Fx, clamp, lerp } from './tree.js?v=37';
+import { CARD, byId, paintCover, paintSwatch, paintPaper, pixelatePhoto } from './art.js?v=38';
+import { Fx, clamp, lerp } from './tree.js?v=38';
 
 const $ = s => document.querySelector(s);
 const app = $('#app');
@@ -1284,7 +1284,7 @@ async function generateLink(pass, token) {
 }
 
 let startPending = false;
-$('#makeLinkBtn').addEventListener('click', async () => {
+async function startMakeLink() {
   if (state.busy || startPending || !verifyPanel.hidden) return;
   const btn = $('#makeLinkBtn');
   if (btn.disabled) return;
@@ -1299,7 +1299,9 @@ $('#makeLinkBtn').addEventListener('click', async () => {
   }
   // 站点没配 Turnstile（或配置没取到）：直接创建；若服务端启用了验证会返回 403 并提示重新验证
   await generateLink($('#sharePass').value.trim(), '');
-});
+}
+// 分享选项包在 <form> 里：点「生成链接」或输入框里按回车都走 submit，支持键盘与密码管理器语义
+shareOpts.addEventListener('submit', e => { e.preventDefault(); startMakeLink(); });
 
 $('#copyBtn').addEventListener('click', async () => {
   const url = shareUrl.value;
@@ -1388,9 +1390,6 @@ $('#manageBtn').addEventListener('click', async () => {
 });
 
 $('#shareUrl').addEventListener('focus', () => { try { $('#shareUrl').select(); } catch { } });
-$('#sharePass').addEventListener('keydown', e => {
-  if (e.key === 'Enter') { e.preventDefault(); $('#makeLinkBtn').click(); }
-});
 
 /* 从分享面板回到编辑：保留照片、主题、姓名和正文，不重新播撕纸/长树动画 */
 function backToEdit() {
@@ -1677,8 +1676,8 @@ async function unlock() {
     btn.textContent = '打开';
   }
 }
-$('#unlockBtn').addEventListener('click', unlock);
-lockPass.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); unlock(); } });
+// 密码锁是 <form>：点「打开」或输了密码按回车都会触发 submit，避免重复绑定导致解锁跑两次
+lockPanel.addEventListener('submit', e => { e.preventDefault(); unlock(); });
 
 async function bootReader(data) {
   if (!data || typeof data !== 'object' || typeof data.m !== 'string' || !data.m.trim()) {
