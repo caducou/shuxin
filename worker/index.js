@@ -1452,7 +1452,7 @@ async function revokeSession(env, token) {
   const obj = decodeSessionPayload(token);
   if (!obj || typeof obj.n !== 'string' || !/^[a-f0-9]{8,32}$/.test(obj.n)) return;
   const now = Math.floor(Date.now() / 1000);
-  const ttl = Math.max(1, Math.min(ADMIN_SESSION_TTL, (Number(obj.e) || now + ADMIN_SESSION_TTL) - now));
+  const ttl = Math.max(60, Math.min(ADMIN_SESSION_TTL, (Number(obj.e) || now + ADMIN_SESSION_TTL) - now));
   await env.LETTERS.put('admin:revoked:' + obj.n, '1', { expirationTtl: ttl });
 }
 
@@ -1491,7 +1491,9 @@ async function adminCooldown(env, kind, nonce, sec) {
   const now = Date.now();
   const wait = Math.ceil((prev + sec * 1000 - now) / 1000);
   if (prev && wait > 0) return wait;
-  await env.LETTERS.put(key, String(now), { expirationTtl: Math.max(1, Math.ceil(sec)) });
+  // Cloudflare KV 要求 expirationTtl 至少 60 秒；冷却判断本身用存入的时间戳计算，
+  // 键多留几十秒不影响冷却语义，也避免 30 秒/5 秒冷却直接写入失败。
+  await env.LETTERS.put(key, String(now), { expirationTtl: Math.max(60, Math.ceil(sec)) });
   return 0;
 }
 

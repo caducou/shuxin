@@ -21,6 +21,10 @@ class MemKV {
     return e.value;
   }
   async put(key, value, opts = {}) {
+    // 与线上 Cloudflare KV 一致：expirationTtl 必须至少 60 秒
+    if (opts.expirationTtl != null && Number(opts.expirationTtl) < 60) {
+      throw new Error('Invalid expiration_ttl of ' + opts.expirationTtl + '. Expiration TTL must be at least 60.');
+    }
     this.map.set(key, { value, metadata: opts.metadata || null });
     if (opts.expiration) this.expiry.set(key, opts.expiration);
   }
