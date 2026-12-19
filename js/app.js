@@ -1,5 +1,5 @@
-import { CARD, byId, paintCover, paintSwatch, paintPaper, pixelatePhoto } from './art.js?v=44';
-import { Fx, clamp, lerp } from './tree.js?v=44';
+import { CARD, byId, paintCover, paintSwatch, paintPaper, pixelatePhoto } from './art.js?v=45';
+import { Fx, clamp, lerp } from './tree.js?v=45';
 
 const $ = s => document.querySelector(s);
 const app = $('#app');
@@ -455,23 +455,53 @@ function b64decode(s) {
 }
 
 /* ---------- 布局 ---------- */
+/* 布局视口基准：软键盘只缩小 visualViewport，不应让信纸跟着缩小。
+   少数浏览器（或旧版内核）会把 innerHeight 一起缩小，输入聚焦时锁住键盘弹出前的布局尺寸。 */
+let layoutVW = window.innerWidth || 390;
+let layoutVH = window.innerHeight || 700;
+function layoutViewportSize() {
+  const iw = window.innerWidth || layoutVW;
+  const ih = window.innerHeight || layoutVH;
+  const vv = window.visualViewport;
+  const visH = vv ? vv.height : ih;
+  const ae = document.activeElement;
+  const editing = !!ae && (ae.tagName === 'TEXTAREA' || ae.tagName === 'INPUT' || ae.isContentEditable);
+  const coarse = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches;
+  // 软键盘弹起：正在输入，且可视高度明显小于布局高度（或 touch 设备的 innerHeight 也一起缩了）
+  const kbHint = editing && !!vv && layoutVH - visH > 80 && (coarse || visH !== ih);
+  if (!kbHint || Math.abs(iw - layoutVW) > 1) {
+    layoutVW = iw;
+    layoutVH = ih;
+  }
+  return { vw: layoutVW, vh: layoutVH };
+}
+
 function layout() {
   const vv = window.visualViewport;
-  const vh = vv ? vv.height : window.innerHeight;
-  const vw = vv ? vv.width : window.innerWidth;
+  const { vw, vh } = layoutViewportSize();
   const typing = state.phase === 'writing';
   // 横屏时上下空间很窄，把工具栏挪到右侧，卡片可以占满高度
   const landscape = vw > vh && vh < 560;
   const reserve = landscape ? 52 : (typing ? 128 : 300);
   const floor = landscape ? .36 : .52;
+  // 纸张尺寸只由布局视口决定：打开键盘时不再收缩
   const s = Math.max(floor, Math.min((vw - 52) / 300, (vh - reserve) / 400, 1));
   app.style.setProperty('--s', s.toFixed(3));
 
-  // 软键盘弹起来会吃掉下半屏：把卡片抬到还看得见的那一半里
-  const kb = vv && vv.height < window.innerHeight - 80;
-  if (kb) {
-    const center = ((vv.offsetTop || 0) + vv.height / 2) / window.innerHeight * 100;
-    app.style.setProperty('--card-top', Math.max(24, center).toFixed(2) + '%');
+  // 键盘弹起时信纸保持原尺寸，只把整张纸轻轻上提，让正文输入区完整露在键盘上方，
+  // 同时给顶部字标和“写好了”按钮留足净空，不互相遮挡；收起键盘后回到默认居中位置
+  const visH = vv ? vv.height : vh;
+  const visTop = vv ? (vv.offsetTop || 0) : 0;
+  const kb = !!vv && vh - visH > 80;
+  if (kb && state.mode === 'compose' && state.phase === 'writing') {
+    const headerGap = 96;         // 顶部字标 + “写好了”按钮所需的最小净空
+    const bodyBottom = 316 * s;   // .writing .body-wrap 底边（top 96 + height 220）
+    const defaultTop = vh * .43 - 200 * s;
+    const wantTop = visTop + visH - 12 - bodyBottom;
+    // 浏览器把可视区向下平移时顶部字标已滚出视野，就不必再为字标和按钮预留净空
+    const minTop = visTop > 40 ? visTop : visTop + headerGap;
+    const top = Math.max(minTop, Math.min(wantTop, defaultTop));
+    app.style.setProperty('--card-top', Math.round(top + 200 * s) + 'px');
   } else {
     app.style.removeProperty('--card-top');
   }

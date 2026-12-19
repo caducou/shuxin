@@ -255,7 +255,7 @@ npm run admin:hash -- '你的管理员密码'   # 生成带盐 PBKDF2 哈希
 
 ## 细节
 
-- 卡片尺寸固定 300×400，布局用 CSS 变量 `--s` 按视口缩放；宽屏卡片偏左、缩略图竖排；横屏按钮移到右侧。
+- 卡片尺寸固定 300×400，布局用 CSS 变量 `--s` 按视口缩放；宽屏卡片偏左、缩略图竖排；横屏按钮移到右侧。页面声明 `interactive-widget=resizes-visual`，打开软键盘时不再缩小信纸和按钮（布局基准用键盘弹出前的布局视口，兼容把 `innerHeight` 一起缩小的内核）；写信阶段只把信纸按需轻轻上提，让正文输入区完整露在键盘上方，同时给顶部字标和「写好了」按钮留出净空、互不遮挡，收起键盘后回到默认位置。
 - 所有像素画都用 2px 网格落笔，缩略图直接从封面裁切。
 - 树枝递归生成；挂到树上时卡片改用一张烘焙快照，压在枝叶之上；落枝有回弹，开信时卡片会先抬起再摆正。
 - 正文行高 `1.66`，字号 12px→9px 自适应；信纸左下角常驻「名字 n/14 · 署名 n/14 · 正文 n/300」计数，接近上限变色。收信人/署名/正文到上限会直接阻止继续输入并 toast 提示，不再静默裁字；阅读端不删字——缩到 9px 还放不下就变成可滚动文本框（`pointer-events` 仅在该状态下打开，`touch-action: pan-y`，键盘也可聚焦滚动）。粘贴改用 `setRangeText` / Selection API，`execCommand` 只留作老浏览器兜底。
@@ -293,7 +293,7 @@ npm run admin:hash -- '你的管理员密码'   # 生成带盐 PBKDF2 哈希
 
 ## 发版注意
 
-- `_headers` 给 `/js/*`、`/style.css`、`/fonts/*` 设了 `immutable` 长缓存，靠 URL 上的 `?v=` 换版本。**改前端必须同步改版本号**：`index.html` 里的 `style.css?v=` / `app.js?v=` / `boot.js?v=` / `boot-legacy.js?v=`，`js/app.js` 里 import 的 `art.js?v=` / `tree.js?v=`，以及 `worker/index.js` 里管理页引用的 `manage.js?v=`；`npm run check` 会检查这些版本号是否一致。**每次更新静态资源时同步提升 `sw.js` 的 `CACHE`（`shuxin-vN`）**，否则图片/图标这类 cache-first 资源可能暂时拿到旧版本（当前 `shuxin-v29`）；`PRECACHE` 预缓存 `og.png`（页面 `og:image` 实际声明）。
+- `_headers` 给 `/js/*`、`/style.css`、`/fonts/*` 设了 `immutable` 长缓存，靠 URL 上的 `?v=` 换版本。**改前端必须同步改版本号**：`index.html` 里的 `style.css?v=` / `app.js?v=` / `boot.js?v=` / `boot-legacy.js?v=`，`js/app.js` 里 import 的 `art.js?v=` / `tree.js?v=`，以及 `worker/index.js` 里管理页引用的 `manage.js?v=`；`npm run check` 会检查这些版本号是否一致。**每次更新静态资源时同步提升 `sw.js` 的 `CACHE`（`shuxin-vN`）**，否则图片/图标这类 cache-first 资源可能暂时拿到旧版本（当前 `shuxin-v30`）；`PRECACHE` 预缓存 `og.png`（页面 `og:image` 实际声明）。
 - 发布新代码前确认线上 `ADMIN_PASSWORD_HASH` 已是 `pbkdf2-sha256$` 且迭代次数不超过 10 万（本轮已把线上 Secret 轮换为 10 万次 PBKDF2，原密码不变）；新代码已移除旧版无盐 SHA-256 兼容路径，未轮换就部署会锁死后台。
 - `wrangler.toml` 新增 `COUNTERS` Durable Object 绑定与 `new_sqlite_classes = ["Counters"]` 迁移（tag `v1`）；首次部署会自动创建迁移，旧 KV 数据无需搬迁，已有 `views:<id>` 会在该信第一次打开时作为 DO 计数基数继续累加。
 - 公开页面（首页、`/s/:id`、`/privacy`、`/m/:id`）都带限制型 CSP：`default-src 'self'`，脚本只允许同源、Cloudflare Web Analytics 信标与 Turnstile（`https://challenges.cloudflare.com`，同时放行 `connect-src` 与 `frame-src`），`connect-src` 另放行首页字标旁一言短句的公开接口 `https://v1.hitokoto.cn`（启动兜底和管理页脚本都已拆成独立文件，**不再保留 `script-src 'unsafe-inline'`**；后台页面用 nonce CSP），样式、连接、字体、`data:`/`blob:` 图片也限制在同源与 CF 信标；同时带 HSTS、`nosniff`、`Referrer-Policy: no-referrer` 与 `Cross-Origin-Opener-Policy: same-origin`（`_headers` 与 Worker 兜底响应都已补上）。

@@ -122,6 +122,9 @@ ok(swatches.map(t => t.id).sort().join(',') === frontIds && swatches.every(t => 
   '首页主题按钮文案与前端主题清单不一致');
 
 ok(/href="\/privacy"/.test(html), '首页缺少隐私说明入口');
+ok(/interactive-widget=resizes-visual/.test(html), '视口 meta 应声明键盘只缩可视区（resizes-visual），避免信纸随键盘缩放');
+ok(app.includes('function layoutViewportSize') && app.includes('layoutVH') && app.includes("interactive-widget") === false &&
+  app.includes('headerGap = 96') && app.includes('--card-top'), '前端缺少键盘弹出时保持信纸尺寸的布局逻辑');
 ok(!/script-src[^;]*unsafe-inline/.test(headers), '_headers 的 script-src 仍含 unsafe-inline');
 ok(/Strict-Transport-Security:/i.test(headers), '_headers 缺少 HSTS');
 ok(/Cross-Origin-Opener-Policy:\s*same-origin/i.test(headers), '_headers 缺少 COOP');
