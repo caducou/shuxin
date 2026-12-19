@@ -337,9 +337,12 @@ body::after{
 
 /* ---------- share ---------- */
 .share{
-  position:absolute;z-index:7;left:50%;bottom:max(40px,calc(env(safe-area-inset-bottom) + 30px));
+  position:absolute;z-index:7;left:50%;
+  bottom:calc(max(40px,calc(env(safe-area-inset-bottom) + 30px)) + var(--kb-inset,0px));
   transform:translateX(-50%);
   width:min(92vw,420px);
+  max-height:calc(var(--vv-h,100vh) - 56px);
+  overflow:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;
   display:flex;flex-direction:column;align-items:center;gap:12px;
   text-align:center;
   animation:popIn var(--dur-normal) var(--ease-out) both;
@@ -792,11 +795,17 @@ body::after{
   border-bottom:1px solid rgba(38,40,44,.22);padding-bottom:1px;
 }
 .manage-link:hover{color:var(--ink)}
+.manage-url{height:40px;margin-top:2px}
+.manage-url[hidden]{display:none}
 
 /* 上锁的信 */
 .lock{
-  position:absolute;z-index:8;left:50%;top:50%;transform:translate(-50%,-50%);
+  position:absolute;z-index:8;left:50%;
+  top:calc(var(--vv-top,0px) + var(--vv-h,100vh) / 2);
+  transform:translate(-50%,-50%);
   width:min(86vw,330px);
+  max-height:calc(var(--vv-h,100vh) - 20px);
+  overflow:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;
   display:flex;flex-direction:column;align-items:center;gap:10px;
   padding:26px 22px 20px;border-radius:20px;text-align:center;
   background:rgba(252,252,250,.9);
@@ -827,7 +836,7 @@ body::after{
   .share-opts,.share-link{padding:10px;gap:8px}
   .share .pill{height:36px;font-size:15px;padding:0 16px}
   .chip{height:26px;font-size:11px;padding:0 10px}
-  .lock{top:50%;width:min(60vw,360px);padding:18px 18px 14px}
+  .lock{top:calc(var(--vv-top,0px) + var(--vv-h,100vh) / 2);width:min(60vw,360px);padding:18px 18px 14px}
   .lock-note{display:none}
   .lock .lock-field,.lock .pill{height:38px}
 }
@@ -855,4 +864,16 @@ body::after{
 @media (max-width:640px){
   .pass-field input,.by-hand{font-size:16px}
   .pass-eye{font-size:12px}
+}
+
+/* ---------- 触控目标不小于约 40px ---------- */
+@media (pointer:coarse){
+  .chip{min-height:40px;padding:0 14px}
+  .pill{min-height:40px}
+  .pass-eye,.pass-close,.manage-link,.pass-toggle{
+    min-height:40px;min-width:40px;padding:10px 8px;
+    display:inline-flex;align-items:center;justify-content:center;
+  }
+  .pass-entry{bottom:-40px}
+  .manage-url{height:44px}
 }

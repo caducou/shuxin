@@ -9,7 +9,10 @@
     "tail": "wrangler tail",
     "test": "node worker/test.mjs",
     "check": "node worker/check.mjs",
-    "admin:hash": "node worker/hash-admin-password.mjs"
+    "admin:hash": "node worker/hash-admin-password.mjs",
+    "smoke": "node worker/smoke.mjs",
+    "version:gate": "node worker/version-gate.mjs",
+    "backup": "node worker/backup.mjs"
   },
   "devDependencies": {
     "wrangler": "4.42.0"

@@ -1,5 +1,5 @@
-import { CARD, byId, paintCover, paintSwatch, paintPaper, pixelatePhoto } from './art.js?v=47';
-import { Fx, clamp, lerp } from './tree.js?v=47';
+import { CARD, byId, paintCover, paintSwatch, paintPaper, pixelatePhoto } from './art.js?v=48';
+import { Fx, clamp, lerp } from './tree.js?v=48';
 
 const $ = s => document.querySelector(s);
 const app = $('#app');
@@ -121,6 +121,7 @@ function draftPayload() {
     maxViews: state.maxViews,
   };
 }
+let draftPhotoDropped = false;
 function saveDraft() {
   draftTimer = 0;
   if (draftRestoring) return;
@@ -128,7 +129,21 @@ function saveDraft() {
   if (!shareLink.hidden) return; // 已生成链接（含退回的长链接）不再写草稿
   if (state.phase === 'read' || state.phase === 'broken') return;
   if (!hasDraftContent()) { clearDraft(); return; }
-  try { sessionStorage.setItem(DRAFT_KEY, JSON.stringify(draftPayload())); } catch { }
+  const full = draftPayload();
+  try {
+    sessionStorage.setItem(DRAFT_KEY, JSON.stringify(full));
+  } catch {
+    // 照片 data URL 常把 sessionStorage 配额撑满：先退回不带照片保存正文，别让整份草稿静默丢失
+    try {
+      if (full.photo) {
+        sessionStorage.setItem(DRAFT_KEY, JSON.stringify({ ...full, photo: '' }));
+        if (!draftPhotoDropped) {
+          draftPhotoDropped = true;
+          toast('照片太大，草稿只保存了文字；刷新后需要重新选照片', true, 3200);
+        }
+      }
+    } catch { }
+  }
 }
 function scheduleDraftSave(delay = 180) {
   if (draftRestoring) return;
@@ -493,6 +508,11 @@ function layout() {
   const visH = vv ? vv.height : vh;
   const visTop = vv ? (vv.offsetTop || 0) : 0;
   const kb = !!vv && vh - visH > 80;
+  // 给固定/绝对定位的弹层（分享密码框、解锁面板）提供可视区信息：
+  // 软键盘弹起时按实际可见高度居中、把底部面板抬到键盘上方，并限制最大高度可滚动
+  app.style.setProperty('--vv-h', Math.round(visH) + 'px');
+  app.style.setProperty('--vv-top', Math.round(visTop) + 'px');
+  app.style.setProperty('--kb-inset', kb ? Math.max(0, Math.round(vh - visH - visTop)) + 'px' : '0px');
   if (kb && state.mode === 'compose' && state.phase === 'writing') {
     const headerGap = 96;         // 顶部字标 + “写好了”按钮所需的最小净空
     const bodyBottom = 316 * s;   // .writing .body-wrap 底边（top 96 + height 220）
@@ -655,6 +675,8 @@ function placeCaretEnd(el) {
    所以缩字号真的能多放字。到上限就阻止继续输入并提示，不再静默截断。 */
 const MAX_BODY = 300;
 const MAX_NAME = 14;
+// 按 Unicode 码点计数：emoji 不再按 UTF-16 双字节被克扣额度，与服务端口径一致
+const charCount = v => Array.from(String(v == null ? '' : v)).length;
 let fullWarned = false;
 let lastLetterGood = '';
 let letterComposing = false;
@@ -673,9 +695,9 @@ function setCounter(el, len, max) {
   el.classList.toggle('full', len >= max);
 }
 function updateCounts() {
-  setCounter(toCount, (toName.textContent || '').length, MAX_NAME);
-  setCounter(fromCount, (fromName.textContent || '').length, MAX_NAME);
-  setCounter(letterCount, letter.value.length, MAX_BODY);
+  setCounter(toCount, charCount(toName.textContent || ''), MAX_NAME);
+  setCounter(fromCount, charCount(fromName.textContent || ''), MAX_NAME);
+  setCounter(letterCount, charCount(letter.value), MAX_BODY);
 }
 function fitText(opts) {
   const readMode = !!(opts && opts.read);
@@ -691,7 +713,7 @@ function fitText(opts) {
   return !over;
 }
 function syncLetter(showWarn = true) {
-  if (letter.value.length > MAX_BODY) {
+  if (charCount(letter.value) > MAX_BODY) {
     letter.value = lastLetterGood;
     fitText();
     updateCounts();
@@ -722,12 +744,12 @@ letter.addEventListener('beforeinput', e => {
   const it = e.inputType || '';
   if (!it.startsWith('insert') || it === 'insertFromPaste' || it === 'insertFromDrop') return;
   let add = 0;
-  if (typeof e.data === 'string') add = e.data.length;
+  if (typeof e.data === 'string') add = charCount(e.data);
   else if (it === 'insertLineBreak' || it === 'insertParagraph') add = 1;
   else return;
   const start = letter.selectionStart == null ? letter.value.length : letter.selectionStart;
   const end = letter.selectionEnd == null ? start : letter.selectionEnd;
-  if (letter.value.length - (end - start) + add > MAX_BODY) {
+  if (charCount(letter.value) - charCount(letter.value.slice(start, end)) + add > MAX_BODY) {
     e.preventDefault();
     warnLimit('letter', '正文最多 ' + MAX_BODY + ' 字，不能再写了');
   }
@@ -744,8 +766,8 @@ letter.addEventListener('paste', e => {
   const text = ((e.clipboardData || window.clipboardData).getData('text') || '').replace(/\r\n?/g, '\n');
   const start = letter.selectionStart == null ? letter.value.length : letter.selectionStart;
   const end = letter.selectionEnd == null ? start : letter.selectionEnd;
-  const baseLen = letter.value.length - (end - start);
-  if (baseLen + text.length > MAX_BODY) {
+  const baseLen = charCount(letter.value) - charCount(letter.value.slice(start, end));
+  if (baseLen + charCount(text) > MAX_BODY) {
     warnLimit('letter', '正文最多 ' + MAX_BODY + ' 字，还能再写 ' + Math.max(0, MAX_BODY - baseLen) + ' 字');
     return;
   }
@@ -781,7 +803,7 @@ function insertPlainText(el, text) {
   const syncName = showWarn => {
     const raw = el.textContent || '';
     const t = raw.replace(/[\r\n]+/g, ' ');
-    if (t.length > MAX_NAME) {
+    if (charCount(t) > MAX_NAME) {
       if (lastGood) el.textContent = lastGood; else el.innerHTML = '';
       if (showWarn) warnLimit(key, label + '最多 ' + MAX_NAME + ' 个字');
       placeCaretEnd(el);
@@ -801,12 +823,12 @@ function insertPlainText(el, text) {
     const it = e.inputType || '';
     if (!it.startsWith('insert') || it === 'insertFromPaste' || it === 'insertFromDrop') return;
     let add = 0;
-    if (typeof e.data === 'string') add = e.data.length;
+    if (typeof e.data === 'string') add = charCount(e.data);
     else if (it === 'insertParagraph' || it === 'insertLineBreak') add = 1;
     else return;
     const sel = window.getSelection && window.getSelection();
-    const selLen = sel && sel.rangeCount && el.contains(sel.anchorNode) ? sel.toString().length : 0;
-    if ((el.textContent || '').length - selLen + add > MAX_NAME) {
+    const selLen = sel && sel.rangeCount && el.contains(sel.anchorNode) ? charCount(sel.toString()) : 0;
+    if (charCount(el.textContent || '') - selLen + add > MAX_NAME) {
       e.preventDefault();
       warnLimit(key, label + '最多 ' + MAX_NAME + ' 个字');
     }
@@ -822,8 +844,8 @@ function insertPlainText(el, text) {
     let text = (e.clipboardData || window.clipboardData).getData('text') || '';
     text = text.replace(/[\r\n]+/g, ' ').replace(/\s+/g, ' ');
     const sel = window.getSelection && window.getSelection();
-    const selLen = sel && sel.rangeCount && el.contains(sel.anchorNode) ? sel.toString().length : 0;
-    if ((el.textContent || '').length - selLen + text.length > MAX_NAME) {
+    const selLen = sel && sel.rangeCount && el.contains(sel.anchorNode) ? charCount(sel.toString()) : 0;
+    if (charCount(el.textContent || '') - selLen + charCount(text) > MAX_NAME) {
       warnLimit(key, label + '最多 ' + MAX_NAME + ' 个字');
       return;
     }
@@ -852,8 +874,8 @@ document.querySelectorAll('.swatch[data-theme]').forEach(btn => {
 });
 
 $('#ownBtn').addEventListener('click', () => $('#fileInput').click());
-// 只保留服务端最终白名单里的格式：PNG / JPEG / WebP
-const UPLOAD_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+// 前端会重编码成 120×160 PNG，服务端最终只收 PNG / JPEG / WebP；
+// 选图时可以放宽到浏览器能解码的任意图片（HEIC 等由浏览器解码后再重编码）
 const MAX_UPLOAD_BYTES = 12 * 1024 * 1024;
 const MAX_UPLOAD_EDGE = 12000;
 const MAX_UPLOAD_PIXELS = 40 * 1024 * 1024;
@@ -913,9 +935,10 @@ $('#fileInput').addEventListener('change', async e => {
   const rawType = (f.type || '').toLowerCase();
   // 有些系统会给非标准的 image/jpg，归一成 image/jpeg 再判断
   const type = rawType === 'image/jpg' ? 'image/jpeg' : rawType;
-  const byExt = /\.(jpe?g|png|webp)$/i.test(f.name || '');
-  if (type ? !UPLOAD_TYPES.has(type) : !byExt) {
-    toast('只支持 JPG / PNG / WebP 照片，换一张试试', true, 3000);
+  // 只拦明显不是图片的文件；具体能不能解码交给下面的浏览器解码步骤判断（HEIC/AVIF 等能被解就收）
+  const looksImage = type ? /^image\//.test(type) : /\.(jpe?g|png|webp|hei[cf]|avif|gif|bmp)$/i.test(f.name || '');
+  if (!looksImage) {
+    toast('请选择一张图片照片，换一张试试', true, 3000);
     return;
   }
   if (f.size > MAX_UPLOAD_BYTES) {
@@ -963,7 +986,7 @@ $('#fileInput').addEventListener('change', async e => {
     scheduleDraftSave();
     toast('照片已经变成像素画了');
   } catch (err) {
-    toast('这张照片打不开，只支持 JPG / PNG / WebP；换一张试试', true, 3200);
+    toast('这张照片浏览器打不开，换一张或先转成 JPG / PNG 再试', true, 3200);
   } finally {
     if (src && typeof src.close === 'function') src.close();
     URL.revokeObjectURL(url);
@@ -1359,6 +1382,8 @@ function showLink(url, manage, locked, fallback) {
   const manageHint = $('#manageHint');
   if (manageHint) manageHint.hidden = !manage;
   if (manage) mbtn.dataset.url = manage; else delete mbtn.dataset.url;
+  const manageUrl = $('#manageUrl');
+  if (manageUrl) { manageUrl.value = manage || ''; manageUrl.hidden = true; }
   $('#revokeBtn').hidden = !(state.remote && state.remote.key);
   $('#revokeBtn').disabled = false;
   $('#copyBtn').disabled = false;
@@ -1595,8 +1620,28 @@ $('#manageBtn').addEventListener('click', async () => {
   try { await navigator.clipboard.writeText(url); ok = true; }
   catch { ok = legacyCopy(url); }
   if (ok) toast('管理链接已复制，存好可以用它撤回');
-  else toast('复制失败，长按选中管理链接吧', true);
+  else {
+    // 复制失败不能是死路：把管理链接直接显示出来，供长按/手动全选复制
+    const box = $('#manageUrl');
+    if (box) {
+      box.value = url;
+      box.hidden = false;
+      try { box.focus({ preventScroll: false }); box.select(); } catch { }
+    }
+    toast('复制失败，请在下面长按选中管理链接手动复制', true, 3200);
+  }
 });
+
+/* 离开当前这封信时把管理密钥、长链接等从隐藏 DOM 里清掉，避免残留到下一封/被同页脚本读到 */
+function clearShareLinkDom() {
+  shareUrl.value = '';
+  const mbtn = $('#manageBtn');
+  if (mbtn) { mbtn.hidden = true; delete mbtn.dataset.url; }
+  const manageUrl = $('#manageUrl');
+  if (manageUrl) { manageUrl.value = ''; manageUrl.hidden = true; }
+  const manageHint = $('#manageHint');
+  if (manageHint) manageHint.hidden = true;
+}
 
 $('#shareUrl').addEventListener('focus', () => { try { $('#shareUrl').select(); } catch { } });
 
@@ -1618,7 +1663,7 @@ function backToEdit() {
   shareLink.hidden = true;
   setPassExpanded(false, false);
   updatePassTrigger();
-  shareUrl.value = '';
+  clearShareLinkDom();
   linkMeta.hidden = true;
   linkMeta.textContent = '';
   linkMeta.classList.remove('warn');
@@ -1682,9 +1727,11 @@ function resetCompose() {
   sharePanel.classList.remove('revoked');
   shareOpts.hidden = false;
   shareLink.hidden = true;
+  clearShareLinkDom();
   linkMeta.hidden = true;
   linkMeta.textContent = '';
   linkMeta.classList.remove('warn');
+  draftPhotoDropped = false;
   $('#sharePass').value = '';
   setPassVisible($('#sharePass'), $('#sharePassEye'), false);
   setPassExpanded(false, false);
@@ -2311,6 +2358,11 @@ function scheduleResize(fromWindow) {
     if (pendingWinResize) {
       pendingWinResize = false;
       fx.resize();
+      // 旋转屏幕/窗口尺寸变化后把已经长成的树一起挪到新的基准点，避免树与卡片错位
+      if (state.mode === 'read' && fx.scene && typeof fx.setSceneBase === 'function') {
+        const landscape = window.innerWidth > window.innerHeight && window.innerHeight < 560;
+        fx.setSceneBase(landscape ? window.innerWidth * .32 : window.innerWidth / 2, window.innerHeight * .93);
+      }
       if (cardBox.classList.contains('hanging')) hangCard(state.mode === 'read' ? .46 : .42);
     }
   });
@@ -2332,9 +2384,9 @@ async function restoreDraft() {
   }
   draftRestoring = true;
   try {
-    toName.textContent = typeof d.to === 'string' ? normalizeName(d.to).slice(0, MAX_NAME) : '';
-    fromName.textContent = typeof d.from === 'string' ? normalizeName(d.from).slice(0, MAX_NAME) : '';
-    letter.value = typeof d.m === 'string' ? normalizeBody(d.m).slice(0, MAX_BODY) : '';
+    toName.textContent = typeof d.to === 'string' ? Array.from(normalizeName(d.to)).slice(0, MAX_NAME).join('') : '';
+    fromName.textContent = typeof d.from === 'string' ? Array.from(normalizeName(d.from)).slice(0, MAX_NAME).join('') : '';
+    letter.value = typeof d.m === 'string' ? Array.from(normalizeBody(d.m)).slice(0, MAX_BODY).join('') : '';
     if (typeof d.photo === 'string' && /^data:image\/(png|jpeg|webp);base64,/.test(d.photo) && d.photo.length <= 600000) {
       try {
         const img = await loadImageUrl(d.photo);
@@ -2472,7 +2524,24 @@ loadWordmarkQuote();
   if ('serviceWorker' in navigator && location.protocol === 'https:') {
     navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' }).then(r => r.update()).catch(() => { });
   }
-  try { await document.fonts.load('12px "Fusion Pixel"'); } catch { }
+  // 字体不阻塞首屏：先用系统兜底字体画出来，字体到了再重绘一次；
+  // 最多等 1 秒，慢网也不会卡在封面出现之前
+  let fontDone = false;
+  const fontReady = (async () => {
+    try {
+      if (!document.fonts || !document.fonts.load) return;
+      await Promise.race([
+        document.fonts.load('12px "Fusion Pixel"'),
+        new Promise(r => setTimeout(r, 1000)),
+      ]);
+      fontDone = true;
+      if (document.fonts.check && document.fonts.check('12px "Fusion Pixel"')) {
+        paintThumbs();
+        if (state.mode === 'compose') paintAll();
+        scheduleFitWordmarkQuote();
+      }
+    } catch { }
+  })();
   paintThumbs();
   paintAll();
   // 分组交错：封面一组、底部按钮一组、阅读按钮一组
@@ -2484,6 +2553,8 @@ loadWordmarkQuote();
   layout();
   syncCardA11y();
   markBooted();
+  void fontReady;
+  void fontDone;
 
   try {
     const sid = shortId();

@@ -1,0 +1,43 @@
+name: Rollback production
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "要回滚到的 Worker 版本 ID（wrangler deployments list 里查看）"
+        required: true
+        type: string
+      message:
+        description: "回滚原因（写入 GitHub 运行记录）"
+        required: false
+        type: string
+
+jobs:
+  rollback:
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Rollback worker version
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          wranglerVersion: "4.42.0"
+          command: rollback ${{ inputs.version }} --message "${{ inputs.message }}" --yes
+
+      - name: Post-rollback smoke test
+        env:
+          SMOKE_URL: https://caducous.indevs.in
+        run: node worker/smoke.mjs "$SMOKE_URL"

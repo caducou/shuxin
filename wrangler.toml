@@ -5,7 +5,7 @@ account_id = "79f718ec939e3c6f3be2d8be28f959f7"
 
 # 站点本身就是静态资源（根目录），Worker 只在 /s、/m、/api 这些路径上接管
 [assets]
-directory = "."
+directory = "public"
 binding = "ASSETS"
 
 [[kv_namespaces]]

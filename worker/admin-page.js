@@ -456,7 +456,7 @@ export function adminPage(nonce) {
   function errLabel(e){
     if (!e) return '请求失败';
     if (e.code === 'rate_limited') return '操作太频繁，请 ' + (e.retryAfter ? e.retryAfter + ' 秒后' : '稍后') + '再试';
-    var map = { audit_failed: '审计写入失败，请重试', note_too_long: '备注合并后超过 1000 字', not_found: '未找到', bad_ids: '选择中包含无效信件', forbidden: '没有权限', bad_note: '备注内容无效或为空', bad_mode: '备注保存方式无效', bad_risk: '风险等级无效', bad_action: '批量动作无效', method_not_allowed: '请求方法不对，刷新页面再试', internal: '内部错误', timeout: '请求超时，请稍后重试', network: '网络没接通，请检查连接后重试' };
+    var map = { audit_failed: '审计写入失败，请重试', note_too_long: '备注合并后超过 1000 字', not_found: '未找到', bad_ids: '选择中包含无效信件', forbidden: '没有权限', bad_note: '备注内容无效或为空', bad_mode: '备注保存方式无效', bad_risk: '风险等级无效', bad_action: '批量动作无效', method_not_allowed: '请求方法不对，刷新页面再试', internal: '内部错误', timeout: '请求超时，请稍后重试', network: '网络没接通，请检查连接后重试', partial: '主体已清理，部分残留已进入待清理队列，稍后自动重试' };
     return map[e.code] || e.message || '请求失败';
   }
   function clearSelection(){

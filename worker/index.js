@@ -28,6 +28,7 @@ const EXPORT_MAX = 1000;         // 一次最多导出多少封
 const ADMIN_EXPORT_COOLDOWN = 30; // 同一后台会话两次导出最短间隔（秒）
 const ADMIN_BATCH_COOLDOWN = 5;   // 同一后台会话两次批量操作最短间隔（秒）
 const HSTS = 'max-age=31536000; includeSubDomains';
+const APP_VERSION = '48'; // 与 public/index.html 的 ?v= 保持一致，/api/health 与发版冒烟用
 
 // 启动脚本已移到 js/boot.js，公开页不再需要 script-src 'unsafe-inline'
 const PUBLIC_CSP =
@@ -100,6 +101,15 @@ export class Counters {
     this.queue = run.then(() => { }, () => { });
     return run;
   }
+  async alarm() {
+    try {
+      const nowSec = Math.floor(Date.now() / 1000);
+      const rec = await this.state.storage.get('create');
+      if (rec && (Number(rec.hour) + 1) * 3600 <= nowSec) {
+        await this.state.storage.delete('create');
+      }
+    } catch { }
+  }
   async handle(req) {
     const reply = (obj, status = 200) => new Response(JSON.stringify(obj), {
       status,
@@ -122,6 +132,12 @@ export class Counters {
       }
       rec.n = used + 1;
       await storage.put('create', rec);
+      // 下一个整点后自动清掉过期限额记录，DO storage 不会随着运行时间无限保留
+      try {
+        if (typeof storage.setAlarm === 'function') {
+          await storage.setAlarm((hour + 1) * 3600 * 1000 + 60000);
+        }
+      } catch { }
       return reply({ ok: true, used: rec.n, limit });
     }
     if (url.pathname === '/create/release') {
@@ -176,6 +192,13 @@ export class Counters {
       const views = Math.max(Number(rec && rec.v) || 0, base);
       if (!rec || Number(rec.v) !== views) await storage.put('views', { v: views });
       return reply({ ok: true, views });
+    }
+    if (url.pathname === '/purge') {
+      // 信件物理清理时一并清掉 DO 里的计数状态，避免对象存储残留
+      try { await storage.delete('views'); } catch { }
+      try { await storage.delete('create'); } catch { }
+      try { if (typeof storage.deleteAlarm === 'function') await storage.deleteAlarm(); } catch { }
+      return reply({ ok: true });
     }
     if (url.pathname === '/open') {
       const base = Math.max(0, Math.floor(Number(body.base) || 0));
@@ -298,8 +321,31 @@ async function sha256hex(str) {
   return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('');
 }
 
-async function hashShort(str) {
-  return (await sha256hex(String(str == null ? '' : str))).slice(0, 32);
+const hmacKeyCache = new Map();
+function hashSecret(env) {
+  const v = env && ((env.IP_HASH_SECRET && String(env.IP_HASH_SECRET)) ||
+    (env.ADMIN_SESSION_SECRET && String(env.ADMIN_SESSION_SECRET)) ||
+    (env.ADMIN_PASSWORD_HASH && String(env.ADMIN_PASSWORD_HASH)));
+  // 本地开发/测试没有配置任何 Secret 时退回到固定占位串，仅用于本地；
+  // 线上部署必须配置管理员 Secret，此时 IP/UA 一律使用真实密钥做带用途分离的 HMAC。
+  return v || 'shuxin-local-dev-only';
+}
+async function purposeHash(env, purpose, value) {
+  const secret = hashSecret(env);
+  let key = hmacKeyCache.get(secret);
+  if (!key) {
+    key = await crypto.subtle.importKey(
+      'raw', new TextEncoder().encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']
+    );
+    if (hmacKeyCache.size > 8) hmacKeyCache.clear();
+    hmacKeyCache.set(secret, key);
+  }
+  const mac = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(String(purpose) + ':' + String(value == null ? '' : value)));
+  return [...new Uint8Array(mac)].slice(0, 16).map(b => b.toString(16).padStart(2, '0')).join('');
+}
+async function requestIpKey(env, req, purpose) {
+  const ip = req.headers.get('cf-connecting-ip') || 'local';
+  return purposeHash(env, purpose, ip);
 }
 
 /* ---------- 接口异常分类计数（诊断用，近似） ----------
@@ -391,6 +437,15 @@ async function readJsonCapped(req, maxBytes) {
   } catch {
     return { body: null };
   }
+}
+
+/* 所有接口统一用带上限的读取：防止未认证或低权限接口被超大 JSON 拖垮 */
+async function readBody(req, maxBytes) {
+  const declared = Number(req.headers.get('content-length'));
+  if (Number.isFinite(declared) && declared > maxBytes) return { tooLarge: true, body: null };
+  const r = await readJsonCapped(req, maxBytes);
+  if (r.tooLarge) return { tooLarge: true, body: null };
+  return { tooLarge: false, body: r.body };
 }
 
 function b64ToBytes(str) {
@@ -623,7 +678,7 @@ async function validatePayload(payload, enc, onPhotoReject) {
   if (typeof data.m !== 'string') return 'bad_payload';
   const cleanBody = normalizeBody(data.m);
   if (!cleanBody.trim()) return 'bad_payload';
-  if (cleanBody.length > MAX_BODY) return 'bad_payload';
+  if ([...cleanBody].length > MAX_BODY) return 'bad_payload';
   if (data.t !== undefined && (typeof data.t !== 'string' || !THEMES.has(data.t))) return 'bad_payload';
   if (data.to !== undefined && !validName(data.to)) return 'bad_payload';
   if (data.from !== undefined && !validName(data.from)) return 'bad_payload';
@@ -674,7 +729,7 @@ function canonicalPayload(payload, enc) {
 function validName(v) {
   if (typeof v !== 'string' || v.length > MAX_NAME_RAW) return false;
   if (/[\u0000-\u001F\u007F-\u009F]/.test(v)) return false;
-  return normalizeName(v).length <= MAX_NAME;
+  return [...normalizeName(v)].length <= MAX_NAME;
 }
 
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -1092,8 +1147,10 @@ async function createLetter(req, env, ctx) {
     maxViews = n;
   }
 
-  // 轻量限流：同一 IP 每小时最多创建若干封，挡一下脚本刷
-  const ip = req.headers.get('cf-connecting-ip') || 'local';
+  // 轻量限流：同一 IP 每小时最多创建若干封，挡一下脚本刷。
+  // IP 不落原始值：统一做带用途分离的 HMAC 后再进 KV key / DO 对象名。
+  const ipRaw = req.headers.get('cf-connecting-ip') || 'local';
+  const ip = await purposeHash(env, 'create-ip', ipRaw);
   const bucket = 'rl:' + ip + ':' + new Date().toISOString().slice(0, 13);
   const limit = Number(env.RATE_LIMIT) || RATE_LIMIT;
   const nowSec = Math.floor(Date.now() / 1000);
@@ -1112,7 +1169,7 @@ async function createLetter(req, env, ctx) {
     const tsToken = typeof body.turnstileToken === 'string' && body.turnstileToken
       ? body.turnstileToken
       : (req.headers.get('cf-turnstile-response') || '');
-    const turnstile = await verifyTurnstile(env, tsToken, ip);
+    const turnstile = await verifyTurnstile(env, tsToken, ipRaw);
     if (!turnstile.ok) {
       if (turnstile.error === 'turnstile_unavailable') {
         return fail('turnstile_unavailable', 503, { 'retry-after': '5' });
@@ -1148,8 +1205,6 @@ async function createLetter(req, env, ctx) {
     fallbackCount = used + pending + 1;
   }
   try {
-    if (pendingSlot) await env.LETTERS.put(bucket, String(fallbackCount), { expirationTtl: 3600 * 2 });
-
   const now = Math.floor(Date.now() / 1000);
   const expiresAt = now + EXPIRES[expKey];
   const ownerKey = body.owner && /^[a-f0-9]{16,64}$/i.test(body.owner) ? body.owner : randomHex(24);
@@ -1206,8 +1261,8 @@ async function createLetter(req, env, ctx) {
     flaggedAt: null,
     updatedAt: now,
     lastAccessAt: null,
-    ipHash: await hashShort('ip:' + ip),
-    userAgentHash: await hashShort('ua:' + ua),
+    ipHash: await purposeHash(env, 'admin-ip', ipRaw),
+    userAgentHash: await purposeHash(env, 'admin-ua', ua),
     createdAtIso: new Date(now * 1000).toISOString(),
     reviewedAt: null,
   };
@@ -1232,6 +1287,13 @@ async function createLetter(req, env, ctx) {
     if (pendingSlot) {
       const left = (pendingCreates.get(ip) || 1) - 1;
       if (left > 0) pendingCreates.set(ip, left); else pendingCreates.delete(ip);
+      // 成功创建后再把计数镜像进 KV：进行中的占位只放在 isolate 内，避免 KV 与占位重复计数
+      if (created) {
+        try {
+          const cur = Number(await env.LETTERS.get(bucket)) || 0;
+          await env.LETTERS.put(bucket, String(Math.max(cur, fallbackCount)), { expirationTtl: 3600 * 2 });
+        } catch { }
+      }
     }
     if (counterReserved && !created) {
       try {
@@ -1254,9 +1316,15 @@ async function readLetter(id, req, env, ctx) {
   const now = Math.floor(Date.now() / 1000);
   if (meta.e && now > meta.e) return json({ error: 'expired' }, 410);
 
-  const kvViews = Number(await env.LETTERS.get('views:' + id)) || 0;
-  const views = await currentViews(env, id, kvViews);
-  if (meta.m && views >= meta.m) return json({ error: 'limit' }, 410);
+  let views = await currentViews(env, id, Number(await env.LETTERS.get('views:' + id)) || 0);
+  // 限次信（“只看一次”等）在服务端交付时原子消费：不再依赖前端事后调用 /opened，
+  // 绕过页面直接反复 GET 也会消耗次数；/opened 对限次信不再累加，无法替别人刷掉次数。
+  if (meta.m) {
+    const consumed = await consumeView(env, id, meta, now);
+    if (consumed.limit) return json({ error: 'limit' }, 410);
+    if (!consumed.ok) return json({ error: 'internal' }, 503);
+    views = consumed.views;
+  }
 
   const head = { x: meta.x, t: meta.t, c: meta.c, e: meta.e, v: views, m: meta.m };
   return new Response(got.value, {
@@ -1272,6 +1340,40 @@ async function readLetter(id, req, env, ctx) {
       'cross-origin-opener-policy': 'same-origin',
     },
   });
+}
+
+/* 交付时消费一次打开：配置了 COUNTERS 时交给 view:<id> DO 串行判断与累加；
+   没有 DO 时退回 KV 读改写 + isolate 内 pendingOpens 占位（近似）。 */
+async function consumeView(env, id, meta, now) {
+  const storedViews = Number(await env.LETTERS.get('views:' + id)) || 0;
+  if (countersAvailable(env)) {
+    let r = null;
+    try {
+      r = await counterCall(env, 'view:' + id, '/open', {
+        base: storedViews,
+        max: meta.m == null ? null : Number(meta.m),
+      });
+    } catch { r = null; }
+    if (r) {
+      if (r.limit) return { limit: true, views: Number(r.views) || 0 };
+      if (!r.ok) return { ok: false };
+      const next = Math.max(0, Number(r.views) || 0);
+      await mirrorOpen(env, id, meta, next, now);
+      return { ok: true, views: next };
+    }
+  }
+  const pending = pendingOpens.get(id) || 0;
+  const views = storedViews + pending;
+  if (meta.m && views >= meta.m) return { limit: true, views };
+  const next = views + 1;
+  pendingOpens.set(id, pending + 1);
+  try {
+    await mirrorOpen(env, id, meta, next, now);
+    return { ok: true, views: next };
+  } finally {
+    const left = (pendingOpens.get(id) || 1) - 1;
+    if (left > 0) pendingOpens.set(id, left); else pendingOpens.delete(id);
+  }
 }
 
 /* 把原子计数结果镜像回 KV 与后台索引（列表展示用）；镜像失败不影响主流程 */
@@ -1299,7 +1401,7 @@ async function mirrorOpen(env, id, meta, next, now) {
    跨 isolate 并发也不会多记，“只看一次”以它为准；
    没有 DO 绑定时退回 KV 读改写 + isolate 内 pendingOpens 占位（近似值）。 */
 async function openLetter(id, req, env, ctx) {
-  const ip = req.headers.get('cf-connecting-ip') || 'local';
+  const ip = await requestIpKey(env, req, 'open-ip');
   const sec = Math.floor(Date.now() / 1000);
   const bucket = 'rl:open:' + ip + ':' + Math.floor(sec / OPEN_WINDOW);
   const hits = Number(await env.LETTERS.get(bucket)) || 0;
@@ -1318,6 +1420,13 @@ async function openLetter(id, req, env, ctx) {
   if (meta.e && now > meta.e) return json({ error: 'expired' }, 410);
 
   const storedViews = Number(await env.LETTERS.get('views:' + id)) || 0;
+
+  // 限次信在 GET 交付时已原子消费，这里不再累加，避免重复计数或被人无凭证刷掉次数
+  if (meta.m != null) {
+    const views = await currentViews(env, id, storedViews);
+    if (views >= Number(meta.m)) return json({ error: 'limit' }, 410);
+    return json({ views, maxViews: meta.m, consumedAtDelivery: true });
+  }
 
   if (countersAvailable(env)) {
     let r = null;
@@ -1352,7 +1461,9 @@ async function openLetter(id, req, env, ctx) {
 
 /* ---------- 撤回 ---------- */
 async function revokeLetter(id, req, env) {
-  const body = await readJson(req);
+  const parsed = await readBody(req, 4096);
+  if (parsed.tooLarge) return json({ error: 'too_large' }, 413);
+  const body = parsed.body;
   const key = body && String(body.key || '');
   const got = await env.LETTERS.getWithMetadata('letter:' + id, 'arrayBuffer');
   if (!got.value || !got.metadata) return json({ error: 'missing' }, 404);
@@ -1371,7 +1482,9 @@ async function revokeLetter(id, req, env) {
 
 /* ---------- 管理 ---------- */
 async function manageLetter(id, req, env) {
-  const body = await readJson(req);
+  const parsed = await readBody(req, 4096);
+  if (parsed.tooLarge) return json({ error: 'too_large' }, 413);
+  const body = parsed.body;
   const key = body && typeof body.key === 'string' ? body.key : '';
   const got = await env.LETTERS.getWithMetadata('letter:' + id, 'arrayBuffer');
   if (!got.value || !got.metadata) return json({ error: 'missing' }, 404);
@@ -1427,7 +1540,9 @@ async function verifyAdminPassword(env, password) {
 
 async function sessionKey(env) {
   const secret = (env.ADMIN_SESSION_SECRET && String(env.ADMIN_SESSION_SECRET)) ||
-    (env.ADMIN_PASSWORD_HASH && String(env.ADMIN_PASSWORD_HASH)) || 'unconfigured';
+    (env.ADMIN_PASSWORD_HASH && String(env.ADMIN_PASSWORD_HASH));
+  // 未配置管理员凭证时返回 null：宁可直接拒绝验签，也不能用公开的默认密钥伪造会话
+  if (!secret) return null;
   return crypto.subtle.importKey(
     'raw',
     new TextEncoder().encode('shuxin-admin-session:' + secret),
@@ -1438,8 +1553,10 @@ async function sessionKey(env) {
 }
 
 async function signSession(env, expTs) {
+  const key = await sessionKey(env);
+  if (!key) throw new Error('admin_unconfigured');
   const payload = bufToB64u(new TextEncoder().encode(JSON.stringify({ e: expTs, n: randomHex(8) })));
-  const mac = await crypto.subtle.sign('HMAC', await sessionKey(env), new TextEncoder().encode(payload));
+  const mac = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(payload));
   return payload + '.' + bufToB64u(new Uint8Array(mac));
 }
 
@@ -1456,11 +1573,13 @@ function decodeSessionPayload(token) {
 
 async function verifySession(env, token) {
   if (!token || typeof token !== 'string') return false;
+  const key = await sessionKey(env);
+  if (!key) return false;
   const dot = token.indexOf('.');
   if (dot < 1) return false;
   const payload = token.slice(0, dot);
   const sig = token.slice(dot + 1);
-  const mac = new Uint8Array(await crypto.subtle.sign('HMAC', await sessionKey(env), new TextEncoder().encode(payload)));
+  const mac = new Uint8Array(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(payload)));
   if (!timingSafeEqual(sig, bufToB64u(mac))) return false;
   const obj = decodeSessionPayload(token);
   if (!obj || typeof obj.e !== 'number' || !(obj.e > Math.floor(Date.now() / 1000))) return false;
@@ -1527,7 +1646,7 @@ function adminCookie(value, maxAge, req) {
 /* ---------- 审计日志 ----------
    写入失败自动重试一次，并返回是否成功：
    普通操作可以"先操作、后记日志"，导出与物理清理这类合规敏感操作由调用方检查返回值。 */
-async function audit(env, entry) {
+async function auditWrite(env, entry, keyOverride) {
   const now = Date.now();
   const id = randomHex(6);
   const detail = String(entry.detail || '').slice(0, AUDIT_DETAIL_MAX);
@@ -1541,7 +1660,7 @@ async function audit(env, entry) {
     timeIso: new Date(now).toISOString(),
     detail,
   };
-  const key = 'audit:' + String(9999999999999 - now).padStart(13, '0') + ':' + id;
+  const key = keyOverride || ('audit:' + String(9999999999999 - now).padStart(13, '0') + ':' + id);
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
       await env.LETTERS.put(key, JSON.stringify(rec), {
@@ -1549,17 +1668,22 @@ async function audit(env, entry) {
         metadata: { i: rec.id, l: rec.letterId, a: rec.action, t: rec.time, r: rec.result, d: detail },
         expirationTtl: ADMIN_AUDIT_TTL,
       });
-      return true;
+      return key;
     } catch { }
   }
-  return false;
+  return null;
+}
+async function audit(env, entry) {
+  return !!(await auditWrite(env, entry));
 }
 
 async function adminLogin(req, env, ctx) {
-  const body = await readJson(req);
+  const parsed = await readBody(req, 4096);
+  if (parsed.tooLarge) return adminJson({ error: 'too_large' }, 413);
+  const body = parsed.body;
   const password = body && typeof body.password === 'string' ? body.password : '';
   const ip = req.headers.get('cf-connecting-ip') || 'local';
-  const ipHash = await hashShort('ip:' + ip);
+  const ipHash = await purposeHash(env, 'admin-ip', ip);
   const failKey = 'admin:fail:' + ipHash;
   const now = Math.floor(Date.now() / 1000);
 
@@ -1888,6 +2012,7 @@ async function adminExport(env, url, nonce) {
   let cursorIn;
   let pages = 0;
   let truncated = false;
+  let listComplete = false;
   const entries = [];
   while (entries.length < EXPORT_MAX && pages < 50) {
     const res = await env.LETTERS.list({ prefix: 'admin:idx:', limit: 1000, cursor: cursorIn });
@@ -1901,10 +2026,17 @@ async function adminExport(env, url, nonce) {
       if (!(await adminEntryMatches(env, id, m, f, now))) continue;
       entries.push({ id, m });
     }
-    if (entries.length >= EXPORT_MAX) { if (!res.list_complete) truncated = true; break; }
-    if (!res || res.list_complete || !res.cursor) break;
+    if (entries.length >= EXPORT_MAX) {
+      // 刚好凑满上限但列表还有后续：文件只含前 N 条，必须标截断
+      if (!res || !res.list_complete) truncated = true;
+      break;
+    }
+    if (!res || res.list_complete || !res.cursor) { listComplete = true; break; }
     cursorIn = res.cursor;
+    if (!cursorIn) { listComplete = true; break; }
   }
+  // 扫满 50 页仍未扫完列表（且没凑满上限）同样属于截断，不能声称完整
+  if (!listComplete && entries.length < EXPORT_MAX) truncated = true;
 
   const rows = await mapLimit(entries, 10, async ({ id, m }) => {
     let rec = null;
@@ -2071,7 +2203,9 @@ async function adminLetterPhoto(id, env) {
 }
 
 async function adminFlagLetter(id, req, env) {
-  const body = await readJson(req);
+  const parsed = await readBody(req, 4096);
+  if (parsed.tooLarge) return adminJson({ error: 'too_large' }, 413);
+  const body = parsed.body;
   const risk = body && body.risk;
   if (typeof risk !== 'string' || !RISK_LEVELS.has(risk)) return adminJson({ error: 'bad_risk' }, 400);
   const got = await env.LETTERS.getWithMetadata('letter:' + id, 'arrayBuffer');
@@ -2099,7 +2233,9 @@ async function adminFlagLetter(id, req, env) {
 }
 
 async function adminNoteLetter(id, req, env) {
-  const body = await readJson(req);
+  const parsed = await readBody(req, 16384);
+  if (parsed.tooLarge) return adminJson({ error: 'too_large' }, 413);
+  const body = parsed.body;
   const note = body && body.note;
   if (typeof note !== 'string' || note.length > MAX_NOTE) return adminJson({ error: 'bad_note' }, 400);
   const rawMode = body && body.mode;
@@ -2136,7 +2272,9 @@ async function adminNoteLetter(id, req, env) {
 }
 
 async function adminReviewLetter(id, req, env) {
-  const body = await readJson(req);
+  const parsed = await readBody(req, 4096);
+  if (parsed.tooLarge) return adminJson({ error: 'too_large' }, 413);
+  const body = parsed.body;
   const reviewed = !body || body.reviewed !== false;
   const got = await env.LETTERS.getWithMetadata('letter:' + id, 'arrayBuffer');
   if (!got.value || !got.metadata) return adminJson({ error: 'not_found' }, 404);
@@ -2187,16 +2325,24 @@ async function adminRevokeLetter(id, env) {
 /* 物理清理：连同后台记录、打开次数、列表索引一起删掉，只留审计日志。
    审计写失败时不执行删除，返回 audit_failed，避免"删了却没留下记录"。 */
 async function deleteIndexKeysById(env, id) {
+  const failed = [];
   let cursorIn;
   for (let pages = 0; pages < 50; pages++) {
     const res = await env.LETTERS.list({ prefix: 'admin:idx:', cursor: cursorIn });
     const keys = (res && res.keys) || [];
     for (const k of keys) {
-      if (k.name.endsWith(':' + id)) await env.LETTERS.delete(k.name).catch(() => { });
+      if (k.name.endsWith(':' + id)) {
+        try { await env.LETTERS.delete(k.name); } catch { failed.push(k.name); }
+      }
     }
     if (!res || res.list_complete || !res.cursor) break;
     cursorIn = res.cursor;
   }
+  return failed;
+}
+
+async function removePendingPurge(env, id) {
+  try { await env.LETTERS.delete('admin:purgeq:' + id); } catch { }
 }
 
 async function purgeLetterRecord(env, id, detail) {
@@ -2208,14 +2354,28 @@ async function purgeLetterRecord(env, id, detail) {
   let createdAt = got.metadata && got.metadata.c;
   if (!createdAt && recMeta) createdAt = Number(recMeta.createdAt) || 0;
 
-  const logged = await audit(env, { letterId: id, action: 'letter_purged', result: 'ok', detail });
-  if (!logged) return 'audit_failed';
+  // 先写一条 pending 审计占位：审计完全不可用时仍按原约定中止清理、不删除数据
+  const auditKey = await auditWrite(env, { letterId: id, action: 'letter_purged', result: 'pending', detail });
+  if (!auditKey) return 'audit_failed';
 
   const keys = ['letter:' + id, 'meta:' + id, 'views:' + id, 'admin:meta:' + id];
   if (createdAt) keys.push(indexKey(createdAt, id));
-  await Promise.all(keys.map(k => env.LETTERS.delete(k).catch(() => { })));
+  const failed = [];
+  const results = await Promise.allSettled(keys.map(k => env.LETTERS.delete(k)));
+  results.forEach((r, i) => { if (r.status === 'rejected') failed.push(keys[i]); });
   // 旧信两处都缺 createdAt 时算不出索引 key，按前缀扫描并匹配末尾 ID 兜底
-  if (!createdAt) await deleteIndexKeysById(env, id).catch(() => { });
+  if (!createdAt) {
+    try {
+      const scanFailed = await deleteIndexKeysById(env, id);
+      failed.push(...scanFailed);
+    } catch { failed.push('index-scan'); }
+  }
+  // DO 计数状态一并清理；失败也记入待清理队列
+  let doPending = false;
+  if (countersAvailable(env)) {
+    try { await counterCall(env, 'view:' + id, '/purge', {}); }
+    catch { doPending = true; }
+  }
 
   // 被清理的恰好是最近打开的信：把全局最近访问标记一起清掉，统计页不残留旧时间
   try {
@@ -2227,13 +2387,78 @@ async function purgeLetterRecord(env, id, detail) {
       await env.LETTERS.delete('admin:lastAccessId');
     }
   } catch { }
+
+  const partial = failed.length > 0 || doPending;
+  if (partial) {
+    // 删除失败不吞错：返回 partial，并把未删掉的键放进待清理队列，下次统计/清理时重试
+    const queue = {
+      id,
+      keys: [...new Set(failed.filter(k => k !== 'index-scan'))],
+      scan: failed.includes('index-scan') || !createdAt,
+      do: doPending,
+      at: Math.floor(Date.now() / 1000),
+    };
+    try { await env.LETTERS.put('admin:purgeq:' + id, JSON.stringify(queue), { expirationTtl: 30 * 86400 }); } catch { }
+    await auditWrite(env, {
+      letterId: id,
+      action: 'letter_purged',
+      result: 'partial',
+      detail: (detail + ' pending=' + failed.length + (doPending ? ' do=1' : '')).slice(0, AUDIT_DETAIL_MAX),
+    }, auditKey);
+    return 'partial';
+  }
+
+  await removePendingPurge(env, id);
+  await auditWrite(env, { letterId: id, action: 'letter_purged', result: 'ok', detail }, auditKey);
   return 'ok';
+}
+
+/* 重试待清理队列：KV 瞬时失败或 DO 清理失败留下的尾巴，在后台访问时顺手补齐 */
+async function retryPendingPurges(env, limit = 5) {
+  let retried = 0;
+  let pending = 0;
+  try {
+    const res = await env.LETTERS.list({ prefix: 'admin:purgeq:', limit: 100 });
+    const keys = (res && res.keys) || [];
+    pending = keys.length;
+    for (const k of keys.slice(0, limit)) {
+      let q = null;
+      try { q = JSON.parse(await env.LETTERS.get(k.name)); } catch { }
+      if (!q || !q.id) { try { await env.LETTERS.delete(k.name); } catch { } continue; }
+      const failed = [];
+      for (const key of (Array.isArray(q.keys) ? q.keys : [])) {
+        try { await env.LETTERS.delete(key); } catch { failed.push(key); }
+      }
+      let scanFailed = null;
+      if (q.scan) {
+        try { scanFailed = await deleteIndexKeysById(env, q.id); } catch { scanFailed = ['index-scan']; }
+      }
+      let doFailed = false;
+      if (q.do && countersAvailable(env)) {
+        try { await counterCall(env, 'view:' + q.id, '/purge', {}); } catch { doFailed = true; }
+      }
+      const allFailed = [...failed, ...(scanFailed || [])];
+      if (allFailed.length || doFailed) {
+        q.keys = [...new Set(allFailed.filter(x => x !== 'index-scan'))];
+        q.scan = q.scan && !!(scanFailed && scanFailed.length);
+        q.do = doFailed;
+        q.tries = (Number(q.tries) || 0) + 1;
+        try { await env.LETTERS.put(k.name, JSON.stringify(q), { expirationTtl: 30 * 86400 }); } catch { }
+      } else {
+        try { await env.LETTERS.delete(k.name); pending = Math.max(0, pending - 1); } catch { }
+        await audit(env, { letterId: q.id, action: 'letter_purged', result: 'ok', detail: 'retried' });
+      }
+      retried++;
+    }
+  } catch { }
+  return { retried, pending };
 }
 
 async function adminPurgeLetter(id, env) {
   const result = await purgeLetterRecord(env, id, 'single');
   if (result === 'not_found') return adminJson({ error: 'not_found' }, 404);
   if (result === 'audit_failed') return adminJson({ error: 'audit_failed' }, 500);
+  if (result === 'partial') return adminJson({ ok: false, partial: true, error: 'partial', id, pending: true }, 207);
   return adminJson({ ok: true, id });
 }
 
@@ -2242,7 +2467,9 @@ async function adminPurgeLetter(id, env) {
 const BATCH_ACTIONS = new Set(['flag', 'note', 'review', 'revoke', 'purge']);
 
 async function adminBatch(req, env, nonce) {
-  const body = await readJson(req);
+  const parsed = await readBody(req, 65536);
+  if (parsed.tooLarge) return adminJson({ error: 'too_large' }, 413);
+  const body = parsed.body;
   const reject = async (error, detail) => {
     await audit(env, {
       action: 'batch_completed',
@@ -2299,7 +2526,7 @@ async function adminBatch(req, env, nonce) {
     try {
       if (action === 'purge') {
         const done = await purgeLetterRecord(env, id, tag);
-        results.push(done === 'ok' ? { id, ok: true } : { id, ok: false, error: done });
+        results.push(done === 'ok' ? { id, ok: true } : { id, ok: false, error: done, partial: done === 'partial' });
         continue;
       }
       const got = await env.LETTERS.getWithMetadata('letter:' + id, 'arrayBuffer');
@@ -2451,6 +2678,8 @@ async function adminAuditList(env, url) {
 
 async function adminStats(env, ctx) {
   const indexing = await ensureAdminBoot(env, ctx);
+  let purgeQueue = { retried: 0, pending: 0 };
+  try { purgeQueue = await retryPendingPurges(env, 5); } catch { }
   let cursorIn;
   let pages = 0;
   let total = 0, plain = 0, encrypted = 0, revoked = 0, expired = 0, highRisk = 0, latestCreated = 0;
@@ -2518,6 +2747,7 @@ async function adminStats(env, ctx) {
     purgeable,
     truncated,
     scannedPages: pages,
+    pendingPurges: purgeQueue.pending,
     backfill: await backfillStatus(env),
     errors,
     errorsDate,
@@ -2707,7 +2937,7 @@ function managePage(id) {
   <button class="ghost" id="back">回到首页</button>
   <p class="msg" id="msg" role="status"></p>
 </div>
-<script src="/js/manage.js?v=47"></script>
+<script src="/js/manage.js?v=48"></script>
 </body></html>`;
   return new Response(html, {
     headers: {
@@ -2742,9 +2972,10 @@ export default {
     if (p === '/admin/api' || p.startsWith('/admin/api/')) {
       try {
         return await handleAdminApi(req, env, url, ctx);
-      } catch {
-        // 不泄露栈信息、KV key 结构或内部细节
+      } catch (err) {
+        // 不泄露栈信息、KV key 结构或内部细节；只留一条便于检索的结构化错误日志
         bumpErrorMetric(env, ctx, 'admin.internal');
+        try { console.error(JSON.stringify({ evt: 'admin_internal', path: url.pathname, msg: String(err && err.message || err).slice(0, 160) })); } catch { }
         return adminJson({ error: 'internal' }, 500);
       }
     }
@@ -2783,6 +3014,19 @@ export default {
       h.set('strict-transport-security', HSTS);
       h.set('cross-origin-opener-policy', 'same-origin');
       return new Response(res.body, { status: res.status, headers: h });
+    }
+    if (p === '/api/health') {
+      if (req.method !== 'GET' && req.method !== 'HEAD') return allowOnly('GET, HEAD');
+      // 轻量健康检查：只探测 KV 可读，不暴露配置、版本号以外的内部细节
+      let kv = false;
+      try { await env.LETTERS.get('health:probe'); kv = true; } catch { kv = false; }
+      return json({
+        ok: kv,
+        version: APP_VERSION,
+        kv,
+        counters: countersAvailable(env),
+        time: Math.floor(Date.now() / 1000),
+      }, kv ? 200 : 503, { 'cache-control': 'no-store' });
     }
     if (p === '/api/config') {
       if (req.method !== 'GET' && req.method !== 'HEAD') return allowOnly('GET, HEAD');

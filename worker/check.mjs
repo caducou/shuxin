@@ -5,7 +5,15 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
-const read = p => readFileSync(join(root, p), 'utf8');
+// 站点静态资源统一在 public/（白名单式发布），worker 与配置仍在仓库根
+const pubFile = p => join(root, 'public', p);
+const read = p => {
+  const pub = pubFile(p);
+  return readFileSync(existsSync(pub) ? pub : join(root, p), 'utf8');
+};
+const publicAsset = p => existsSync(pubFile(p.split('?')[0]));
+const ROOT_FILES = new Set(['worker/index.js','worker/admin-page.js','worker/test.mjs','worker/check.mjs','worker/hash-admin-password.mjs','wrangler.toml','package.json','package-lock.json','.github/workflows/ci.yml']);
+
 const fails = [];
 const ok = (cond, msg) => { if (!cond) fails.push(msg); };
 
@@ -42,29 +50,34 @@ for (const f of [
   'og.png', 'robots.txt', 'sw.js', '_headers',
   'js/app.js', 'js/art.js', 'js/tree.js', 'js/boot.js', 'js/boot-legacy.js', 'js/manage.js',
   'fonts/fusion-pixel-12-hans.woff2', 'icon-180.png', 'icon-192.png', 'icon-512.png', 'icon-maskable-512.png',
-  'worker/index.js', 'worker/admin-page.js', 'worker/test.mjs', 'worker/check.mjs', 'worker/hash-admin-password.mjs',
-  'wrangler.toml', 'package.json', 'package-lock.json', '.github/workflows/ci.yml',
 ]) {
+  ok(publicAsset(f), `缺少公开静态文件：public/${f}`);
+}
+for (const f of [...ROOT_FILES]) {
   ok(existsSync(join(root, f)), `缺少文件：${f}`);
 }
+ok(/^directory\s*=\s*"public"/m.test(read('wrangler.toml')), 'wrangler.toml 的 assets 应指向 public/ 白名单目录');
 
 // Service Worker 预缓存要覆盖所有版本化入口脚本和关键离线资源
 const precacheBlock = (sw.match(/const PRECACHE = \[([\s\S]*?)\];/) || [])[1] || '';
 const precache = [...precacheBlock.matchAll(/'([^']+)'/g)].map(m => m[1]);
 ok(precache.length > 0, 'sw.js 缺少 PRECACHE 列表');
-ok(precache.includes('./og.png'), 'sw.js 预缓存缺少 ./og.png');
+// 首屏不用的 og 图不再预缓存；脚本/样式必须带 ?v= 版本号，避免 immutable 旧缓存串版本
+ok(!precache.includes('./og.png'), 'sw.js 不应再预缓存非首屏的 ./og.png');
 ok(!precache.includes('./og.webp'), 'sw.js 不应再预缓存页面未声明的 og.webp');
 for (const p of [
-  './index.html', './privacy.html', './js/app.js', './js/art.js', './js/tree.js',
-  './js/boot.js', './js/boot-legacy.js', './icon-180.png', './icon-192.png',
-  './icon-512.png', './icon-maskable-512.png',
+  './index.html', './privacy.html', './js/app.js?v=' + appVer, './js/art.js?v=' + appVer, './js/tree.js?v=' + appVer,
+  './js/boot.js?v=' + appVer, './js/boot-legacy.js?v=' + appVer, './style.css?v=' + appVer,
+  './icon-180.png', './icon-192.png', './icon-512.png', './icon-maskable-512.png',
 ]) {
   ok(precache.includes(p), `sw.js 预缓存缺少 ${p}`);
 }
 for (const p of precache) {
-  const rel = p.replace(/^\.\//, '');
-  if (rel) ok(existsSync(join(root, rel)), `sw.js 预缓存的文件不存在：${p}`);
+  const rel = p.split('?')[0].replace(/^\.\//, '');
+  if (rel) ok(rel === '' || publicAsset(rel), `sw.js 预缓存的文件不存在：public/${rel}`);
 }
+ok(sw.includes('Promise.allSettled') && !/c\.match\(req,\s*\{\s*ignoreSearch/.test(sw),
+  'sw.js 应逐项容错预缓存并严格按带版本号的 URL 匹配');
 
 // 后端测试要覆盖这几项审计与数据边界场景
 const tests = read('worker/test.mjs');
@@ -151,9 +164,26 @@ ok(worker.includes('purgeable') && adminPageSrc.includes('过期残片'), '总�
 ok(adminPageSrc.includes('跳过（未找到）') && adminPageSrc.includes('人工审核：不可'), '后台缺少批量跳过汇总或加密复核提示');
 ok(/id="lockErr" role="alert"/.test(html), '解锁错误提示缺少 role=alert');
 ok(/id="linkMeta" aria-live="polite"/.test(html), '长链接提示缺少 aria-live');
-ok(/id="fileInput" accept="image\/jpeg,image\/png,image\/webp"/.test(html), '文件选择 accept 应与服务端白名单一致（JPG/PNG/WebP）');
-ok(!/accept="[^"]*(gif|bmp|avif)/i.test(html), '文件选择 accept 不应包含 GIF/BMP/AVIF');
-ok(!/UPLOAD_TYPES\s*=\s*new Set\(\[[^\]]*(gif|bmp|avif)/i.test(app), '前端 UPLOAD_TYPES 不应包含 GIF/BMP/AVIF');
+// 前端会重编码成 120×160 PNG：选图放宽到浏览器能解码的任意图片（含 HEIC），仅按解码结果决定能否使用
+ok(/id="fileInput" accept="image\/\*"/.test(html), '文件选择应放宽为 image/*，由浏览器解码后再重编码');
+ok(!/UPLOAD_TYPES\s*=\s*new Set\(/.test(app), '前端不应再用固定 MIME 白名单拒绝 HEIC 等可解码图片');
+ok(app.includes('charCount') && worker.includes('[...cleanBody].length > MAX_BODY') && worker.includes('[...normalizeName(v)].length <= MAX_NAME'),
+  '字数应按 Unicode 码点计数，emoji 不被 UTF-16 克扣');
+ok(!/id="letter"[^>]*maxlength=/.test(html), '正文 textarea 不应保留按 UTF-16 计数的原生 maxlength');
+ok(html.includes('rel="modulepreload"') && html.includes('js/art.js?v=') && html.includes('js/tree.js?v='),
+  '首页应为 art/tree 模块加 modulepreload');
+ok(app.includes("document.fonts.load('12px \"Fusion Pixel\"')") && app.includes('Promise.race') && app.includes('markBooted();\n  void fontReady'),
+  '首屏字体不应阻塞绘制，字体到达后再重绘');
+ok(app.includes('--kb-inset') && app.includes('--vv-h') && app.includes('--vv-top') &&
+  /var\(--kb-inset/.test(read('style.css')) && /var\(--vv-h/.test(read('style.css')),
+  '分享密码框与解锁面板缺少软键盘避让');
+ok(app.includes('fx.setSceneBase(') && app.includes('fx.resize()'), '旋转屏幕后应重排场景里的树');
+ok(html.includes('id="manageUrl"') && app.includes('clearShareLinkDom') && app.includes('manageUrl.value = manage'),
+  '管理链接复制失败应显示可选中链接，并在再次写信/返回修改时清理隐藏 DOM');
+ok(app.includes('draftPhotoDropped') && app.includes('草稿只保存了文字'), '草稿超配额时应降级保存文字并明确提示');
+ok(!JSON.parse(read('manifest.webmanifest')).orientation, 'manifest 不应锁死竖屏方向');
+ok(read('style.css').includes('@media (pointer:coarse)') && read('style.css').includes('min-height:40px'),
+  '触控目标应不小于约 40px');
 ok(/id="sharePanel" role="dialog" aria-modal="true"/.test(html), '分享面板缺少对话框语义');
 ok(/id="lockPanel" role="dialog" aria-modal="true"/.test(html), '密码锁缺少对话框语义');
 ok(app.includes('function openModal') && app.includes('function trapTab') && app.includes('function syncModalInert') && app.includes('.inert = !!top'), '分享面板/密码锁/验证卡片缺少焦点圈定与背景 inert');
@@ -182,7 +212,7 @@ ok(/property="og:image:type" content="image\/png"/.test(html), 'og:image:type �
 ok(tests.includes('照片格式 ${mime} 应被拒绝'), 'worker/test.mjs 缺少照片格式拒绝用例');
 ok(tests.includes('加密载荷只保存白名单字段'), 'worker/test.mjs 缺少加密字段白名单用例');
 ok(tests.includes('存储载荷里的收件人空白折叠'), 'worker/test.mjs 缺少服务端名称规范化用例');
-ok(tests.includes('并发打开上报不突破只看一次'), 'worker/test.mjs 缺少并发打开占位用例');
+ok(tests.includes('并发交付不突破只看一次'), 'worker/test.mjs 缺少并发打开占位用例');
 ok(tests.includes('稀疏筛选能扫过 10 段以上索引找到记录'), 'worker/test.mjs 缺少稀疏筛选扫描用例');
 ok(tests.includes('筛选分页未漏掉任何匹配记录'), 'worker/test.mjs 缺少筛选分页不重不漏用例');
 ok(tests.includes('后台撤回后列表状态为 revoked'), 'worker/test.mjs 缺少后台撤回流程用例');
@@ -216,7 +246,7 @@ const manifest = JSON.parse(read('manifest.webmanifest'));
 ok(manifest.name === '见信如树' && manifest.start_url === '/' && manifest.id === '/', 'manifest 基础字段不完整');
 ok((manifest.icons || []).some(i => i.purpose === 'maskable'), 'manifest 缺少 maskable 图标');
 for (const icon of manifest.icons || []) {
-  ok(existsSync(join(root, icon.src.replace(/^\//, ''))), `manifest 图标不存在：${icon.src}`);
+  ok(publicAsset(icon.src.replace(/^\//, '')), `manifest 图标不存在：public${icon.src}`);
 }
 
 const wrangler = read('wrangler.toml');
@@ -252,7 +282,7 @@ ok(manifest.shortcuts && manifest.shortcuts.some(x => x.url === '/?write=1'), 'm
 ok(/<meta name="color-scheme" content="light" \/>/.test(read('privacy.html')) && read('privacy.html').includes('color-scheme:light'),
   '隐私页应明确固定浅色配色');
 ok(read('privacy.html').includes('sessionStorage') && read('privacy.html').includes('Durable Object'), '隐私页缺少草稿或原子计数说明');
-ok(tests.includes('DO 并发打开严格只有一次成功') && tests.includes('DO 并发创建严格不超过每小时上限') && tests.includes('PNG 校验和被篡改应 400') && tests.includes('robots.txt 规则完整'),
+ok(tests.includes('DO 并发交付严格只有一次成功') && tests.includes('DO 并发创建严格不超过每小时上限') && tests.includes('PNG 校验和被篡改应 400') && tests.includes('robots.txt 规则完整'),
   'worker/test.mjs 缺少第七轮原子计数/照片/robots 用例');
 
 

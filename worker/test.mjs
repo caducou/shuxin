@@ -304,25 +304,25 @@ async function testViews() {
   const { data } = await create(env, {}, { maxViews: 1 });
   const id = data.id;
 
-  for (let i = 1; i <= 3; i++) {
-    const res = await call(env, '/api/letters/' + id);
-    const meta = JSON.parse(decodeURIComponent(res.headers.get('x-letter-meta')));
-    await eq(meta.v, 0, `GET 不计数（第 ${i} 次）`);
-  }
-
-  const opened = await call(env, '/api/letters/' + id + '/opened', { method: 'POST' });
-  await eq(opened.status, 200, 'opened 应 200');
-  await eq((await opened.json()).views, 1, 'opened 后 views=1');
+  // 限次信在服务端交付时原子消费：第一次 GET 成功并记为 1 次，绕过页面反复 GET 也会消耗次数
+  const first = await call(env, '/api/letters/' + id);
+  await eq(first.status, 200, '限次信第一次 GET 应 200');
+  const firstMeta = JSON.parse(decodeURIComponent(first.headers.get('x-letter-meta')));
+  await eq(firstMeta.v, 1, '交付时原子计数 views=1');
   const adminRec = JSON.parse(await env.LETTERS.get('admin:meta:' + id));
-  await eq(adminRec.viewCount, 1, '打开后同步 admin:meta.viewCount');
-  ok(adminRec.lastAccessAt > 0, '打开后记录 admin:meta.lastAccessAt');
+  await eq(adminRec.viewCount, 1, '交付后同步 admin:meta.viewCount');
+  ok(adminRec.lastAccessAt > 0, '交付后记录 admin:meta.lastAccessAt');
 
   const second = await call(env, '/api/letters/' + id);
   await eq(second.status, 410, 'maxViews=1 第二次 GET 应 410');
   await eq((await second.json()).error, 'limit', '超出次数错误码');
+  const third = await call(env, '/api/letters/' + id);
+  await eq(third.status, 410, '重复请求不能绕过次数限制');
 
+  // /opened 对限次信不再累加，也不允许无凭证替别人烧掉次数
   const again = await call(env, '/api/letters/' + id + '/opened', { method: 'POST' });
-  await eq(again.status, 410, '超出次数后 opened 也应 410');
+  await eq(again.status, 410, '超出次数后 opened 返回 410');
+  await eq(Number(await env.LETTERS.get('views:' + id)) || 0, 1, 'opened 不会重复增加限次信次数');
 
   // 不限次数的信：多次 opened 一直加
   const free = (await create(env)).data.id;
@@ -1268,7 +1268,7 @@ async function testPreviewPrivacyAndOpenLimit() {
 
   // 次数用完：预览中性
   const d = await create(env, { to: '戊', from: '己', m: '只看一次的秘密' }, { maxViews: 1 });
-  await call(env, '/api/letters/' + d.data.id + '/opened', { method: 'POST' });
+  await call(env, '/api/letters/' + d.data.id);
   const dHtml = await (await call(env, '/s/' + d.data.id)).text();
   ok(!dHtml.includes('己写给你的信') && !dHtml.includes('只看一次的秘密'), '次数用完预览不泄露');
 
@@ -1371,7 +1371,7 @@ async function testRound2Hardening() {
   const { cookie } = await loginAdmin(env2);
   const H = adminHeaders(cookie);
   const once = await create(env2, {}, { maxViews: 1 });
-  await call(env2, '/api/letters/' + once.data.id + '/opened', { method: 'POST' });
+  await call(env2, '/api/letters/' + once.data.id);
   const normal = await (await call(env2, '/admin/api/letters?status=normal', { headers: H })).json();
   ok(!normal.items.some(x => x.id === once.data.id), '次数用完的信不出现在 status=normal');
   const limited = await (await call(env2, '/admin/api/letters?status=limit', { headers: H })).json();
@@ -1454,11 +1454,11 @@ async function testRound3Polish() {
   const envO = await adminEnv();
   const once = await create(envO, {}, { maxViews: 1 });
   const oid = once.data.id;
-  const burst = await Promise.all([1, 2, 3].map(() => call(envO, '/api/letters/' + oid + '/opened', { method: 'POST' })));
+  const burst = await Promise.all([1, 2, 3].map(() => call(envO, '/api/letters/' + oid)));
   const codes = burst.map(r => r.status).sort((a, b) => a - b);
   ok(codes.filter(x => x === 200).length === 1 && codes.filter(x => x === 410).length === 2,
-    '并发打开上报不突破只看一次', JSON.stringify(codes));
-  await eq(Number(await envO.LETTERS.get('views:' + oid)) || 0, 1, '并发上报后打开次数仍为 1');
+    '并发交付不突破只看一次', JSON.stringify(codes));
+  await eq(Number(await envO.LETTERS.get('views:' + oid)) || 0, 1, '并发交付后打开次数仍为 1');
 
   // 稀疏筛选 + 分页：匹配项排在 60 条索引的后段，扫描上限足够时一页能捞到
   const envP = await adminEnv();
@@ -1645,8 +1645,8 @@ async function testRound4Turnstile() {
     await eq(encOk.status, 200, '加密信带有效 token 应通过');
 
     // 前端与页面接线：配置预取、验证弹层、CSP 放行 Turnstile
-    const appSrc = readFileSync(new URL('../js/app.js', import.meta.url), 'utf8');
-    const homeHtml = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+    const appSrc = readFileSync(new URL('../public/js/app.js', import.meta.url), 'utf8');
+    const homeHtml = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
     ok(appSrc.includes('https://challenges.cloudflare.com/turnstile/v0/api.js'), '前端缺少 Turnstile 脚本地址');
     ok(appSrc.includes("fetchWithTimeout('/api/config'") && appSrc.includes('openVerify(') && appSrc.includes('turnstileToken'), '前端缺少配置预取或验证流程');
     ok(homeHtml.includes('id="verifyPanel" role="dialog" aria-modal="true"'), '首页缺少人机验证弹层语义');
@@ -1665,8 +1665,8 @@ async function testRound5IndexAndSemantics() {
   const H = adminHeaders(cookie);
   const one = await create(env, { to: '索引', from: '测试', m: '看看 metadata 同步。' }, { maxViews: 1 });
   const id = one.data.id;
-  const opened = await call(env, '/api/letters/' + id + '/opened', { method: 'POST' });
-  await eq(opened.status, 200, '打开上报成功');
+  const opened = await call(env, '/api/letters/' + id);
+  await eq(opened.status, 200, '限次信交付成功并计数');
 
   // 打开次数与最近访问时间同步进索引 metadata
   const idxKey = [...env.LETTERS.map.keys()].find(k => k.startsWith('admin:idx:') && k.endsWith(':' + id));
@@ -1692,8 +1692,8 @@ async function testRound5IndexAndSemantics() {
   // 后台页面的批量跳过汇总、过期残片与加密复核提示
   const page = await (await call(env, '/admin', { headers: H })).text();
   ok(page.includes('过期残片') && page.includes('跳过（未找到）') && page.includes('人工审核：不可'), '后台页面缺少新增提示或统计');
-  const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
-  const appSrc = readFileSync(new URL('../js/app.js', import.meta.url), 'utf8');
+  const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
+  const appSrc = readFileSync(new URL('../public/js/app.js', import.meta.url), 'utf8');
 
   // 首页语义：mobile-web-app-capable、按钮显式 type、分享与密码锁表单
   ok(html.includes('<meta name="mobile-web-app-capable" content="yes" />'), '首页缺少 mobile-web-app-capable');
@@ -1750,12 +1750,12 @@ async function testRound7CountersDraftPwa() {
   const envO = makeEnv({ RATE_LIMIT: '500', COUNTERS: fakeO });
   const once = await create(envO, { m: '原子计数只看一次。' }, { maxViews: 1 });
   const oid = once.data.id;
-  const opened = await Promise.all([1, 2, 3].map(() => call(envO, '/api/letters/' + oid + '/opened', { method: 'POST' })));
+  const opened = await Promise.all([1, 2, 3].map(() => call(envO, '/api/letters/' + oid)));
   const oStatus = opened.map(r => r.status).sort();
   ok(oStatus.filter(x => x === 200).length === 1 && oStatus.filter(x => x === 410).length === 2,
-    'DO 并发打开严格只有一次成功', JSON.stringify(oStatus));
+    'DO 并发交付严格只有一次成功', JSON.stringify(oStatus));
   const win = opened.find(r => r.status === 200);
-  await eq((await win.json()).views, 1, 'DO 返回原子计数 1');
+  await eq(JSON.parse(decodeURIComponent(win.headers.get('x-letter-meta'))).v, 1, 'DO 返回原子计数 1');
   await eq(Number(await envO.LETTERS.get('views:' + oid)) || 0, 1, 'DO 计数镜像写回 KV');
   await eq(fakeO.stores.get('view:' + oid).get('views').v, 1, 'DO 内部状态为 1');
   const afterLimit = await call(envO, '/api/letters/' + oid);
@@ -1767,9 +1767,9 @@ async function testRound7CountersDraftPwa() {
   const legacy = await create(envO, { m: '旧次数迁移。' }, { maxViews: 3 });
   const lid = legacy.data.id;
   await envO.LETTERS.put('views:' + lid, '2');
-  const third = await call(envO, '/api/letters/' + lid + '/opened', { method: 'POST' });
+  const third = await call(envO, '/api/letters/' + lid);
   await eq(third.status, 200, '旧次数基数下第三次打开成功');
-  await eq((await third.json()).views, 3, 'DO 继承旧 KV 次数后递增到 3');
+  await eq(JSON.parse(decodeURIComponent(third.headers.get('x-letter-meta'))).v, 3, 'DO 继承旧 KV 次数后递增到 3');
   const fourth = await call(envO, '/api/letters/' + lid);
   await eq(fourth.status, 410, '旧次数基数达到上限后 GET 410');
 
@@ -1802,7 +1802,7 @@ async function testRound7CountersDraftPwa() {
   await eq(goodPhoto.res.status, 200, '结构完整的 120×160 PNG 仍通过');
 
   // 4) robots.txt：静态规则、允许短链抓取预览、禁止后台与管理接口
-  const robotsTxt = readFileSync(new URL('../robots.txt', import.meta.url), 'utf8');
+  const robotsTxt = readFileSync(new URL('../public/robots.txt', import.meta.url), 'utf8');
   const envR = makeEnv({
     ASSETS: {
       async fetch(input) {
@@ -1822,10 +1822,10 @@ async function testRound7CountersDraftPwa() {
   await eq((await call(envR, '/robots.txt', { method: 'POST' })).status, 405, 'POST /robots.txt 应 405');
 
   // 5) 前端草稿、表单语义与 PWA 快捷方式静态断言
-  const appSrc = readFileSync(new URL('../js/app.js', import.meta.url), 'utf8');
-  const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
-  const privacy = readFileSync(new URL('../privacy.html', import.meta.url), 'utf8');
-  const manifest = JSON.parse(readFileSync(new URL('../manifest.webmanifest', import.meta.url), 'utf8'));
+  const appSrc = readFileSync(new URL('../public/js/app.js', import.meta.url), 'utf8');
+  const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
+  const privacy = readFileSync(new URL('../public/privacy.html', import.meta.url), 'utf8');
+  const manifest = JSON.parse(readFileSync(new URL('../public/manifest.webmanifest', import.meta.url), 'utf8'));
   ok(appSrc.includes("DRAFT_KEY = 'shuxin-draft-v1'") && appSrc.includes('sessionStorage.setItem(DRAFT_KEY') &&
     appSrc.includes('sessionStorage.removeItem(DRAFT_KEY)'), '前端缺少 sessionStorage 草稿读写与清理');
   ok(appSrc.includes('function draftPayload') && appSrc.includes('if (pass)') && appSrc.includes('enc: 1, theme: state.theme'),
@@ -1849,7 +1849,7 @@ async function testRound7CountersDraftPwa() {
   ok(appSrc.includes('function setPassExpanded') && appSrc.includes("passToggle.addEventListener('click'") &&
     appSrc.includes("e.key === 'Escape'") && appSrc.includes('function updatePassTrigger'),
     '缺少分享密码区的点击展开、Esc/点外部收起与「已加密码」状态');
-  const css = readFileSync(new URL('../style.css', import.meta.url), 'utf8');
+  const css = readFileSync(new URL('../public/style.css', import.meta.url), 'utf8');
   ok(/\.pass-toggle\{[\s\S]*?font:9\.5px\/1\.4 var\(--serif\)[\s\S]*?color:rgba\(38,40,44,\.26\)/.test(css) &&
     /\.pass-box\{[\s\S]*?width:100%[\s\S]*?background:rgba\(255,255,255,\.58\)/.test(css),
     '分享密码入口应为右下角极淡小字，展开区在面板内展开且不遮挡生成按钮');
@@ -1911,10 +1911,10 @@ async function testRound8ConsistencyAndResilience() {
   await eq(nfcDetail.to, 'é', '组合字符名字应统一为 NFC');
 
   // 2) 照片头/结构校验边界披露与静态资源兜底、序号保护
-  const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
-  const appSrc = readFileSync(new URL('../js/app.js', import.meta.url), 'utf8');
-  const css = readFileSync(new URL('../style.css', import.meta.url), 'utf8');
-  const privacy = readFileSync(new URL('../privacy.html', import.meta.url), 'utf8');
+  const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
+  const appSrc = readFileSync(new URL('../public/js/app.js', import.meta.url), 'utf8');
+  const css = readFileSync(new URL('../public/style.css', import.meta.url), 'utf8');
+  const privacy = readFileSync(new URL('../public/privacy.html', import.meta.url), 'utf8');
   const adminSrc = readFileSync(new URL('./admin-page.js', import.meta.url), 'utf8');
   ok(html.includes('id="manageHint"') && html.includes('丢失后无法重新获取') &&
     appSrc.includes('manageHint.hidden = !manage'), '分享成功页应提示管理链接/密钥丢失后无法重新获取');
@@ -2233,9 +2233,9 @@ async function testRound9TreePaperTheme() {
   await eq(fixedIdx.p, 1, '补建应修复索引 metadata 的 p 标记');
 
   // 3) 前端视觉与树形随机静态断言
-  const artSrc = readFileSync(new URL('../js/art.js', import.meta.url), 'utf8');
-  const treeSrc = readFileSync(new URL('../js/tree.js', import.meta.url), 'utf8');
-  const appSrc = readFileSync(new URL('../js/app.js', import.meta.url), 'utf8');
+  const artSrc = readFileSync(new URL('../public/js/art.js', import.meta.url), 'utf8');
+  const treeSrc = readFileSync(new URL('../public/js/tree.js', import.meta.url), 'utf8');
+  const appSrc = readFileSync(new URL('../public/js/app.js', import.meta.url), 'utf8');
   ok(artSrc.includes('function drawSnowBorder') && artSrc.includes('function drawWaveBorder') &&
     artSrc.includes('function drawPhotoBorder') &&
     appSrc.includes('paintPaper(paperArt, theme, { photo: state.photo ? state.photo.canvas : null })'),
@@ -2248,6 +2248,151 @@ async function testRound9TreePaperTheme() {
     treeSrc.includes('spread = .32 + R() * .18'), '树形缺少受控随机参数或边界限制');
   ok(appSrc.includes('function randomSeed') && appSrc.includes('seed: randomSeed()') &&
     !appSrc.includes('4242 + th.id.length * 17'), '长树应每次使用新的随机种子');
+}
+
+
+async function testRound10ReviewTier1() {
+  // 1) 未配置管理员密钥时拒绝会话验签：旧版公开默认密钥伪造的 token 必须 401
+  const envU = makeEnv();
+  const nowSec = Math.floor(Date.now() / 1000);
+  const payload = Buffer.from(JSON.stringify({ e: nowSec + 3600, n: 'abcdef12' })).toString('base64url');
+  const oldKey = await crypto.subtle.importKey('raw', new TextEncoder().encode('shuxin-admin-session:unconfigured'),
+    { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const oldMac = await crypto.subtle.sign('HMAC', oldKey, new TextEncoder().encode(payload));
+  const forged = payload + '.' + Buffer.from(oldMac).toString('base64url');
+  const forgedRes = await call(envU, '/admin/api/stats', { headers: { cookie: 'shuxin_admin=' + forged } });
+  await eq(forgedRes.status, 401, '未配置密钥时用旧默认串伪造的管理员会话必须被拒绝');
+  await eq((await call(envU, '/admin/api/login', { method: 'POST', body: { password: 'x' } })).status, 503, '未配置管理员密码时登录仍 503');
+
+  // 2) 限次信交付时原子消费；无凭证 /opened 不能替别人烧掉次数
+  const envV = makeEnv();
+  const once = (await create(envV, { m: '只看一次。' }, { maxViews: 1 })).data;
+  const burn = await call(envV, '/api/letters/' + once.id + '/opened', { method: 'POST' });
+  await eq(burn.status, 200, '限次信只调 /opened 应返回当前次数');
+  await eq((await burn.json()).views, 0, '/opened 不再替限次信累加次数');
+  const deliver = await call(envV, '/api/letters/' + once.id);
+  await eq(deliver.status, 200, '限次信首次交付成功');
+  await eq(JSON.parse(decodeURIComponent(deliver.headers.get('x-letter-meta'))).v, 1, '交付时原子记为 1 次');
+  await eq((await call(envV, '/api/letters/' + once.id)).status, 410, '限次信再次交付 410');
+  const afterBurn = await call(envV, '/api/letters/' + once.id + '/opened', { method: 'POST' });
+  await eq(afterBurn.status, 410, '次数用完后 opened 返回 410');
+
+  // 3) 原始 IP 不进入 KV key / DO 对象名，IP/UA 哈希为带用途分离的 HMAC
+  const fake = new FakeCounters();
+  const envI = await adminEnv({ RATE_LIMIT: '50', COUNTERS: fake });
+  const rawIp = '203.0.113.55';
+  const rawUa = 'Round10-Test-Agent/1.0';
+  const made = await call(envI, '/api/letters', {
+    method: 'POST',
+    headers: { 'cf-connecting-ip': rawIp, 'user-agent': rawUa },
+    body: { payload: letterPayload(), enc: 0, expires: '30d', theme: 'leaves' },
+  });
+  await eq(made.status, 200, '带 IP 的创建请求成功');
+  const madeId = (await made.json()).id;
+  const allKeys = [...envI.LETTERS.map.keys()];
+  ok(!allKeys.some(k => k.includes(rawIp)), 'KV key 不含原始 IP');
+  ok(![...fake.stores.keys()].some(k => k.includes(rawIp)), 'DO 对象名不含原始 IP');
+  const adminRec = JSON.parse(await envI.LETTERS.get('admin:meta:' + madeId));
+  ok(/^[a-f0-9]{32}$/.test(adminRec.ipHash) && adminRec.ipHash !== await (async () => {
+    const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode('ip:' + rawIp));
+    return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('').slice(0, 32);
+  })(), 'ipHash 为带密钥用途分离的 HMAC，不是无盐 SHA-256');
+  ok(adminRec.userAgentHash !== [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode('ua:' + rawUa)))]
+    .map(b => b.toString(16).padStart(2, '0')).join('').slice(0, 32), 'userAgentHash 同样为 HMAC');
+  const loginRes = await loginAdmin(envI, 'wrong', { 'cf-connecting-ip': rawIp });
+  await eq(loginRes.res.status, 401, '登录失败正常返回 401');
+  ok(![...envI.LETTERS.map.keys()].some(k => k.includes(rawIp)), '登录失败限流键同样不含原始 IP');
+
+  // 4) 其他接口 JSON 体积上限：超限直接 413，不再整体读入
+  const envB = await adminEnv();
+  const lb = (await create(envB)).data;
+  const { cookie: bc } = await loginAdmin(envB);
+  const BH = adminHeaders(bc);
+  const bigRevoke = await call(envB, '/api/letters/' + lb.id + '/revoke', {
+    method: 'POST', body: { key: 'x'.repeat(5000) },
+  });
+  await eq(bigRevoke.status, 413, '撤回接口超大 JSON 应 413');
+  await eq((await bigRevoke.json()).error, 'too_large', '撤回接口超限错误码');
+  const bigManage = await call(envB, '/api/letters/' + lb.id + '/manage', {
+    method: 'POST', body: { key: 'x'.repeat(5000) },
+  });
+  await eq(bigManage.status, 413, '管理接口超大 JSON 应 413');
+  const bigLogin = await call(envB, '/admin/api/login', { method: 'POST', body: { password: 'x'.repeat(5000) } });
+  await eq(bigLogin.status, 413, '登录接口超大 JSON 应 413');
+  const bigNote = await call(envB, '/admin/api/letters/' + lb.id + '/note', {
+    method: 'POST', headers: BH, body: { note: 'x'.repeat(20000) },
+  });
+  await eq(bigNote.status, 413, '备注接口超大 JSON 应 413');
+  const bigBatch = await call(envB, '/admin/api/batch', {
+    method: 'POST', headers: BH, body: { action: 'note', note: 'x'.repeat(70000), ids: [lb.id] },
+  });
+  await eq(bigBatch.status, 413, '批量接口超大 JSON 应 413');
+
+  // 5) 物理清理删除失败：返回 partial + 待清理队列，后台访问时自动重试补齐
+  const envP = await adminEnv();
+  const { cookie: pc } = await loginAdmin(envP);
+  const PH = adminHeaders(pc);
+  const victim = (await create(envP, { m: '清理部分失败测试。' })).data;
+  const origDel = envP.LETTERS.delete.bind(envP.LETTERS);
+  let failOnce = true;
+  envP.LETTERS.delete = async key => {
+    if (failOnce && key === 'letter:' + victim.id) { failOnce = false; throw new Error('kv delete failed'); }
+    return origDel(key);
+  };
+  const partial = await call(envP, '/admin/api/letters/' + victim.id + '/purge', { method: 'POST', headers: PH, body: {} });
+  await eq(partial.status, 207, '删除部分失败时返回 207 partial');
+  const pj = await partial.json();
+  ok(pj.partial === true && pj.ok === false, '响应明确标记 partial');
+  ok(!!(await envP.LETTERS.get('admin:purgeq:' + victim.id)), '失败项进入待清理队列');
+  const pAudit = (await (await call(envP, '/admin/api/audit?letterId=' + victim.id, { headers: PH })).json()).items;
+  ok(pAudit.some(x => x.action === 'letter_purged' && x.result === 'partial'), '审计记录标记 partial 而不是 ok');
+  envP.LETTERS.delete = origDel;
+  const stP = await (await call(envP, '/admin/api/stats', { headers: PH })).json();
+  ok(stP.pendingPurges === 0, '后台统计触发重试后待清理队列清空', String(stP.pendingPurges));
+  ok(!(await envP.LETTERS.get('letter:' + victim.id)) && !(await envP.LETTERS.get('admin:purgeq:' + victim.id)),
+    '重试后残留键被删除、队列项移除');
+
+  // 6) 导出扫满 50 页但未凑满上限：也必须标记 truncated，不能声称完整
+  const envE = await adminEnv();
+  const one = (await create(envE, { m: '截断测试信。' })).data;
+  const { cookie: ec } = await loginAdmin(envE);
+  const EH = adminHeaders(ec);
+  const idxKey = [...envE.LETTERS.map.keys()].find(k => k.startsWith('admin:idx:') && k.endsWith(':' + one.id));
+  const idxMeta = envE.LETTERS.map.get(idxKey).metadata;
+  const origList = envE.LETTERS.list.bind(envE.LETTERS);
+  let pagesServed = 0;
+  envE.LETTERS.list = async opts => {
+    const o = opts || {};
+    if (o.prefix === 'admin:idx:') {
+      pagesServed++;
+      return { keys: [{ name: idxKey, metadata: idxMeta }], list_complete: false, cursor: 'p' + pagesServed };
+    }
+    return origList(o);
+  };
+  const expRes = await call(envE, '/admin/api/export?format=json', { headers: EH });
+  envE.LETTERS.list = origList;
+  await eq(expRes.status, 200, '50 页截断导出仍返回 200');
+  await eq(expRes.headers.get('x-export-truncated'), '1', '扫满 50 页未扫完时响应头必须标截断');
+  const expObj = await expRes.json();
+  ok(expObj.truncated === true && pagesServed === 50, '导出 JSON 标记 truncated=true 且确实扫满 50 页');
+  // 7) 健康检查接口 + 码点计数（emoji 不被 UTF-16 双字节克扣）
+  const envH = makeEnv();
+  const health = await call(envH, '/api/health');
+  await eq(health.status, 200, '/api/health 应 200');
+  const hj = await health.json();
+  ok(hj.ok === true && hj.kv === true && String(hj.version) === '48', '健康检查返回 ok/kv/version');
+  ok((await call(envH, '/api/health', { method: 'POST' })).status === 405, '/api/health 仅允许 GET');
+  const offEnv = makeEnv();
+  offEnv.LETTERS.get = async () => { throw new Error('kv down'); };
+  ok((await call(offEnv, '/api/health')).status === 503, 'KV 不可读时健康检查 503');
+  const emoji = await call(envH, '/api/letters', {
+    method: 'POST', body: { payload: letterPayload({ to: '😀'.repeat(14), from: '🌲'.repeat(14), m: '😀'.repeat(300) }), enc: 0, expires: '30d', theme: 'leaves' },
+  });
+  await eq(emoji.status, 200, '300 个 emoji 正文与 14 个 emoji 名字应按码点计数通过');
+  const overEmoji = await call(envH, '/api/letters', {
+    method: 'POST', body: { payload: letterPayload({ m: '😀'.repeat(301) }), enc: 0, expires: '30d', theme: 'leaves' },
+  });
+  await eq(overEmoji.status, 400, '301 个 emoji 正文仍应拒绝');
 }
 
 /* ---------- 跑 ---------- */
@@ -2279,6 +2424,7 @@ const suites = [
   ['第七轮：Durable Object 原子计数/照片结构/robots/草稿与 PWA', testRound7CountersDraftPwa],
   ['第八轮：数据一致性/Unicode/导出/会话/错误指标/补建进度', testRound8ConsistencyAndResilience],
   ['第九轮：受控随机树形/自定义主题/内页边框', testRound9TreePaperTheme],
+  ['第十轮：审查第一梯队（会话/限次交付/IP/体积上限/清理队列/导出截断）', testRound10ReviewTier1],
 ];
 
 for (const [name, fn] of suites) {

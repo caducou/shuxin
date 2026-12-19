@@ -1,20 +1,21 @@
 /* 见信如树 — 静态资源缓存
    页面和脚本走 network-first（保证一改就能看到），
-   字体和图片走 cache-first（它们最大、也最少变）。 */
+   字体和图片走 cache-first（它们最大、也最少变）。
+   预缓存只放首屏必需且带版本号的资源：单个失败不拖垮整次安装，
+   也不再预缓存页面 og 图等非首屏大图；匹配严格带上 ?v=，避免 immutable 旧缓存串版本。 */
 
-const CACHE = 'shuxin-v32';
+const CACHE = 'shuxin-v33';
 const PRECACHE = [
   './',
   './index.html',
   './privacy.html',
-  './style.css',
-  './js/app.js',
-  './js/art.js',
-  './js/tree.js',
-  './js/boot.js',
-  './js/boot-legacy.js',
+  './style.css?v=48',
+  './js/app.js?v=48',
+  './js/art.js?v=48',
+  './js/tree.js?v=48',
+  './js/boot.js?v=48',
+  './js/boot-legacy.js?v=48',
   './fonts/fusion-pixel-12-hans.woff2',
-  './og.png',
   './manifest.webmanifest',
   './icon-180.png',
   './icon-192.png',
@@ -24,9 +25,13 @@ const PRECACHE = [
 
 self.addEventListener('install', e => {
   e.waitUntil(
-    caches.open(CACHE)
-      .then(c => c.addAll(PRECACHE).catch(() => { }))
-      .then(() => self.skipWaiting())
+    caches.open(CACHE).then(cache =>
+      // 逐个请求并容错：某一个资源 404/超时不会让整份预缓存全部失败
+      Promise.allSettled(PRECACHE.map(async url => {
+        const res = await fetch(url, { cache: 'reload' });
+        if (res && res.ok) await cache.put(url, res.clone());
+      }))
+    ).then(() => self.skipWaiting())
   );
 });
 
@@ -42,7 +47,8 @@ const isAsset = path => /\.(woff2?|ttf|otf|png|jpe?g|webp|gif|svg|ico)$/i.test(p
 
 async function cacheFirst(req) {
   const c = await caches.open(CACHE);
-  const hit = await c.match(req, { ignoreSearch: true });
+  // 严格匹配完整 URL（含 ?v=），不同版本的脚本/样式不会互相命中
+  const hit = await c.match(req);
   if (hit) return hit;
   const res = await fetch(req);
   if (res && res.ok) c.put(req, res.clone());
@@ -56,7 +62,7 @@ async function networkFirst(req) {
     if (res && res.ok) c.put(req, res.clone());
     return res;
   } catch (err) {
-    const hit = await c.match(req, { ignoreSearch: true });
+    const hit = await c.match(req);
     if (hit) return hit;
     throw err;
   }
