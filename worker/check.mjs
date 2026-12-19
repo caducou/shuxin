@@ -219,6 +219,10 @@ ok(app.includes('function draftPayload') && app.includes('if (pass)') && app.inc
 ok(app.includes("window.addEventListener('beforeunload'") && app.includes('function hasUnsavedWork'), '缺少离开页面前提示');
 ok(html.includes('id="preLinkMeta"') && app.includes('function estimateFallbackLinkLength'), '缺少长链接提前估算提示');
 ok((html.match(/name="username" autocomplete="username"/g) || []).length >= 2, '密码表单缺少隐藏用户名字段');
+ok(/id="passToggle"[^>]*aria-expanded="false"[^>]*aria-controls="passBox"/.test(html) && /id="passBox"[^>]*hidden[\s\S]*?id="sharePass"[\s\S]*?id="sharePassHint"/.test(html), '分享密码区应默认收进右下角小字入口，点击后才展开输入与提示');
+ok(app.includes('function setPassExpanded') && app.includes("passToggle.addEventListener('click'") && app.includes('function updatePassTrigger'), '缺少分享密码区的展开/收起与状态更新脚本');
+ok(/\.pass-toggle\{[\s\S]*?font:9\.5px\/1\.4 var\(--serif\)[\s\S]*?color:rgba\(38,40,44,\.26\)/.test(read('style.css')), '分享密码入口应为极淡的小字样式');
+ok(/\.pass-box\{[\s\S]*?width:100%[\s\S]*?background:rgba\(255,255,255,\.58\)/.test(read('style.css')), '分享密码展开区应在分享面板内展开，不能压住生成链接按钮');
 ok(manifest.shortcuts && manifest.shortcuts.some(x => x.url === '/?write=1'), 'manifest 缺少写一封快捷方式');
 ok(/<meta name="color-scheme" content="light" \/>/.test(read('privacy.html')) && read('privacy.html').includes('color-scheme:light'),
   '隐私页应明确固定浅色配色');

@@ -543,6 +543,11 @@ body::after{
     transform:none;width:min(46vw,420px);
     bottom:max(12px,env(safe-area-inset-bottom));
   }
+  /* 横屏底边贴近屏幕，密码入口收进卡片右下角，避免被裁掉 */
+  .share-opts{padding-bottom:22px}
+  .pass-entry{right:6px;bottom:4px}
+  .pass-box{padding:8px 8px 6px;gap:6px}
+  .pass-box-head span{font-size:10px}
   /* 上方的空间不够，把"写好了"挪到卡片右侧 */
   .finish{left:calc(100% + 12px);right:auto;top:0;bottom:auto}
   /* 阅读端的两个按钮也别压在信纸上，跟着挪到右侧 */
@@ -678,6 +683,30 @@ body::after{
   -webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px);
   box-shadow:inset 0 0 0 1px rgba(255,255,255,.66),0 10px 30px rgba(30,34,40,.08);
 }
+.share-opts{position:relative}
+/* 密码入口：收在右下角、极淡的小字里，点开才显示完整密码区 */
+.pass-entry{position:absolute;z-index:4;right:10px;bottom:-22px;text-align:right}
+.pass-toggle{
+  padding:4px 2px;font:9.5px/1.4 var(--serif);letter-spacing:.08em;
+  color:rgba(38,40,44,.26);
+  transition:color var(--dur-fast);
+}
+.pass-toggle:hover,.pass-toggle:focus-visible{color:rgba(38,40,44,.52)}
+.pass-entry.open .pass-toggle{color:rgba(38,40,44,.4)}
+.pass-box{
+  width:100%;
+  display:flex;flex-direction:column;align-items:stretch;gap:8px;
+  padding:10px 10px 8px;border-radius:14px;text-align:left;
+  background:rgba(255,255,255,.58);
+  box-shadow:inset 0 0 0 1px rgba(38,40,44,.08);
+  animation:passGrow var(--dur-normal) var(--ease-out) both;
+  transform-origin:100% 100%;
+}
+@keyframes passGrow{from{opacity:0;scale:.96}}
+.pass-box-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.pass-box-head span{font-size:11px;line-height:1.5;letter-spacing:.04em;color:var(--ink-soft)}
+.pass-close{font-size:10px;line-height:1;letter-spacing:.06em;color:rgba(38,40,44,.5);padding:4px 2px;border-bottom:1px solid rgba(38,40,44,.2)}
+.pass-close:hover{color:var(--ink)}
 .opt-group{display:flex;flex-direction:column;gap:6px;align-items:center}
 .opt-row{display:flex;gap:6px;flex-wrap:wrap;justify-content:center}
 .chip{

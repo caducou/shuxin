@@ -1,5 +1,5 @@
-import { CARD, byId, paintCover, paintSwatch, paintPaper, pixelatePhoto } from './art.js?v=39';
-import { Fx, clamp, lerp } from './tree.js?v=39';
+import { CARD, byId, paintCover, paintSwatch, paintPaper, pixelatePhoto } from './art.js?v=40';
+import { Fx, clamp, lerp } from './tree.js?v=40';
 
 const $ = s => document.querySelector(s);
 const app = $('#app');
@@ -36,6 +36,9 @@ const fromCount = $('#fromCount');
 const letterCount = $('#letterCount');
 const linkMeta = $('#linkMeta');
 const preLinkMeta = $('#preLinkMeta');
+const passEntry = $('#passEntry');
+const passBox = $('#passBox');
+const passToggle = $('#passToggle');
 const fx = new Fx($("#fx"), $("#fx2"));
 // 旧数据或损坏链接里的未知主题统一回退到 leaves，不让整棵树渲染中断
 const themeOf = id => byId(id) || byId('leaves');
@@ -1125,6 +1128,8 @@ function showShare() {
   linkMeta.textContent = '';
   linkMeta.classList.remove('warn');
   setPassVisible($('#sharePass'), $('#sharePassEye'), false);
+  setPassExpanded(false, false);
+  updatePassTrigger();
   hint.hidden = true;
   setStagger('.share-opts > *', shareOpts);
   replay(shareOpts);
@@ -1265,11 +1270,35 @@ function updatePreLinkHint() {
     preLinkMeta.classList.remove('warn');
   }
 }
+function updatePassTrigger() {
+  if (!passToggle) return;
+  const has = !!($('#sharePass') && $('#sharePass').value.trim());
+  passToggle.textContent = has ? '已加密码' : '加个密码';
+  passToggle.setAttribute('aria-label', has ? '已设密码，点击修改或清除' : '加个密码（可不填），点击展开');
+}
+/* 密码区默认收起成右下角小字，点击才展开；不自动引导加密码 */
+function setPassExpanded(open, moveFocus = true) {
+  if (!passEntry || !passBox || !passToggle) return;
+  passBox.hidden = !open;
+  passEntry.classList.toggle('open', open);
+  passToggle.setAttribute('aria-expanded', String(open));
+  if (open) {
+    if (moveFocus) setTimeout(() => {
+      if (!passBox.hidden) { try { $('#sharePass').focus({ preventScroll: true }); } catch { } }
+    }, 30);
+  } else {
+    const ae = document.activeElement;
+    if (moveFocus && (passEntry.contains(ae) || passBox.contains(ae))) {
+      try { passToggle.focus({ preventScroll: true }); } catch { }
+    }
+  }
+}
 $('#sharePass').addEventListener('input', () => {
   // 填了密码就意味着要加密：立刻用不含正文/姓名/照片的草稿覆盖本机旧草稿
   clearTimeout(draftTimer);
   saveDraft();
   updatePreLinkHint();
+  updatePassTrigger();
 });
 
 function showLink(url, manage, locked, fallback) {
@@ -1408,6 +1437,7 @@ async function startMakeLink() {
   if (state.busy || !verifyPanel.hidden) return;
   shareNote.classList.remove('bad');
   updatePreLinkHint();
+  if (passBox && !passBox.hidden) setPassExpanded(false, false);
   const pass = $('#sharePass').value.trim();
   // 一旦确定要加密，先把本机草稿降级为只含封面与选项（防止密码管理器自动填入没触发 input）
   if (pass) saveDraft();
@@ -1524,6 +1554,8 @@ function backToEdit() {
   closeModal(sharePanel, false);
   shareOpts.hidden = false;
   shareLink.hidden = true;
+  setPassExpanded(false, false);
+  updatePassTrigger();
   shareUrl.value = '';
   linkMeta.hidden = true;
   linkMeta.textContent = '';
@@ -1591,6 +1623,8 @@ function resetCompose() {
   linkMeta.classList.remove('warn');
   $('#sharePass').value = '';
   setPassVisible($('#sharePass'), $('#sharePassEye'), false);
+  setPassExpanded(false, false);
+  updatePassTrigger();
   lastLetterGood = '';
   fullWarned = false;
   fitText();
@@ -1984,6 +2018,30 @@ function bindPassToggle(input, btn) {
 }
 bindPassToggle($('#sharePass'), $('#sharePassEye'));
 bindPassToggle($('#lockPass'), $('#lockPassEye'));
+// 右下角极淡的「加个密码」：点击展开完整密码区，点外面或 Esc 收起
+if (passToggle && passBox) {
+  passToggle.addEventListener('click', () => setPassExpanded(passBox.hidden, true));
+  const passClose = $('#passClose');
+  if (passClose) passClose.addEventListener('click', () => setPassExpanded(false, true));
+  passEntry.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && !passBox.hidden) {
+      e.preventDefault();
+      e.stopPropagation();
+      setPassExpanded(false, true);
+    }
+  });
+  passBox.addEventListener('keydown', e => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      setPassExpanded(false, true);
+    }
+  });
+  document.addEventListener('pointerdown', e => {
+    if (!passBox.hidden && !passEntry.contains(e.target) && !passBox.contains(e.target)) setPassExpanded(false, false);
+  }, true);
+  updatePassTrigger();
+}
 // 重新输入时先把"密码不对"收起来，别让旧错误一直挂着
 lockPass.addEventListener('input', () => { lockErr.hidden = true; });
 

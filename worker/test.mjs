@@ -1838,6 +1838,17 @@ async function testRound7CountersDraftPwa() {
     '前端缺少写一封快捷入口处理');
   ok(privacy.includes('sessionStorage') && privacy.includes('Durable Object') && privacy.includes('原子计数'),
     '隐私页需同步本地草稿与原子计数口径');
+  // 6) 分享密码区默认收起为右下角极淡小字，点击才展开
+  ok(/id="passToggle"[^>]*aria-expanded="false"[^>]*aria-controls="passBox"/.test(html) &&
+    /id="passBox"[^>]*hidden[\s\S]*?id="sharePass"/.test(html),
+    '分享密码区应默认收起在右下角小字入口后');
+  ok(appSrc.includes('function setPassExpanded') && appSrc.includes("passToggle.addEventListener('click'") &&
+    appSrc.includes("e.key === 'Escape'") && appSrc.includes('function updatePassTrigger'),
+    '缺少分享密码区的点击展开、Esc/点外部收起与「已加密码」状态');
+  const css = readFileSync(new URL('../style.css', import.meta.url), 'utf8');
+  ok(/\.pass-toggle\{[\s\S]*?font:9\.5px\/1\.4 var\(--serif\)[\s\S]*?color:rgba\(38,40,44,\.26\)/.test(css) &&
+    /\.pass-box\{[\s\S]*?width:100%[\s\S]*?background:rgba\(255,255,255,\.58\)/.test(css),
+    '分享密码入口应为右下角极淡小字，展开区在面板内展开且不遮挡生成按钮');
 }
 
 /* ---------- 跑 ---------- */
