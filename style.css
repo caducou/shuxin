@@ -685,7 +685,7 @@ body::after{
 }
 .share-opts{position:relative}
 /* 密码入口：收在右下角、极淡的小字里，点开才显示完整密码区 */
-.pass-entry{position:absolute;z-index:4;right:10px;bottom:-22px;text-align:right}
+.pass-entry{position:absolute;z-index:4;right:-8px;bottom:-32px;text-align:right}
 .pass-toggle{
   padding:4px 2px;font:9.5px/1.4 var(--serif);letter-spacing:.08em;
   color:rgba(38,40,44,.26);
