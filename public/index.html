@@ -3,8 +3,9 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-visual" />
-<meta name="theme-color" content="#d9dbdd" />
-<meta name="color-scheme" content="light" />
+<meta name="color-scheme" content="light dark" />
+<meta name="theme-color" content="#d9dbdd" media="(prefers-color-scheme: light)" />
+<meta name="theme-color" content="#17191d" media="(prefers-color-scheme: dark)" />
 <title>见信如树</title>
 <meta name="description" content="写一封信，把它撕开、种下，长成一棵树，再把链接寄出去。" />
 <link rel="canonical" href="https://caducous.indevs.in/" />
@@ -32,10 +33,10 @@
 <link rel="apple-touch-icon" href="/icon-180.png" />
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%23d9dbdd'/%3E%3Cpath d='M16 27V13M16 17C16 17 9 16 8 9c6-1 8 5 8 5M16 20c0 0 7-1 8-8-6-1-8 5-8 5' stroke='%232f4a2c' stroke-width='2.5' fill='none'/%3E%3C/svg%3E" />
 <link rel="preload" href="/fonts/fusion-pixel-12-hans.woff2" as="font" type="font/woff2" crossorigin />
-<link rel="stylesheet" href="style.css?v=49" />
-<link rel="modulepreload" href="js/app.js?v=49" />
-<link rel="modulepreload" href="js/art.js?v=49" />
-<link rel="modulepreload" href="js/tree.js?v=49" />
+<link rel="stylesheet" href="style.css?v=50" />
+<link rel="modulepreload" href="js/app.js?v=50" />
+<link rel="modulepreload" href="js/art.js?v=50" />
+<link rel="modulepreload" href="js/tree.js?v=50" />
 </head>
 <body>
 <main class="app" id="app" data-mode="compose" data-phase="edit">
@@ -62,11 +63,11 @@
         <div class="face face-back">
           <canvas id="paperArt" width="300" height="400" aria-hidden="true"></canvas>
           <div class="writing" id="writing">
-            <p class="salut">亲爱的<span class="name" id="toName" contenteditable="true" role="textbox" aria-label="收信人，最多 14 个字" aria-placeholder="名字" aria-describedby="letterLimits" aria-multiline="false" data-ph="名字" spellcheck="false"></span>，</p>
+            <p class="salut">亲爱的<span class="name" id="toName" data-empty="true" contenteditable="true" role="textbox" aria-label="收信人，最多 14 个字" aria-placeholder="名字" aria-describedby="letterLimits" aria-multiline="false" data-ph="名字" spellcheck="false"></span>，</p>
             <div class="body-wrap">
               <textarea id="letter" rows="11" placeholder="写下想说的话" spellcheck="false" aria-label="信的正文，最多 300 个字" aria-describedby="letterLimits"></textarea>
             </div>
-            <p class="sign"><span class="dash" aria-hidden="true">——</span><span class="name" id="fromName" contenteditable="true" role="textbox" aria-label="署名，最多 14 个字" aria-placeholder="你的名字" aria-describedby="letterLimits" aria-multiline="false" data-ph="你的名字" spellcheck="false"></span></p>
+            <p class="sign"><span class="dash" aria-hidden="true">——</span><span class="name" id="fromName" data-empty="true" contenteditable="true" role="textbox" aria-label="署名，最多 14 个字" aria-placeholder="你的名字" aria-describedby="letterLimits" aria-multiline="false" data-ph="你的名字" spellcheck="false"></span></p>
             <p class="counts" aria-hidden="true"><span>名字 <b id="toCount">0/14</b></span><span>署名 <b id="fromCount">0/14</b></span><span>正文 <b id="letterCount">0/300</b></span></p>
           </div>
         </div>
@@ -89,13 +90,13 @@
   <div class="dock" id="dock">
     <div class="tools" id="tools" role="group" aria-label="封面">
       <div class="fronts">
-      <button class="swatch" data-theme="leaves" aria-label="绿叶" type="button"><canvas width="60" height="80" aria-hidden="true"></canvas></button>
-      <button class="swatch" data-theme="petals" aria-label="粉樱" type="button"><canvas width="60" height="80" aria-hidden="true"></canvas></button>
-      <button class="swatch" data-theme="ginkgo" aria-label="银杏" type="button"><canvas width="60" height="80" aria-hidden="true"></canvas></button>
-      <button class="swatch" data-theme="maple" aria-label="枫红" type="button"><canvas width="60" height="80" aria-hidden="true"></canvas></button>
-      <button class="swatch" data-theme="snow" aria-label="雪林" type="button"><canvas width="60" height="80" aria-hidden="true"></canvas></button>
-      <button class="swatch" data-theme="wave" aria-label="海浪" type="button"><canvas width="60" height="80" aria-hidden="true"></canvas></button>
-      <button class="swatch own" id="ownBtn" aria-label="选一张照片" type="button">
+      <button class="swatch" data-theme="leaves" aria-label="绿叶" data-name="绿叶" type="button"><canvas width="60" height="80" aria-hidden="true"></canvas></button>
+      <button class="swatch" data-theme="petals" aria-label="粉樱" data-name="粉樱" type="button"><canvas width="60" height="80" aria-hidden="true"></canvas></button>
+      <button class="swatch" data-theme="ginkgo" aria-label="银杏" data-name="银杏" type="button"><canvas width="60" height="80" aria-hidden="true"></canvas></button>
+      <button class="swatch" data-theme="maple" aria-label="枫红" data-name="枫红" type="button"><canvas width="60" height="80" aria-hidden="true"></canvas></button>
+      <button class="swatch" data-theme="snow" aria-label="雪林" data-name="雪林" type="button"><canvas width="60" height="80" aria-hidden="true"></canvas></button>
+      <button class="swatch" data-theme="wave" aria-label="海浪" data-name="海浪" type="button"><canvas width="60" height="80" aria-hidden="true"></canvas></button>
+      <button class="swatch own" id="ownBtn" aria-label="选一张照片" data-name="照片" type="button">
         <span class="add" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M12 5v14M5 12h14"/></svg></span>
       </button>
       </div>
@@ -203,6 +204,16 @@
 
   <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
+  <dialog class="help leave" id="leaveDialog" aria-labelledby="leaveTitle">
+    <h2 id="leaveTitle">还有没寄出的信</h2>
+    <p class="leave-note" id="leaveNote">这封信会自动留在当前标签页的草稿里，离开后回来还能接着写；也可以现在放弃草稿。</p>
+    <div class="leave-actions">
+      <button class="pill strong" id="leaveKeep" type="button">保留草稿并离开</button>
+      <button class="pill" id="leaveDiscard" type="button">放弃草稿</button>
+      <button class="pill" id="leaveStay" type="button">继续写</button>
+    </div>
+  </dialog>
+
   <dialog class="help" id="help" aria-labelledby="helpTitle">
     <h2 id="helpTitle">见信如树</h2>
     <ol>
@@ -228,8 +239,8 @@
     <p class="boot-note">写信、生成链接和打开信件都在你的浏览器里完成，请在浏览器设置里允许 JavaScript 后刷新页面。</p>
   </div>
 </noscript>
-<script src="/js/boot.js?v=49"></script>
-<script nomodule src="/js/boot-legacy.js?v=49"></script>
-<script type="module" src="js/app.js?v=49"></script>
+<script src="/js/boot.js?v=50"></script>
+<script nomodule src="/js/boot-legacy.js?v=50"></script>
+<script type="module" src="js/app.js?v=50"></script>
 </body>
 </html>

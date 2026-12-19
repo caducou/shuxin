@@ -279,8 +279,9 @@ ok(app.includes('function setPassExpanded') && app.includes("passToggle.addEvent
 ok(/\.pass-toggle\{[\s\S]*?font:9\.5px\/1\.4 var\(--serif\)[\s\S]*?color:rgba\(38,40,44,\.26\)/.test(read('style.css')), '分享密码入口应为极淡的小字样式');
 ok(/\.pass-box\{[\s\S]*?width:100%[\s\S]*?background:rgba\(255,255,255,\.58\)/.test(read('style.css')), '分享密码展开区应在分享面板内展开，不能压住生成链接按钮');
 ok(manifest.shortcuts && manifest.shortcuts.some(x => x.url === '/?write=1'), 'manifest 缺少写一封快捷方式');
-ok(/<meta name="color-scheme" content="light" \/>/.test(read('privacy.html')) && read('privacy.html').includes('color-scheme:light'),
-  '隐私页应明确固定浅色配色');
+ok(/<meta name="color-scheme" content="light dark" \/>/.test(read('privacy.html')) &&
+  read('privacy.html').includes('color-scheme:light dark') && read('privacy.html').includes('@media (prefers-color-scheme: dark)'),
+  '隐私页应支持浅色/深色配色');
 ok(read('privacy.html').includes('sessionStorage') && read('privacy.html').includes('Durable Object'), '隐私页缺少草稿或原子计数说明');
 ok(tests.includes('DO 并发交付严格只有一次成功') && tests.includes('DO 并发创建严格不超过每小时上限') && tests.includes('PNG 校验和被篡改应 400') && tests.includes('robots.txt 规则完整'),
   'worker/test.mjs 缺少第七轮原子计数/照片/robots 用例');
@@ -385,6 +386,27 @@ ok(/share\{[^}]*max-width:calc\(100vw - 20px\)/.test(css8) && css8.includes('rep
 ok(tests.includes('列表扫满 25 段未凑满应标 scanCapped') && tests.includes('审计日志游标分页多页加载不重不漏') &&
   tests.includes('总览最近访问时间从索引 metadata 汇总得到') && tests.includes('索引 metadata 实际体积不超过 KV 1024 字节'),
   'worker/test.mjs 缺少第十一轮用例');
+
+// 第十二轮：体验报告（占位叠合/字数遮挡/离开草稿确认/弹窗关闭/一言兜底/深色/主题名称/桌面节奏）
+ok(read('style.css').includes('.writing .name[data-empty="true"]::before') &&
+  !read('style.css').includes('.writing .name:empty::before{') &&
+  html.includes('id="toName" data-empty="true"') && html.includes('id="fromName" data-empty="true"') &&
+  app.includes('function syncNameEmpty'), '占位提示未改为 data-empty 显隐控制');
+ok(art.includes('bird(ctx, w - 58, h - 62, pp.bird, pp)') && art.includes('for (let i = -8; i <= 22; i++)') &&
+  read('style.css').includes('max-width:calc(100% - 100px)'), '小鸟横枝或字数统计宽度限制未收拢');
+ok(/<dialog class="help leave" id="leaveDialog"/.test(html) && html.includes('id="leaveKeep"') &&
+  html.includes('id="leaveDiscard"') && html.includes('id="leaveStay"'), '首页缺少离开草稿的站内确认对话框');
+ok(app.includes('function openLeave') && app.includes('leaveApproved') && app.includes('function visibleInDialog') &&
+  app.includes('function trapDialogTab') && app.includes('helpFocusTimer'), '前端缺少离开确认/弹窗焦点关闭保护');
+ok(app.includes('const FALLBACK_QUOTES = [') && app.includes('function applyFallbackQuote') &&
+  read('privacy.html').includes('站内内置的默认句子'), '顶部一言缺少内置兜底');
+ok(html.includes('<meta name="color-scheme" content="light dark" />') &&
+  read('style.css').includes('@media (prefers-color-scheme: dark)') &&
+  read('style.css').includes('.face-front,.print{background:#fff}'), '深色模式或主题色声明缺失');
+ok((html.match(/data-name="/g) || []).length >= 7 && read('style.css').includes('.swatch::after{'),
+  '主题色块缺少可见名称');
+ok(read('style.css').includes('.app[data-mode="read"] .card-box{top:47%}') &&
+  /\.read-dock\{bottom:max\(72px/.test(read('style.css')), '桌面阅读纵向间距未收紧');
 
 if (fails.length) {
   console.error('自检失败：');

@@ -3,8 +3,9 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-<meta name="color-scheme" content="light" />
-<meta name="theme-color" content="#d9dbdd" />
+<meta name="color-scheme" content="light dark" />
+<meta name="theme-color" content="#d9dbdd" media="(prefers-color-scheme: light)" />
+<meta name="theme-color" content="#17191d" media="(prefers-color-scheme: dark)" />
 <title>隐私说明 · 见信如树</title>
 <meta name="description" content="见信如树会保存哪些内容、保存多久、管理员能看到什么、如何撤回。" />
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%23d9dbdd'/%3E%3Cpath d='M16 27V13M16 17C16 17 9 16 8 9c6-1 8 5 8 5M16 20c0 0 7-1 8-8-6-1-8 5-8 5' stroke='%232f4a2c' stroke-width='2.5' fill='none'/%3E%3C/svg%3E" />
@@ -15,7 +16,7 @@
     font-display:swap;
   }
   *{box-sizing:border-box}
-  html{color-scheme:light}
+  html{color-scheme:light dark}
   html,body{margin:0}
   body{
     min-height:100vh;padding:28px 16px 56px;
@@ -49,6 +50,25 @@
     th{width:auto;white-space:normal}
     th,td{display:block;border-bottom:0;padding:4px 0}
     tr{display:block;border-bottom:1px solid rgba(38,40,44,.08);padding:8px 0}
+  }
+  /* 深色模式：与首页保持同一套配色，卡片和正文都换成深底浅字 */
+  @media (prefers-color-scheme: dark){
+    body{background:#15171a;color:#eae8e3}
+    .top a{color:rgba(234,232,227,.66)}
+    .top a:hover{color:#eae8e3}
+    .top span{color:rgba(234,232,227,.6)!important}
+    .card{background:rgba(28,31,36,.94);box-shadow:0 20px 55px rgba(0,0,0,.5),inset 0 0 0 1px rgba(255,255,255,.09)}
+    h2,b{color:#eae8e3}
+    .meta,.foot{color:rgba(234,232,227,.62)}
+    p,ul{color:rgba(234,232,227,.82)}
+    th{color:rgba(234,232,227,.66)}
+    th,td,tr{border-bottom-color:rgba(234,232,227,.1)}
+    .note{background:rgba(255,255,255,.06);border-color:rgba(255,255,255,.1);color:rgba(234,232,227,.74)}
+    .foot{border-top-color:rgba(234,232,227,.1)}
+    code{color:#eae8e3}
+    @media (max-width:520px){
+      tr{border-bottom-color:rgba(234,232,227,.1)}
+    }
   }
 </style>
 </head>
@@ -125,7 +145,7 @@
 
     <h2>六、基础设施与第三方</h2>
     <p>本站托管在 Cloudflare（Workers、KV、Durable Object 与静态资源），请求会经过 Cloudflare 网络，Cloudflare 可能按其自身政策记录基础访问日志，并可能注入其无 Cookie 的聚合访问统计信标（Cloudflare Web Analytics）；生成链接前的人机验证使用 Cloudflare Turnstile（详见上文“管理员能看到什么”中的说明）。</p>
-    <p>页面顶部“见信如树”右侧的一言短句来自一言开发者中心的公开接口（hitokoto.cn，请求地址 <code>https://v1.hitokoto.cn</code>）：每次打开页面会向该接口请求一次，请求只携带常规 HTTP 头，不包含任何信件内容、姓名或本站身份信息，但一言服务器会像其他网站一样看到你的 IP 地址与浏览器基础信息；请求超时或失败时保持空白，不影响使用。除上述 Cloudflare 与一言接口外，本站不接入第三方统计、广告或跟踪脚本，字体、脚本和图片均自托管。除法律要求或必要的安全处置外，不会主动向第三方提供信件内容。</p>
+    <p>页面顶部“见信如树”右侧的一言短句来自一言开发者中心的公开接口（hitokoto.cn，请求地址 <code>https://v1.hitokoto.cn</code>）：每次打开页面会向该接口请求一次，请求只携带常规 HTTP 头，不包含任何信件内容、姓名或本站身份信息，但一言服务器会像其他网站一样看到你的 IP 地址与浏览器基础信息；请求超时、失败或返回为空时，标题旁改用站内内置的默认句子，不影响使用。除上述 Cloudflare 与一言接口外，本站不接入第三方统计、广告或跟踪脚本，字体、脚本和图片均自托管。除法律要求或必要的安全处置外，不会主动向第三方提供信件内容。</p>
 
     <div class="note">如果这份说明有更新，会直接修改本页面并更新顶部日期；继续使用即表示你了解上述数据处理方式。</div>
 

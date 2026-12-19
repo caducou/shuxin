@@ -4,17 +4,17 @@
    预缓存只放首屏必需且带版本号的资源：单个失败不拖垮整次安装，
    也不再预缓存页面 og 图等非首屏大图；匹配严格带上 ?v=，避免 immutable 旧缓存串版本。 */
 
-const CACHE = 'shuxin-v34';
+const CACHE = 'shuxin-v35';
 const PRECACHE = [
   './',
   './index.html',
   './privacy.html',
-  './style.css?v=49',
-  './js/app.js?v=49',
-  './js/art.js?v=49',
-  './js/tree.js?v=49',
-  './js/boot.js?v=49',
-  './js/boot-legacy.js?v=49',
+  './style.css?v=50',
+  './js/app.js?v=50',
+  './js/art.js?v=50',
+  './js/tree.js?v=50',
+  './js/boot.js?v=50',
+  './js/boot-legacy.js?v=50',
   './fonts/fusion-pixel-12-hans.woff2',
   './manifest.webmanifest',
   './icon-180.png',

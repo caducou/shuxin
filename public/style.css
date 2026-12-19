@@ -224,12 +224,12 @@ body::after{
   transition:border-color .2s,background .2s;
   padding:0 1px;
 }
-.writing .name:empty::before{
-  content:attr(data-ph);color:rgba(38,40,44,.58);
+.writing .name[data-empty="true"]::before{
+  content:attr(data-ph);color:rgba(38,40,44,.58);pointer-events:none;
 }
 /* 阅读端不显示占位符，空白就是空白 */
-.app[data-mode="read"] .writing .name:empty::before{content:none}
-.app[data-mode="read"] .writing .name:empty{min-width:0}
+.app[data-mode="read"] .writing .name[data-empty="true"]::before{content:none}
+.app[data-mode="read"] .writing .name[data-empty="true"]{min-width:0}
 .writing .name:focus{background:rgba(255,255,255,.45);border-bottom-color:rgba(38,40,44,.28)}
 .writing .body-wrap{
   position:absolute;left:30px;top:96px;width:242px;height:220px;
@@ -251,10 +251,13 @@ body::after{
 #letter.is-scroll::-webkit-scrollbar-thumb{background:rgba(38,40,44,.28);border-radius:2px}
 /* 字数统计：常驻在信纸左下角，阅读端隐藏 */
 .writing .counts{
-  position:absolute;left:30px;bottom:16px;display:flex;gap:10px;
+  position:absolute;left:22px;bottom:15px;display:flex;gap:8px;
+  max-width:calc(100% - 100px);padding:3px 6px;border-radius:8px;
+  background:rgba(255,255,255,.58);
   font-size:9px;line-height:1;letter-spacing:.02em;
-  color:rgba(38,40,44,.66);white-space:nowrap;pointer-events:none;
+  color:rgba(38,40,44,.72);white-space:nowrap;pointer-events:none;
   text-shadow:0 1px 0 rgba(255,255,255,.6);
+  overflow:hidden;
 }
 .writing .counts b{font-weight:400;font-variant-numeric:tabular-nums}
 .writing .counts b.near{color:#8a5a14}
@@ -316,15 +319,23 @@ body::after{
 .fronts{
   display:grid;grid-template-columns:repeat(7,minmax(0,44px));
   gap:clamp(5px,2.1vw,9px);
+  padding-bottom:14px;
   justify-content:center;
 }
 .swatch{
-  position:relative;aspect-ratio:90/104;border-radius:6px;overflow:hidden;
+  position:relative;aspect-ratio:90/104;border-radius:6px;overflow:visible;
   background:rgba(255,255,255,.34);
   box-shadow:0 1px 3px rgba(40,44,50,.2);
   transition:transform var(--dur-fast) var(--ease-spring),box-shadow var(--dur-fast) var(--ease),background var(--dur-fast);
 }
-.swatch canvas{width:100%;height:100%;display:block}
+/* 色块下方的小字名称：首次使用不用只靠颜色辨认季节 */
+.swatch::after{
+  content:attr(data-name);
+  position:absolute;left:50%;top:calc(100% + 3px);transform:translateX(-50%);
+  font-size:9px;line-height:1.2;letter-spacing:.03em;white-space:nowrap;
+  color:rgba(38,40,44,.62);pointer-events:none;
+}
+.swatch canvas{width:100%;height:100%;display:block;border-radius:6px}
 .swatch:active{transform:scale(.95)}
 .swatch[aria-pressed="true"]{
   box-shadow:0 0 0 2.5px var(--page),0 0 0 4.5px rgba(38,40,44,.72);
@@ -332,7 +343,7 @@ body::after{
 }
 .swatch.own{background:rgba(255,255,255,.62);display:grid;place-items:center;color:var(--ink-soft)}
 .swatch.own .add{display:grid;place-items:center;inset:0;position:absolute}
-.swatch.own img{width:100%;height:100%;object-fit:cover;image-rendering:pixelated;display:block}
+.swatch.own img{width:100%;height:100%;object-fit:cover;image-rendering:pixelated;display:block;border-radius:6px}
 .swatch.own.has-photo .add{color:#fff;background:rgba(28,30,34,.34)}
 
 /* ---------- share ---------- */
@@ -423,6 +434,12 @@ body::after{
 .help-foot{font-size:11px;line-height:1.8;color:rgba(38,40,44,.64);margin-bottom:18px}
 .help-foot a{border-bottom:1px solid rgba(38,40,44,.25)}
 .help .pill{width:100%;height:42px}
+.leave .leave-note{font-size:12px;line-height:1.9;letter-spacing:.02em;color:var(--ink-soft);margin:0 0 18px}
+.leave-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.leave-actions .pill{width:100%;height:42px;padding:0 10px}
+.leave-actions .pill:not(.strong){background:rgba(38,40,44,.07);box-shadow:inset 0 0 0 1px rgba(38,40,44,.14)}
+.leave-actions .pill:not(.strong):hover{background:rgba(38,40,44,.12)}
+.leave-actions #leaveKeep{grid-column:1 / -1}
 
 
 /* ---------- 人机验证小卡片 ---------- */
@@ -496,6 +513,9 @@ body::after{
   .under .pill.round{width:50px;min-width:50px}
   .dock{bottom:max(48px,calc(env(safe-area-inset-bottom) + 34px))}
   .wordmark{font-size:14px}
+  /* 桌面阅读：信纸略下移、底部操作区略上收，避免三层间距过散 */
+  .app[data-mode="read"] .card-box{top:47%}
+  .read-dock{bottom:max(72px,calc(env(safe-area-inset-bottom) + 64px))}
 }
 
 @media (prefers-reduced-motion:reduce){
@@ -578,7 +598,7 @@ body::after{
     top:50%;bottom:auto;transform:translateY(-50%);
   }
   .tools{padding:0}
-  .fronts{grid-template-columns:repeat(4,40px);gap:8px}
+  .fronts{grid-template-columns:repeat(4,40px);gap:8px 8px;row-gap:20px}
   .wordmark{display:none}
   .hint{bottom:max(10px,env(safe-area-inset-bottom))}
   /* 横屏没地方上下排，分享面板挪到右半边，别压住卡片 */
@@ -612,7 +632,7 @@ body::after{
     width:auto;
   }
   .tools{padding:0}
-  .fronts{grid-template-columns:44px;gap:9px}
+  .fronts{grid-template-columns:44px;row-gap:21px;padding-bottom:0}
   .wordmark{font-size:14px}
 }
 
@@ -887,4 +907,86 @@ body::after{
   }
   .pass-entry{bottom:-40px}
   .manage-url{height:44px}
+}
+
+/* ---------- 深色模式：跟随系统配色，纸张保持浅色以保证信纸文字对比度 ---------- */
+@media (prefers-color-scheme: dark){
+  :root{
+    color-scheme:dark;
+    --page:#15171a;
+    --ink:#eae8e3;
+    --ink-soft:rgba(234,232,227,.68);
+    --ink-faint:rgba(234,232,227,.36);
+    --frost:rgba(44,48,54,.62);
+    --frost-strong:rgba(62,67,75,.82);
+    --frost-edge:rgba(255,255,255,.13);
+  }
+  body::before{
+    background:radial-gradient(ellipse 70% 60% at 50% 34%, #262a30 0%, #1b1e23 52%, #121417 100%);
+  }
+  body::after{opacity:.1;mix-blend-mode:screen}
+  .wordmark{color:rgba(234,232,227,.5)}
+  .wordmark-sep{background:rgba(234,232,227,.24)}
+  .wordmark-quote{color:rgba(234,232,227,.4)}
+  .privacy-link{color:rgba(234,232,227,.62)}
+  .privacy-link:hover{color:rgba(234,232,227,.88);border-bottom-color:rgba(234,232,227,.4)}
+  .quiet:hover{color:var(--ink);background:rgba(255,255,255,.08)}
+  .stage::before{background:radial-gradient(circle,rgba(170,190,215,.1) 0%,rgba(170,190,215,0) 66%)}
+  .face{box-shadow:0 28px 54px rgba(0,0,0,.5),0 5px 14px rgba(0,0,0,.32),0 1px 0 rgba(255,255,255,.18) inset}
+  /* 封面与信纸保持纸白：深色桌面上像一张亮着的纸，纸上的字仍是深色，对比度不变 */
+  .face-front,.print{background:#fff}
+  .swatch{background:rgba(255,255,255,.08);box-shadow:0 1px 4px rgba(0,0,0,.45)}
+  .swatch::after{color:rgba(234,232,227,.62)}
+  .swatch[aria-pressed="true"]{box-shadow:0 0 0 2.5px var(--page),0 0 0 4.5px rgba(234,232,227,.78)}
+  .swatch.own{background:rgba(255,255,255,.1);color:var(--ink-soft)}
+  .pill{box-shadow:inset 0 0 0 1px var(--frost-edge),0 6px 18px rgba(0,0,0,.22)}
+  .pill.strong{color:#1b1d20;background:rgba(234,232,227,.92);box-shadow:0 8px 22px rgba(0,0,0,.36)}
+  .pill.strong:hover{background:rgba(247,245,240,.98)}
+  .finish::after{box-shadow:0 0 0 1px rgba(234,232,227,.3)}
+  .read-dock .read-note{color:rgba(234,232,227,.66)}
+  .app::before{background:linear-gradient(to top,rgba(21,23,26,.95) 0%,rgba(21,23,26,.62) 35%,rgba(21,23,26,0) 100%)}
+  .card-box.hanging .face{box-shadow:0 26px 44px rgba(0,0,0,.55),0 6px 14px rgba(0,0,0,.4),0 0 0 1px rgba(255,255,255,.12)}
+  .toast{background:rgba(34,37,42,.92);box-shadow:0 10px 30px rgba(0,0,0,.42)}
+  .toast.bad{color:#ffab96}
+  .help{background:rgba(28,31,36,.97);box-shadow:0 30px 80px rgba(0,0,0,.55)}
+  .help::backdrop{background:rgba(0,0,0,.55)}
+  .help ol{color:rgba(234,232,227,.82)}
+  .help-foot{color:rgba(234,232,227,.66)}
+  .help-foot a{border-bottom-color:rgba(234,232,227,.28)}
+  .leave .leave-note{color:var(--ink-soft)}
+  .leave-actions .pill:not(.strong){background:rgba(255,255,255,.09);box-shadow:inset 0 0 0 1px rgba(255,255,255,.16)}
+  .leave-actions .pill:not(.strong):hover{background:rgba(255,255,255,.15)}
+  .share-note{color:rgba(234,232,227,.88);background:rgba(34,37,42,.9);box-shadow:0 4px 14px rgba(0,0,0,.28)}
+  .share-note.bad{color:#ffb4a4;background:rgba(62,32,28,.94);box-shadow:0 4px 14px rgba(0,0,0,.3),inset 0 0 0 1px rgba(255,150,130,.25)}
+  .by-hand{color:var(--ink);background:rgba(42,45,51,.9);border-color:rgba(255,255,255,.12);box-shadow:0 6px 18px rgba(0,0,0,.3)}
+  .share-opts,.share-link{background:rgba(26,29,34,.84);box-shadow:inset 0 0 0 1px rgba(255,255,255,.09),0 10px 30px rgba(0,0,0,.32)}
+  .chip{color:rgba(234,232,227,.72);background:rgba(255,255,255,.08);box-shadow:inset 0 0 0 1px rgba(255,255,255,.12)}
+  .chip.is-on{color:#1b1d20;background:rgba(234,232,227,.92);box-shadow:0 4px 12px rgba(0,0,0,.3)}
+  .pass-toggle{color:rgba(234,232,227,.3)}
+  .pass-toggle:hover,.pass-toggle:focus-visible{color:rgba(234,232,227,.56)}
+  .pass-entry.open .pass-toggle{color:rgba(234,232,227,.46)}
+  .pass-box{background:rgba(255,255,255,.06);box-shadow:inset 0 0 0 1px rgba(255,255,255,.1)}
+  .pass-close{color:rgba(234,232,227,.55);border-bottom-color:rgba(234,232,227,.22)}
+  .pass-field{color:var(--ink-soft);background:rgba(255,255,255,.08);box-shadow:inset 0 0 0 1px rgba(255,255,255,.12),0 4px 14px rgba(0,0,0,.2)}
+  .pass-field:focus-within{box-shadow:inset 0 0 0 1.5px rgba(234,232,227,.36),0 4px 14px rgba(0,0,0,.2)}
+  .pass-field input::placeholder{color:rgba(234,232,227,.42)}
+  .pass-eye{color:rgba(234,232,227,.55);border-left-color:rgba(234,232,227,.14)}
+  .pass-hint,.link-meta,.lock-hint{color:rgba(234,232,227,.64)}
+  .link-meta.warn{color:#ffab96}
+  .manage-hint{color:#f0cd85;background:rgba(66,52,26,.62)}
+  .share .pill:not(.strong){background:rgba(50,54,60,.94);box-shadow:inset 0 0 0 1px rgba(255,255,255,.12),0 4px 12px rgba(0,0,0,.24)}
+  .manage-link{color:var(--ink-soft);border-bottom-color:rgba(234,232,227,.26)}
+  .lock{background:rgba(28,31,36,.95);box-shadow:0 26px 70px rgba(0,0,0,.55),inset 0 0 0 1px rgba(255,255,255,.1)}
+  .lock-err,.verify-err{color:#ffab96}
+  .broken{background:rgba(28,31,36,.88);box-shadow:0 20px 50px rgba(0,0,0,.5),inset 0 0 0 1px rgba(255,255,255,.1)}
+  .verify{background:rgba(0,0,0,.55)}
+  .verify-card{background:rgba(28,31,36,.98);box-shadow:0 26px 70px rgba(0,0,0,.6),inset 0 0 0 1px rgba(255,255,255,.1)}
+  .verify-ok{color:#86d3a6}
+  .verify-ok-tick{border-color:#86d3a6}
+  .verify-btn{color:rgba(234,232,227,.74)}
+  .verify-btn:hover{background:rgba(255,255,255,.08);color:var(--ink)}
+  .verify-btn:active{background:rgba(255,255,255,.12)}
+  .boot-fail{background:rgba(28,31,36,.97);box-shadow:0 26px 70px rgba(0,0,0,.55),inset 0 0 0 1px rgba(255,255,255,.1)}
+  :where(button,a,input,textarea,[contenteditable="true"]):focus-visible{outline-color:rgba(234,232,227,.56)}
+  #card[tabindex]:focus-visible{outline-color:rgba(234,232,227,.56)}
 }

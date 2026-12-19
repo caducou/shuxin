@@ -948,12 +948,13 @@ function bird(ctx, x, y, pal, pp) {
   if (pp) {
     const ty = y + 16 * C;
     ctx.fillStyle = rgba(pp.ink, .7);
-    for (let i = -14; i <= 22; i++) {
+    // 横枝左侧只伸到 x-8 格，给左下角的字数统计行留出空隙，避免插画压住数字
+    for (let i = -8; i <= 22; i++) {
       const yy = ty + (i < -6 ? 1 : 0);
       ctx.fillRect(x + i * C, yy, C, C);
     }
     ctx.fillStyle = pp.mid;
-    [[-12, -2], [-9, -4], [18, -4], [21, -2]].forEach(([i, dy]) => {
+    [[-7, -2], [-5, -4], [18, -4], [21, -2]].forEach(([i, dy]) => {
       ctx.fillRect(x + i * C, ty + dy * C, 3, 3);
     });
   }

@@ -1,5 +1,5 @@
-import { CARD, byId, paintCover, paintSwatch, paintPaper, pixelatePhoto } from './art.js?v=49';
-import { Fx, clamp, lerp } from './tree.js?v=49';
+import { CARD, byId, paintCover, paintSwatch, paintPaper, pixelatePhoto } from './art.js?v=50';
+import { Fx, clamp, lerp } from './tree.js?v=50';
 
 const $ = s => document.querySelector(s);
 const app = $('#app');
@@ -93,8 +93,11 @@ function hasUnsavedWork() {
   if (state.mode !== 'compose' || state.remote || state.busy) return false;
   // 已经生成链接（短链或退回的长链接）就不算未发送内容
   if (!shareLink.hidden) return false;
+  if (state.phase === 'read' || state.phase === 'broken') return false;
   if (state.phase === 'tree' || state.phase === 'done') return true;
-  return !!(letter.value || (toName.textContent || '').trim() || (fromName.textContent || '').trim() || state.photo || state.phase === 'writing');
+  // 只有填了实质内容（正文/姓名/照片/分享密码）才算未发送，翻到空白信纸不拦截
+  const pass = $('#sharePass') ? $('#sharePass').value.trim() : '';
+  return !!(letter.value.trim() || (toName.textContent || '').trim() || (fromName.textContent || '').trim() || state.photo || pass);
 }
 function hasDraftContent() {
   if (state.mode !== 'compose' || state.remote) return false;
@@ -694,7 +697,13 @@ function setCounter(el, len, max) {
   el.classList.toggle('near', len >= Math.ceil(max * .9) && len < max);
   el.classList.toggle('full', len >= max);
 }
+// contenteditable 的 :empty 会被残留的 <br>/空白文本节点干扰，显式维护 data-empty 决定占位符显隐
+function syncNameEmpty(el) {
+  if (el) el.dataset.empty = (el.textContent || '').trim() ? 'false' : 'true';
+}
 function updateCounts() {
+  syncNameEmpty(toName);
+  syncNameEmpty(fromName);
   setCounter(toCount, charCount(toName.textContent || ''), MAX_NAME);
   setCounter(fromCount, charCount(fromName.textContent || ''), MAX_NAME);
   setCounter(letterCount, charCount(letter.value), MAX_BODY);
@@ -2072,45 +2081,158 @@ $('#regrowBtn').addEventListener('click', () => {
 /* ---------- 其它 ---------- */
 const helpDialog = $('#help');
 let helpReturnFocus = null;
+let helpFocusTimer = 0;
+function visibleInDialog(el) {
+  // 关闭中的 dialog 没有 layout 对象：先查 isConnected/样式可见，再取 client rects
+  return !!(el && el.isConnected && el.getClientRects().length > 0);
+}
+function focusIfVisible(el, fallback) {
+  const target = visibleInDialog(el) ? el : (visibleInDialog(fallback) ? fallback : null);
+  if (!target) return;
+  try { target.focus({ preventScroll: true }); } catch { }
+}
+/* 弹窗内 Tab 循环；只在弹窗打开、元素有布局时把焦点圈在弹窗里 */
+function trapDialogTab(dialog, e) {
+  if (e.key !== 'Tab' || !dialog.open) return;
+  const items = [...dialog.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])')]
+    .filter(el => visibleInDialog(el));
+  if (!items.length) { e.preventDefault(); return; }
+  const first = items[0], last = items[items.length - 1];
+  const active = document.activeElement;
+  if (active === dialog || (e.shiftKey && active === first)) {
+    e.preventDefault(); (e.shiftKey ? last : first).focus();
+  } else if (!e.shiftKey && active === last) {
+    e.preventDefault(); first.focus();
+  } else if (!dialog.contains(active)) {
+    e.preventDefault(); first.focus();
+  }
+}
 function openHelp() {
   helpReturnFocus = document.activeElement && typeof document.activeElement.focus === 'function'
     ? document.activeElement : $('#aboutBtn');
   helpDialog.showModal();
-  const closeBtn = $('#helpClose');
-  if (closeBtn) setTimeout(() => { try { closeBtn.focus({ preventScroll: true }); } catch { } }, 0);
+  clearTimeout(helpFocusTimer);
+  helpFocusTimer = setTimeout(() => {
+    helpFocusTimer = 0;
+    if (!helpDialog.open) return;
+    focusIfVisible($('#helpClose'));
+  }, 0);
 }
 function closeHelp() {
+  clearTimeout(helpFocusTimer);
+  helpFocusTimer = 0;
+  // 先把焦点从弹窗里拿走再 close，避免浏览器对即将 display:none 的节点做焦点/布局查询时报错
+  const active = document.activeElement;
+  if (active && helpDialog.contains(active) && typeof active.blur === 'function') {
+    try { active.blur(); } catch { }
+  }
   if (helpDialog.open) helpDialog.close();
+}
+function closeOnBackdrop(dialog, close) {
+  dialog.addEventListener('click', e => {
+    if (e.target !== dialog) return;
+    // 点在弹窗内边距（padding）上 target 也是 dialog，只有点在外面的遮罩上才关闭
+    const r = dialog.getBoundingClientRect();
+    if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) close();
+  });
 }
 $('#aboutBtn').addEventListener('click', openHelp);
 $('#helpClose').addEventListener('click', closeHelp);
-helpDialog.addEventListener('click', e => {
-  if (e.target !== helpDialog) return;
-  // 点在弹窗内边距（padding）上 target 也是 dialog，只有点在外面的遮罩上才关闭
-  const r = helpDialog.getBoundingClientRect();
-  if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) closeHelp();
-});
+closeOnBackdrop(helpDialog, closeHelp);
 helpDialog.addEventListener('close', () => {
+  clearTimeout(helpFocusTimer);
+  helpFocusTimer = 0;
   const back = helpReturnFocus;
   helpReturnFocus = null;
-  if (back && back.isConnected && typeof back.focus === 'function') {
-    try { back.focus({ preventScroll: true }); } catch { }
-  }
+  if (!back || !back.isConnected) return;
+  // 等一帧再还焦点：此时弹窗已彻底关闭，返回按钮也有布局
+  const raf = window.requestAnimationFrame || (fn => setTimeout(fn, 16));
+  raf(() => focusIfVisible(back, $('#aboutBtn')));
 });
-helpDialog.addEventListener('keydown', e => {
-  if (e.key !== 'Tab') return;
-  const items = [...helpDialog.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])')]
-    .filter(el => el.getClientRects().length > 0);
-  if (!items.length) { e.preventDefault(); return; }
-  const first = items[0], last = items[items.length - 1];
+helpDialog.addEventListener('keydown', e => trapDialogTab(helpDialog, e));
+
+/* ---------- 离开未寄出的信：站内自定义确认 ----------
+   站内链接（隐私说明、写一封等）先弹自己的对话框，明确区分「保留草稿离开 / 放弃草稿 / 继续写」；
+   刷新、关标签等浏览器级离开仍由 beforeunload 兜底，且只在有实质内容时才触发。 */
+const leaveDialog = $('#leaveDialog');
+let leavePendingHref = '';
+let leaveApproved = false;
+let leaveReturnFocus = null;
+let leaveFocusTimer = 0;
+function leaveMessage() {
+  const note = $('#leaveNote');
+  if (!note) return;
+  const pass = $('#sharePass') && $('#sharePass').value.trim();
+  note.textContent = pass
+    ? '草稿会留在这个标签页里（含密码时不保存正文和姓名）；离开后回来还能接着写，也可以现在放弃草稿。'
+    : '这封信会自动留在当前标签页的草稿里，离开后回来还能接着写；也可以现在放弃草稿。';
+}
+function openLeave(href) {
+  leavePendingHref = href;
+  if (helpDialog.open) closeHelp();
+  leaveReturnFocus = document.activeElement && typeof document.activeElement.focus === 'function'
+    ? document.activeElement : $('#writeBtn');
+  leaveMessage();
+  if (!leaveDialog.open) leaveDialog.showModal();
+  clearTimeout(leaveFocusTimer);
+  leaveFocusTimer = setTimeout(() => {
+    leaveFocusTimer = 0;
+    if (!leaveDialog.open) return;
+    focusIfVisible($('#leaveKeep'), $('#leaveStay'));
+  }, 0);
+}
+function closeLeave() {
+  clearTimeout(leaveFocusTimer);
+  leaveFocusTimer = 0;
   const active = document.activeElement;
-  if (active === helpDialog || (e.shiftKey && active === first)) {
-    e.preventDefault(); (e.shiftKey ? last : first).focus();
-  } else if (!e.shiftKey && active === last) {
-    e.preventDefault(); first.focus();
-  } else if (!helpDialog.contains(active)) {
-    e.preventDefault(); first.focus();
+  if (active && leaveDialog.contains(active) && typeof active.blur === 'function') {
+    try { active.blur(); } catch { }
   }
+  if (leaveDialog.open) leaveDialog.close();
+}
+function goPendingHref() {
+  const href = leavePendingHref || './';
+  leavePendingHref = '';
+  // 已明确选择离开：同页跳转不要再触发浏览器的原生确认
+  leaveApproved = true;
+  location.href = href;
+}
+$('#leaveKeep').addEventListener('click', () => {
+  saveDraft();
+  goPendingHref();
+});
+$('#leaveDiscard').addEventListener('click', () => {
+  clearDraft();
+  goPendingHref();
+});
+$('#leaveStay').addEventListener('click', closeLeave);
+closeOnBackdrop(leaveDialog, closeLeave);
+leaveDialog.addEventListener('keydown', e => trapDialogTab(leaveDialog, e));
+leaveDialog.addEventListener('close', () => {
+  clearTimeout(leaveFocusTimer);
+  leaveFocusTimer = 0;
+  const back = leaveReturnFocus;
+  leaveReturnFocus = null;
+  leavePendingHref = '';
+  if (!back || !back.isConnected) return;
+  const raf = window.requestAnimationFrame || (fn => setTimeout(fn, 16));
+  raf(() => focusIfVisible(back));
+});
+/* 拦截站内链接：有未发送内容时先走站内确认，而不是直接跳走或弹浏览器原生框 */
+document.addEventListener('click', e => {
+  if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+  const a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
+  if (!a || a.target === '_blank' || a.hasAttribute('download')) return;
+  const raw = a.getAttribute('href') || '';
+  if (!raw || raw.startsWith('#') || /^(mailto:|tel:|javascript:)/i.test(raw)) return;
+  let url;
+  try { url = new URL(raw, location.href); } catch { return; }
+  if (url.origin !== location.origin) return;
+  if (url.pathname === location.pathname && url.search === location.search && url.hash === location.hash) return;
+  if (!hasUnsavedWork()) return;
+  e.preventDefault();
+  saveDraft();
+  openLeave(url.href);
 });
 
 /* 密码显示/隐藏 */
@@ -2412,7 +2534,7 @@ async function restoreDraft() {
 
 /* 未发送内容离开页面前给一次浏览器原生确认；刷新后仍能从草稿恢复 */
 window.addEventListener('beforeunload', e => {
-  if (!hasUnsavedWork()) return;
+  if (leaveApproved || !hasUnsavedWork()) return;
   e.preventDefault();
   e.returnValue = '';
   return '';
@@ -2481,9 +2603,43 @@ function scheduleFitWordmarkQuote() {
 }
 window.addEventListener('resize', scheduleFitWordmarkQuote);
 
+/* 内置兜底句：外部一言超时、失败或返回空时也有句子可显示，标题区不会空着 */
+const FALLBACK_QUOTES = [
+  '见字如面，纸短情长。',
+  '风从林间来，信往心里去。',
+  '慢慢写，字会自己找到路。',
+  '愿这封信抵达时，你正好有空。',
+  '树在长，话在纸上，都在等你来读。',
+  '把想说的话种下去，等它长出回声。',
+];
+function localQuote() {
+  // 按日期取一句：同一天刷新保持稳定，第二天换一句
+  const d = new Date();
+  const idx = Math.abs(d.getFullYear() * 372 + (d.getMonth() + 1) * 31 + d.getDate()) % FALLBACK_QUOTES.length;
+  return FALLBACK_QUOTES[idx] || FALLBACK_QUOTES[0];
+}
+function applyWordmarkQuote(raw) {
+  const box = document.getElementById('wordmarkQuote');
+  if (!box) return false;
+  const text = normalizeBody(raw == null ? '' : raw).replace(/\s+/g, ' ').trim();
+  if (!text) return false;
+  wordmarkQuoteText = text;
+  const title = box.parentElement;
+  if (title) title.classList.add('has-quote');
+  fitWordmarkQuote();
+  // 像素字体加载完宽度可能变化，再量一次；窗口尺寸变化由上面的 resize 处理
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(scheduleFitWordmarkQuote).catch(() => { });
+  return true;
+}
+function applyFallbackQuote() {
+  return applyWordmarkQuote(localQuote());
+}
 async function loadWordmarkQuote() {
   const box = document.getElementById('wordmarkQuote');
-  if (!box || typeof fetch !== 'function') return;
+  if (!box) return;
+  // 先立刻显示内置句，不等外部接口；接口成功后再替换成今日一言
+  applyFallbackQuote();
+  if (typeof fetch !== 'function') return;
   const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
   const timer = ctrl ? setTimeout(() => { try { ctrl.abort(); } catch { } }, 6000) : 0;
   try {
@@ -2496,15 +2652,12 @@ async function loadWordmarkQuote() {
     if (!res.ok) return;
     const data = await res.json();
     const raw = data && typeof data.hitokoto === 'string' ? data.hitokoto : '';
-    const text = normalizeBody(raw).replace(/\s+/g, ' ').trim();
-    if (!text) return;
-    wordmarkQuoteText = text;
-    const title = box.parentElement;
-    if (title) title.classList.add('has-quote');
-    fitWordmarkQuote();
-    // 像素字体加载完宽度可能变化，再量一次；窗口尺寸变化由上面的 resize 处理
-    if (document.fonts && document.fonts.ready) document.fonts.ready.then(scheduleFitWordmarkQuote).catch(() => { });
-  } catch { }
+    // 返回为空/只有格式字符时保留内置句，不把标题区清空
+    if (!applyWordmarkQuote(raw) && !wordmarkQuoteText) applyFallbackQuote();
+  } catch {
+    // 超时或网络失败：内置句已经显示，无需再处理
+    if (!wordmarkQuoteText) applyFallbackQuote();
+  }
   finally { if (timer) clearTimeout(timer); }
 }
 

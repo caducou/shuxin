@@ -237,7 +237,7 @@ npx wrangler kv namespace create LETTERS
 - 把 secret 存成 Worker Secret：`npx wrangler secret put TURNSTILE_SECRET`；
 - **两项同时存在才会启用**；任一缺失（或本地没有配置）时 `/api/config` 返回 `{ turnstile: null }`，前端直接生成，服务端也跳过校验，方便本地开发与降级。
 
-前端细节：启动时预取 `/api/config`，点击「生成链接」后把验证卡片叠在分享面板上方（背景与分享面板设为 `inert`，Tab 锁在卡片内，Esc/取消后焦点回到「生成链接」）；组件加载失败、超时、过期或验证失败都会在卡片里给出原因和「重试」；验证失败时分享面板保留草稿并显示「重新验证」。验证通过后加密仍只在浏览器本地完成，token 与密文一起提交。CSP 已放行 `https://challenges.cloudflare.com`（`script-src` / `connect-src` / `frame-src`）。顶部字标「见信如树」右侧有一道细竖线和一句来自一言公开接口（`https://v1.hitokoto.cn/?encode=json&charset=utf-8&max_length=32`）的短句：页面启动时异步请求一次（6 秒超时、不带凭据与 referrer），失败或为空时竖线与短句保持隐藏，不阻塞启动；短句放得下就静态省略号显示，超过可用宽度时自动复制一份首尾相接、按约 26px/s 匀速向左无缝循环滚动（`prefers-reduced-motion` 下保持静态，字体加载完成和窗口缩放后会重新测量）；CSP 的 `connect-src` 已放行 `https://v1.hitokoto.cn`，隐私说明中同步披露该请求会向一言暴露常规请求信息（IP/UA），不发送任何信件内容。测试可用 Cloudflare 官方 dummy key（sitekey `1x00000000000000000000AA`、secret `1x0000000000000000000000000000000AA` 永远通过），本地联调时用 `wrangler dev --var TURNSTILE_SITE_KEY:... --var TURNSTILE_SECRET:...` 传入即可。
+前端细节：启动时预取 `/api/config`，点击「生成链接」后把验证卡片叠在分享面板上方（背景与分享面板设为 `inert`，Tab 锁在卡片内，Esc/取消后焦点回到「生成链接」）；组件加载失败、超时、过期或验证失败都会在卡片里给出原因和「重试」；验证失败时分享面板保留草稿并显示「重新验证」。验证通过后加密仍只在浏览器本地完成，token 与密文一起提交。CSP 已放行 `https://challenges.cloudflare.com`（`script-src` / `connect-src` / `frame-src`）。顶部字标「见信如树」右侧有一道细竖线和一句来自一言公开接口（`https://v1.hitokoto.cn/?encode=json&charset=utf-8&max_length=32`）的短句：页面启动时先立刻显示一句按日期挑选的站内内置默认句子，再异步请求一次（6 秒超时、不带凭据与 referrer），成功后替换为今日一言；请求失败、超时或返回为空时保留内置句子，标题区不会空着，也不阻塞启动；短句放得下就静态省略号显示，超过可用宽度时自动复制一份首尾相接、按约 26px/s 匀速向左无缝循环滚动（`prefers-reduced-motion` 下保持静态，字体加载完成和窗口缩放后会重新测量）；CSP 的 `connect-src` 已放行 `https://v1.hitokoto.cn`，隐私说明中同步披露该请求会向一言暴露常规请求信息（IP/UA），不发送任何信件内容。测试可用 Cloudflare 官方 dummy key（sitekey `1x00000000000000000000AA`、secret `1x0000000000000000000000000000000AA` 永远通过），本地联调时用 `wrangler dev --var TURNSTILE_SITE_KEY:... --var TURNSTILE_SECRET:...` 传入即可。
 
 ## 本地开发
 
@@ -272,11 +272,11 @@ npm run admin:hash -- '你的管理员密码'   # 生成带盐 PBKDF2 哈希
 - 照片格式前后端对齐：前端 `accept` 与校验只保留 JPG / PNG / WebP（去掉 GIF / BMP / AVIF 的尝试），错误提示与服务端白名单一致，减少无效格式上传。
 - 加密短链接生成失败时草稿仍留在当前页面，分享面板上用常驻提示区分网络、限流（显示等待秒数）、参数和体积问题，按钮变成「重试生成」，不会退回会丢失密码的长链接，也不让用户误以为内容丢了。
 - OG 图统一使用 PNG（`og:image` / `twitter:image` 都指向 `/og.png`，`og:image:type` 为 `image/png`）；`og.webp` 文件与缓存规则已移除，Service Worker 不再预缓存 `og.png`（非首屏资源，交给运行时缓存）。
-- 草稿自动保存：普通信的收信人、署名、正文、封面主题、照片与分享选项写入当前标签页的 `sessionStorage`（`shuxin-draft-v1`，约 180ms 防抖并在 `pagehide` 落盘），刷新/误关同标签页后恢复；生成链接成功（含退回长链接）、撤回、再写一封或关闭标签页后清除。在分享面板填入密码的瞬间（以及提交前兜底）草稿立刻降级为只含 `theme / expires / maxViews` 的加密草稿，正文、姓名、照片不落本地，密码从不保存。存在未发送内容且未生成链接时，`beforeunload` 会触发浏览器原生离开确认。
+- 草稿自动保存：普通信的收信人、署名、正文、封面主题、照片与分享选项写入当前标签页的 `sessionStorage`（`shuxin-draft-v1`，约 180ms 防抖并在 `pagehide` 落盘），刷新/误关同标签页后恢复；生成链接成功（含退回长链接）、撤回、再写一封或关闭标签页后清除。在分享面板填入密码的瞬间（以及提交前兜底）草稿立刻降级为只含 `theme / expires / maxViews` 的加密草稿，正文、姓名、照片不落本地，密码从不保存。只有填了实质内容（正文、收件人、署名、照片或分享密码）且未生成链接时，离开才会提示；翻到空白信纸不拦截。点击站内链接（隐私说明等）走站内确认对话框，明确区分「保留草稿并离开」「放弃草稿」「继续写」；刷新、关闭标签等浏览器级离开仍由 `beforeunload` 原生确认兜底。
 - 长链接降级提前估算：普通信在分享面板打开、修改密码框与点「生成链接」前，按当前 payload 估算退回 `#l=` 时的 URL 长度；超过 500 字符就在生成前提示“若短链生成失败会退回约 N 字符的长链接”，加密信不退回长链接所以不显示该提示。
 - 服务端照片结构收紧：不再只看文件头——PNG 逐块校验 CRC，并用 `DecompressionStream('deflate')` 真实解压全部 IDAT，核对扫描线字节数、每行 filter 类型与 IHDR 尺寸一致；JPEG 按段检查长度并在 SOS 后走到 EOI；WebP 校验 RIFF 总长度与 chunk 边界（VP8X/VP8/VP8L），同时保持 120×160 与 160KB 上限。Worker 运行时没有重编码器，不做重采样，后台照片接口按白名单 MIME + `nosniff` 返回。
 - 密码表单无障碍：分享选项与密码锁两个 `<form>` 各带一个 `sr-only`、`tabindex="-1"`、`aria-hidden="true"` 的隐藏 `input[name="username"][autocomplete="username"]`，消除浏览器“密码表单缺少 username”警告；`contenteditable` 姓名框保留 `role="textbox"` / `aria-label` / `aria-placeholder` 播报。
-- 固定浅色主题：首页 `meta color-scheme: light` 与 `style.css` 的 `:root{color-scheme:light}`、隐私页补充 `meta` 与 `html{color-scheme:light}`，系统深色模式下表单控件也保持同一浅色调色板。
+- 浅色 / 深色主题：首页与隐私页声明 `meta color-scheme: light dark` 及两条 `theme-color`（浅色 `#d9dbdd`、深色 `#17191d`），`style.css` 与隐私页在 `prefers-color-scheme: dark` 下切换为深灰底、浅色文字的完整配色（标题、按钮、分享面板、弹窗、输入框、选项芯片、管理提示与焦点圈都有对应深色样式）；封面与信纸仍保持浅色纸张，纸上的深色正文对比度不变。
 - PWA：`manifest.webmanifest` 新增「写一封」快捷方式（`/?write=1`），首页启动识别后清掉查询参数并直接翻到写信面；maskable 图标内容均落在中央安全区内，`start_url` / `theme_color` / `background_color` 与页面一致。
 - `robots.txt`：静态提供站点规则，`Allow: /` 与 `Allow: /s/`（短链需要被抓取以生成聊天预览），`Disallow: /admin`、`/admin/`、`/m/`、`/api/`；`_headers` 设 1 小时缓存，Worker 也保留同源兜底路由并限制只读方法。
 - 服务端名称与正文规范化：`to` / `from` 与未加密正文在入库前统一 NFC、去除零宽/双向控制/变体选择符等不可见格式字符，名字再 trim 并折叠连续空白，摘要、后台列表/筛选/详情与前端阅读端使用同一口径（前端同样规范化后再提交与展示）；照片服务端仍只做文件头与结构校验（PNG 解压核验 IDAT + CRC、JPEG/WebP 分段检查），不做完整图像解码、像素内容审核或服务端重采样，隐私页与后台详情均明确披露。
@@ -295,7 +295,7 @@ npm run admin:hash -- '你的管理员密码'   # 生成带盐 PBKDF2 哈希
 
 ## 发版注意
 
-- `public/_headers` 给 `/js/*`、`/style.css`、`/fonts/*` 设了 `immutable` 长缓存，靠 URL 上的 `?v=` 换版本。**改前端必须同步改版本号**：`public/index.html` 里的 `style.css?v=` / `app.js?v=` / `boot.js?v=` / `boot-legacy.js?v=` 与 modulepreload，`public/js/app.js` 里 import 的 `art.js?v=` / `tree.js?v=`，以及 `worker/index.js` 里管理页引用的 `manage.js?v=`；`npm run check` 会检查这些版本号是否一致。**每次更新静态资源时同步提升 `public/sw.js` 的 `CACHE`（`shuxin-vN`）**（当前 `shuxin-v34`）。CI 的版本门禁（`worker/version-gate.mjs`）会比较基准提交：改了前端资源却没提升 `?v=` 与 `CACHE` 版本会直接失败。`PRECACHE` 只收首屏必需资源，脚本/样式带 `?v=` 严格匹配，不再预缓存非首屏的 `og.png`；逐项 `Promise.allSettled` 容错安装，单个资源失败不会让整份预缓存失效。
+- `public/_headers` 给 `/js/*`、`/style.css`、`/fonts/*` 设了 `immutable` 长缓存，靠 URL 上的 `?v=` 换版本。**改前端必须同步改版本号**：`public/index.html` 里的 `style.css?v=` / `app.js?v=` / `boot.js?v=` / `boot-legacy.js?v=` 与 modulepreload，`public/js/app.js` 里 import 的 `art.js?v=` / `tree.js?v=`，以及 `worker/index.js` 里管理页引用的 `manage.js?v=`；`npm run check` 会检查这些版本号是否一致。**每次更新静态资源时同步提升 `public/sw.js` 的 `CACHE`（`shuxin-vN`）**（当前 `shuxin-v35`）。CI 的版本门禁（`worker/version-gate.mjs`）会比较基准提交：改了前端资源却没提升 `?v=` 与 `CACHE` 版本会直接失败。`PRECACHE` 只收首屏必需资源，脚本/样式带 `?v=` 严格匹配，不再预缓存非首屏的 `og.png`；逐项 `Promise.allSettled` 容错安装，单个资源失败不会让整份预缓存失效。
 - 发布新代码前确认线上 `ADMIN_PASSWORD_HASH` 已是 `pbkdf2-sha256$` 且迭代次数不超过 10 万（本轮已把线上 Secret 轮换为 10 万次 PBKDF2，原密码不变）；新代码已移除旧版无盐 SHA-256 兼容路径，未轮换就部署会锁死后台。
 - `wrangler.toml` 新增 `COUNTERS` Durable Object 绑定与 `new_sqlite_classes = ["Counters"]` 迁移（tag `v1`）；首次部署会自动创建迁移，旧 KV 数据无需搬迁，已有 `views:<id>` 会在该信第一次打开时作为 DO 计数基数继续累加。
 - 公开页面（首页、`/s/:id`、`/privacy`、`/m/:id`）都带限制型 CSP：`default-src 'self'`，脚本只允许同源、Cloudflare Web Analytics 信标与 Turnstile（`https://challenges.cloudflare.com`，同时放行 `connect-src` 与 `frame-src`），`connect-src` 另放行首页字标旁一言短句的公开接口 `https://v1.hitokoto.cn`（启动兜底和管理页脚本都已拆成独立文件，**不再保留 `script-src 'unsafe-inline'`**；后台页面用 nonce CSP），样式、连接、字体、`data:`/`blob:` 图片也限制在同源与 CF 信标；同时带 HSTS、`nosniff`、`Referrer-Policy: no-referrer` 与 `Cross-Origin-Opener-Policy: same-origin`（`_headers` 与 Worker 兜底响应都已补上）。
@@ -328,6 +328,17 @@ npm run admin:hash -- '你的管理员密码'   # 生成带盐 PBKDF2 哈希
 - 第一梯队：管理员密钥缺失时直接拒绝会话验签，移除 `'unconfigured'` 默认密钥；限次信在服务端交付时原子消费，`/opened` 不再累加；IP/UA 统一用途分离 HMAC；全部接口换 `readJsonCapped`；物理清理失败返回 207 `partial` + `admin:purgeq:<id>` 待清理队列、DO 支持 `/purge` 与 alarm 清理；导出扫满 50 页未完成时也标 `truncated`。
 - 第二梯队：首屏不再等字体（1 秒竞速，字体到后重绘，art/tree 加 modulepreload）；分享密码框与解锁面板按 visualViewport 避让软键盘；旋转/缩放后用 `setSceneBase` 重排树；SW 预缓存瘦身、逐项容错、带 `?v=` 严格匹配；管理链接复制失败时展示可选中输入框并在返回修改/再写一封时清理隐藏 DOM；选图放宽到 `image/*` 由浏览器解码；正文与名字按 Unicode 码点计数（含服务端）；草稿超配额时降级只存文字并提示；manifest 不锁竖屏；粗指针设备触控目标 ≥ 40px。
 - 第三梯队：`public/` 静态资源白名单；版本门禁；健康检查与发布冒烟；预览/部署/回滚 workflow；Playwright 核心流程；KV 备份/恢复脚本与本手册。增长向（专属 OG 图、二维码、回一封、漏斗、sitemap）尚未纳入本轮。
+
+### 第十二轮：使用体验报告修复
+
+- 写信表单：收信人/署名的占位提示改由 `data-empty` 显式状态控制（`syncNameEmpty` 随字数同步更新），不再依赖容易被 contenteditable 残留节点破坏的 `:empty`，输入内容后提示不叠合；左下角字数统计上移并加深色衬底、限制宽度，在小鸟脚下横枝左侧留出空隙，满字数时数字也完整显示、不被插画压住。
+- 草稿离开：新增站内确认对话框，点站内链接时明确区分「保留草稿并离开」「放弃草稿」「继续写」；`beforeunload` 只在正文/姓名/照片/密码等实质内容存在时触发，空白写信页刷新或离开不再弹原生框；已确认的站内跳转不会再次触发原生确认。
+- 帮助弹窗关闭：关闭前先把焦点移出弹窗并清理延时焦点计时器，延时回调先确认弹窗仍打开、元素有布局再聚焦；弹窗内 Tab 循环共用 `trapDialogTab`，减少关闭瞬间的布局查询警告。
+- 顶部一言兜底：内置 6 句默认短句，启动即显示（按日期选取），外部接口成功后再替换；超时、失败或空返回都保留内置句，隐私说明同步更新口径。
+- 深色模式：首页与隐私页跟随系统 `prefers-color-scheme` 切换深色配色，信纸保持浅色纸张以保证正文对比度；主题色元数据按浅/深色分别声明。
+- 主题色块名称：六种内置主题与「照片」入口下方显示小字名称（`data-name` + `.swatch::after`），色块区预留标签高度，宽屏竖排/横屏四列加大行间距，窄屏 7 列不重叠。
+- 桌面阅读纵向节奏：桌面阅读页信纸略下移（`top: 47%`）、底部操作区略上收（`bottom: max(72px, …)`），缩短信纸到底部按钮的空白；移动端与横屏布局不变。
+- 版本与校验：`?v=50`、`shuxin-v35`、`APP_VERSION=50`；`worker/test.mjs` 新增第十二轮静态断言（共 722 条），`worker/check.mjs` 同步隐私页配色断言与本轮关键结构检查。
 
 ### 第十一轮：审查清单跟进
 

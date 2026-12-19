@@ -2380,7 +2380,7 @@ async function testRound10ReviewTier1() {
   const health = await call(envH, '/api/health');
   await eq(health.status, 200, '/api/health 应 200');
   const hj = await health.json();
-  ok(hj.ok === true && hj.kv === true && String(hj.version) === '49', '健康检查返回 ok/kv/version');
+  ok(hj.ok === true && hj.kv === true && String(hj.version) === '50', '健康检查返回 ok/kv/version');
   ok((await call(envH, '/api/health', { method: 'POST' })).status === 405, '/api/health 仅允许 GET');
   const offEnv = makeEnv();
   offEnv.LETTERS.get = async () => { throw new Error('kv down'); };
@@ -2466,6 +2466,72 @@ async function testRound11ReviewFollowups() {
   await eq(st2.latestAccessed, null, '清理最近访问的信后总览不残留旧时间');
 }
 
+async function testRound12UxReview() {
+  const appSrc = readFileSync(new URL('../public/js/app.js', import.meta.url), 'utf8');
+  const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
+  const css = readFileSync(new URL('../public/style.css', import.meta.url), 'utf8');
+  const artSrc = readFileSync(new URL('../public/js/art.js', import.meta.url), 'utf8');
+  const privacy = readFileSync(new URL('../public/privacy.html', import.meta.url), 'utf8');
+
+  // 1) 占位提示改由 data-empty 控制，contenteditable 残留 <br> 时不再与输入叠合
+  ok(html.includes('id="toName" data-empty="true"') && html.includes('id="fromName" data-empty="true"'),
+    '收信人/署名占位提示缺少 data-empty 初始状态');
+  ok(appSrc.includes('function syncNameEmpty') && appSrc.includes("el.dataset.empty =") &&
+    appSrc.includes('syncNameEmpty(toName);') && appSrc.includes('syncNameEmpty(fromName);'),
+    '前端未在字数同步时维护占位提示显隐');
+  ok(css.includes('.writing .name[data-empty="true"]::before') && css.includes('pointer-events:none;') &&
+    !css.includes('.writing .name:empty::before{'), '占位提示应只跟 data-empty 状态显示，避免与输入叠合');
+  // 2) 字数统计行与小乌龙：统计行上移/垫底，小鸟与横枝上移让位
+  const countsRule = (css.match(/\.writing \.counts\{[\s\S]*?\}/) || [''])[0];
+  ok(countsRule.includes('background:rgba(255,255,255,.58)') && countsRule.includes('padding:3px 6px') &&
+    countsRule.includes('max-width:calc(100% - 100px)'), '字数统计缺少垫底背景或宽度限制');
+  ok(artSrc.includes('bird(ctx, w - 58, h - 62, pp.bird, pp)') && artSrc.includes('for (let i = -8; i <= 22; i++)') &&
+    artSrc.includes('[[-7, -2], [-5, -4], [18, -4], [21, -2]]'),
+    '信纸底部小鸟横枝应缩短左侧，给字数统计行让出位置');
+  // 3) 草稿离开：站内自定义确认，浏览器原生拦截只在有实质内容时触发
+  ok(html.includes('id="leaveDialog"') && html.includes('id="leaveKeep"') && html.includes('id="leaveDiscard"') &&
+    html.includes('id="leaveStay"'), '离开草稿确认缺少站内对话框');
+
+  const workFn = (appSrc.match(/function hasUnsavedWork\(\) \{[\s\S]*?\n\}/) || [''])[0];
+  ok(workFn.includes('letter.value.trim()') && !workFn.includes("state.phase === 'writing'"),
+    '空白写信页不应触发离开拦截，只有实质内容才提示');
+  ok(appSrc.includes("e.target.closest('a[href]')") && appSrc.includes('openLeave(url.href)') &&
+    appSrc.includes('leaveApproved') && appSrc.includes("if (leaveApproved || !hasUnsavedWork()) return;"),
+    '站内链接离开应走自定义确认并放行已确认的跳转');
+  ok(appSrc.includes("$('#leaveKeep').addEventListener('click', () => {\n  saveDraft();\n  goPendingHref();") &&
+    appSrc.includes("$('#leaveDiscard').addEventListener('click', () => {\n  clearDraft();\n  goPendingHref();"),
+    '离开确认应区分保留草稿与放弃草稿');
+  // 4) 帮助弹窗关闭：先移走焦点再 close，延时焦点回调检查弹窗仍打开且有布局
+  ok(appSrc.includes('function visibleInDialog') && appSrc.includes('function trapDialogTab') &&
+    appSrc.includes('if (active && helpDialog.contains(active)') && appSrc.includes('helpFocusTimer') &&
+    appSrc.includes('if (!helpDialog.open) return;'), '帮助弹窗关闭缺少焦点回收与布局保护');
+  // 5) 一言兜底：启动即显示内置句子，外部超时/失败/空返回仍保留
+  ok(appSrc.includes('const FALLBACK_QUOTES = [') && appSrc.includes('function localQuote') &&
+    appSrc.includes('function applyFallbackQuote') && appSrc.includes('applyFallbackQuote();'),
+    '顶部一言缺少内置兜底句子');
+  ok(privacy.includes('请求超时、失败或返回为空时') && privacy.includes('站内内置的默认句子'),
+    '隐私说明应同步一言兜底口径');
+  // 6) 深色模式：跟随系统，信纸保持浅色纸张保证文字对比度
+  ok(html.includes('<meta name="color-scheme" content="light dark" />') &&
+    html.includes('media="(prefers-color-scheme: dark)"') &&
+    privacy.includes('<meta name="color-scheme" content="light dark" />'), '页面应声明浅色/深色配色与主题色');
+  const darkBlock = (css.match(/@media \(prefers-color-scheme: dark\)\{[\s\S]*\n\}/) || [''])[0];
+  ok(darkBlock.includes('color-scheme:dark') && darkBlock.includes('--page:#15171a') &&
+    darkBlock.includes('.face-front,.print{background:#fff}') && darkBlock.includes('.share-opts,.share-link{background:rgba(26,29,34,.84)'),
+    '深色模式缺少页面配色或信纸/面板适配');
+  ok(privacy.includes('@media (prefers-color-scheme: dark)') && privacy.includes('color-scheme:light dark'),
+    '隐私页缺少深色模式');
+  // 7) 主题色块可见名称
+  for (const n of ['绿叶', '粉樱', '银杏', '枫红', '雪林', '海浪', '照片']) {
+    ok(html.includes('data-name="' + n + '"'), '主题色块缺少可见名称：' + n);
+  }
+  ok(css.includes('.swatch::after{') && css.includes('content:attr(data-name)') &&
+    css.includes('padding-bottom:14px'), '主题色块缺少名称样式或标签留白');
+  // 8) 桌面阅读纵向节奏收紧
+  ok(/\.app\[data-mode="read"\] \.card-box\{top:47%\}/.test(css) &&
+    /\.read-dock\{bottom:max\(72px/.test(css), '桌面阅读页未收紧信纸与底部按钮的间距');
+}
+
 /* ---------- 跑 ---------- */
 const suites = [
   ['有效期白名单', testExpires],
@@ -2497,6 +2563,7 @@ const suites = [
   ['第九轮：受控随机树形/自定义主题/内页边框', testRound9TreePaperTheme],
   ['第十轮：审查第一梯队（会话/限次交付/IP/体积上限/清理队列/导出截断）', testRound10ReviewTier1],
   ['第十一轮：审查跟进（审计翻页/扫描上限标记/索引最近访问/元数据预算）', testRound11ReviewFollowups],
+  ['第十二轮：体验报告（占位/字数遮挡/离开草稿/弹窗关闭/一言兜底/深色模式/主题名称/纵向节奏）', testRound12UxReview],
 ];
 
 for (const [name, fn] of suites) {
