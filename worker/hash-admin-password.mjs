@@ -5,7 +5,7 @@
    输出格式：pbkdf2-sha256$<iterations>$<salt>$<hash>（base64url） */
 import { pbkdf2Sync, randomBytes } from 'node:crypto';
 
-const ITERATIONS = 210000;
+const ITERATIONS = 100000;
 const password = process.argv[2] || process.env.ADMIN_PASSWORD || '';
 if (!password) {
   console.error('用法: node worker/hash-admin-password.mjs <管理员密码>');

@@ -12,6 +12,16 @@ binding = "ASSETS"
 binding = "LETTERS"
 id = "b5fdd394bfea4afabb7cc1179b10a6fb"
 
+# 原子计数：创建限流（create:<ip>）与打开次数（view:<id>）交给 Durable Object；
+# 没有绑定时 Worker 会退回 KV 近似计数，本地测试不依赖它也能跑。
+[[durable_objects.bindings]]
+name = "COUNTERS"
+class_name = "Counters"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Counters"]
+
 # 绑到自己的子域；Cloudflare 会自动签发证书
 [[routes]]
 pattern = "caducous.indevs.in"

@@ -39,7 +39,7 @@ console.log(`前端版本 v${appVer}，SW 缓存 shuxin-v${swVer}`);
 
 for (const f of [
   'index.html', 'style.css', 'privacy.html', 'manifest.webmanifest',
-  'og.png', 'og.webp', 'sw.js', '_headers',
+  'og.png', 'robots.txt', 'sw.js', '_headers',
   'js/app.js', 'js/art.js', 'js/tree.js', 'js/boot.js', 'js/boot-legacy.js', 'js/manage.js',
   'fonts/fusion-pixel-12-hans.woff2', 'icon-180.png', 'icon-192.png', 'icon-512.png', 'icon-maskable-512.png',
   'worker/index.js', 'worker/admin-page.js', 'worker/test.mjs', 'worker/check.mjs', 'worker/hash-admin-password.mjs',
@@ -125,7 +125,7 @@ ok(/href="\/privacy"/.test(html), '首页缺少隐私说明入口');
 ok(!/script-src[^;]*unsafe-inline/.test(headers), '_headers 的 script-src 仍含 unsafe-inline');
 ok(/Strict-Transport-Security:/i.test(headers), '_headers 缺少 HSTS');
 ok(/Cross-Origin-Opener-Policy:\s*same-origin/i.test(headers), '_headers 缺少 COOP');
-ok(/\/og\.webp[\s\S]*?Cache-Control:\s*public/.test(headers), '_headers 缺少 og.webp 缓存规则');
+ok(!/\/og\.webp/.test(headers) && !existsSync(join(root, 'og.webp')), 'og.webp 已下线，不应再保留文件或缓存规则');
 ok(/rel="preload"[^>]*fonts\/fusion-pixel-12-hans\.woff2[^>]*as="font"/.test(html), '首页缺少字体预加载');
 ok(/property="og:image:type"/.test(html), '首页缺少 og:image:type');
 ok(/<meta name="mobile-web-app-capable" content="yes" \/>/.test(html), '首页缺少 mobile-web-app-capable');
@@ -161,8 +161,8 @@ ok(adminPageSrc.includes('role="alert"') && adminPageSrc.includes('retryAfter'),
 ok(worker.includes('function normalizeName') && worker.includes('out.to = normalizeName'), 'Worker 缺少名称空白规范化');
 ok(worker.includes('pendingOpens') && worker.includes('pendingOpens.get(id)'), 'Worker 打开计数缺少 isolate 内并发占位');
 ok(worker.includes('MAX_SCAN_PAGES') && worker.includes('scannedPages'), 'Worker 后台筛选分页缺少扫描上限与扫描段数返回');
-ok(worker.includes('viewsApproximate: true'), 'Worker 统计缺少打开次数近似标记');
-ok(adminPageSrc.includes('查看次数（近似）') && adminPageSrc.includes('不作为精确审计依据'), '后台页面缺少打开次数近似标注');
+ok(worker.includes('viewsApproximate: !countersAvailable(env)'), 'Worker 统计缺少原子计数/回退近似标记');
+ok(adminPageSrc.includes('配置 Durable Object 时为<b>原子计数</b>') && adminPageSrc.includes('不作为精确审计依据'), '后台页面缺少原子计数口径或审计提示');
 ok(read('privacy.html').includes('不作为精确审计依据') && read('privacy.html').includes('不会设置管理后门'), '隐私政策缺少近似计数或加密审核边界说明');
 ok(/property="og:image" content="https:\/\/caducous\.indevs\.in\/og\.png"/.test(html), '首页 og:image 应指向 PNG 兜底图');
 ok(/property="og:image:type" content="image\/png"/.test(html), 'og:image:type 应为 image/png');
@@ -199,6 +199,32 @@ ok(/^main\s*=\s*"worker\/index\.js"/m.test(wrangler), 'wrangler.toml 缺少 main
 ok(/^\[assets\][\s\S]*?binding\s*=\s*"ASSETS"/m.test(wrangler), 'wrangler.toml 缺少 ASSETS 绑定');
 ok(/^\[\[kv_namespaces\]\][\s\S]*?binding\s*=\s*"LETTERS"/m.test(wrangler), 'wrangler.toml 缺少 LETTERS 绑定');
 ok(!/^\s*ADMIN_PASSWORD_HASH\s*=/m.test(wrangler), 'wrangler.toml 不应明文写入 ADMIN_PASSWORD_HASH');
+
+// 第七轮：Durable Object 原子计数、robots、草稿持久化、PWA 快捷方式与安全收尾
+ok(/name = "COUNTERS"[\s\S]*?class_name = "Counters"/.test(wrangler), 'wrangler.toml 缺少 COUNTERS Durable Object 绑定');
+ok(/new_sqlite_classes = \["Counters"\]/.test(wrangler), 'wrangler.toml 缺少 Counters SQLite 迁移');
+ok(worker.includes('export class Counters') && worker.includes("url.pathname === '/create/reserve'") && worker.includes("url.pathname === '/open'"),
+  'Worker 缺少 Counters 原子计数实现');
+ok(worker.includes('countersAvailable(env)') && worker.includes('counterCall(') && worker.includes('currentViews('), 'Worker 未接入 Durable Object 计数辅助');
+ok(!/if \(expected\.startsWith\('sha256:'\)\)/.test(worker) && !/if \(lower\.startsWith\('pbkdf2-sha256\$'\)\)/.test(worker) && worker.includes("if (!raw.toLowerCase().startsWith('pbkdf2-sha256$'))"),
+  'Worker 应已移除旧版无盐 SHA-256 兼容校验');
+ok(worker.includes("p === '/robots.txt'") && read('robots.txt').includes('Disallow: /admin') && read('robots.txt').includes('Allow: /s/'),
+  '缺少 robots.txt 路由或规则');
+ok(worker.includes('async function validatePhoto') && worker.includes('inspectPng') && worker.includes('DecompressionStream') && worker.includes('inspectWebp'),
+  '照片校验缺少 PNG CRC/解压或 WebP 结构校验');
+ok(worker.includes('viewsApproximate: !countersAvailable(env)'), '统计接口未按是否配置原子计数标记 viewsApproximate');
+ok(app.includes("DRAFT_KEY = 'shuxin-draft-v1'") && app.includes('sessionStorage.setItem(DRAFT_KEY') && app.includes('sessionStorage.removeItem(DRAFT_KEY)'),
+  '前端缺少 sessionStorage 草稿持久化');
+ok(app.includes('function draftPayload') && app.includes('if (pass)') && app.includes('enc: 1, theme: state.theme'), '加密草稿应只保留封面主题与选项');
+ok(app.includes("window.addEventListener('beforeunload'") && app.includes('function hasUnsavedWork'), '缺少离开页面前提示');
+ok(html.includes('id="preLinkMeta"') && app.includes('function estimateFallbackLinkLength'), '缺少长链接提前估算提示');
+ok((html.match(/name="username" autocomplete="username"/g) || []).length >= 2, '密码表单缺少隐藏用户名字段');
+ok(manifest.shortcuts && manifest.shortcuts.some(x => x.url === '/?write=1'), 'manifest 缺少写一封快捷方式');
+ok(/<meta name="color-scheme" content="light" \/>/.test(read('privacy.html')) && read('privacy.html').includes('color-scheme:light'),
+  '隐私页应明确固定浅色配色');
+ok(read('privacy.html').includes('sessionStorage') && read('privacy.html').includes('Durable Object'), '隐私页缺少草稿或原子计数说明');
+ok(tests.includes('DO 并发打开严格只有一次成功') && tests.includes('DO 并发创建严格不超过每小时上限') && tests.includes('PNG 校验和被篡改应 400') && tests.includes('robots.txt 规则完整'),
+  'worker/test.mjs 缺少第七轮原子计数/照片/robots 用例');
 
 if (fails.length) {
   console.error('自检失败：');

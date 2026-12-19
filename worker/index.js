@@ -57,6 +57,103 @@ const pendingCreates = new Map();
 const pendingOpens = new Map();
 const MAX_SCAN_PAGES = 25; // 后台筛选每页最多扫描的索引段数
 
+/* ---------- 原子计数（Durable Object）----------
+   COUNTERS 绑定存在时，创建限流与打开次数都交给 Durable Object：
+   - create:<ip> 对象串行处理每小时创建额度的 reserve / release；
+   - view:<id>  对象串行处理打开次数（含“只看一次”上限判断），跨 isolate 也不会多记。
+   KV 里的 rl: / views: / 索引 metadata 继续写一份镜像给后台列表与旧环境兜底，
+   但次数判断优先以 DO 为准；没有绑定时（本地/旧部署）仍走 KV + isolate 内占位。 */
+function countersAvailable(env) {
+  return !!(env && env.COUNTERS &&
+    typeof env.COUNTERS.idFromName === 'function' && typeof env.COUNTERS.get === 'function');
+}
+async function counterCall(env, name, path, body) {
+  const id = env.COUNTERS.idFromName(name);
+  const stub = env.COUNTERS.get(id);
+  const res = await stub.fetch('https://counters.internal' + path, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body || {}),
+  });
+  if (!res.ok) throw new Error('counter_failed');
+  return res.json();
+}
+async function currentViews(env, id, kvViews) {
+  if (!countersAvailable(env)) return kvViews;
+  try {
+    const r = await counterCall(env, 'view:' + id, '/value', { base: kvViews });
+    return Math.max(0, Number(r.views) || 0);
+  } catch { return kvViews; }
+}
+
+export class Counters {
+  constructor(state, env) {
+    this.state = state;
+    this.env = env;
+    this.queue = Promise.resolve();
+  }
+  fetch(req) {
+    // 同一对象内的请求排队执行，保证读改写严格串行
+    const run = this.queue.then(() => this.handle(req));
+    this.queue = run.then(() => { }, () => { });
+    return run;
+  }
+  async handle(req) {
+    const reply = (obj, status = 200) => new Response(JSON.stringify(obj), {
+      status,
+      headers: { 'content-type': 'application/json; charset=utf-8' },
+    });
+    let body = {};
+    try { body = await req.json(); } catch { body = {}; }
+    const url = new URL(req.url);
+    const storage = this.state.storage;
+    const nowSec = Math.floor(Date.now() / 1000);
+
+    if (url.pathname === '/create/reserve') {
+      const hour = Number.isFinite(Number(body.hour)) ? Math.floor(Number(body.hour)) : Math.floor(nowSec / 3600);
+      const limit = Math.max(1, Math.floor(Number(body.limit) || RATE_LIMIT));
+      let rec = await storage.get('create');
+      if (!rec || Number(rec.hour) !== hour) rec = { hour, n: 0 };
+      const used = Math.max(0, Number(rec.n) || 0);
+      if (used >= limit) {
+        return reply({ ok: false, used, limit, retryAfter: Math.max(1, (hour + 1) * 3600 - nowSec) });
+      }
+      rec.n = used + 1;
+      await storage.put('create', rec);
+      return reply({ ok: true, used: rec.n, limit });
+    }
+    if (url.pathname === '/create/release') {
+      const hour = Number.isFinite(Number(body.hour)) ? Math.floor(Number(body.hour)) : Math.floor(nowSec / 3600);
+      let rec = await storage.get('create');
+      if (rec && Number(rec.hour) === hour && Number(rec.n) > 0) {
+        rec.n = Number(rec.n) - 1;
+        await storage.put('create', rec);
+        return reply({ ok: true, used: rec.n });
+      }
+      return reply({ ok: true, used: rec ? Number(rec.n) || 0 : 0 });
+    }
+    if (url.pathname === '/value') {
+      const base = Math.max(0, Math.floor(Number(body.base) || 0));
+      const rec = await storage.get('views');
+      const views = Math.max(Number(rec && rec.v) || 0, base);
+      if (!rec || Number(rec.v) !== views) await storage.put('views', { v: views });
+      return reply({ ok: true, views });
+    }
+    if (url.pathname === '/open') {
+      const base = Math.max(0, Math.floor(Number(body.base) || 0));
+      const maxRaw = body.max == null ? null : Number(body.max);
+      const max = Number.isFinite(maxRaw) && maxRaw > 0 ? Math.floor(maxRaw) : null;
+      const rec = await storage.get('views');
+      const views = Math.max(Number(rec && rec.v) || 0, base);
+      if (max && views >= max) return reply({ ok: false, limit: true, views, maxViews: max });
+      const next = views + 1;
+      await storage.put('views', { v: next });
+      return reply({ ok: true, views: next, maxViews: max });
+    }
+    return reply({ ok: false, error: 'not_found' }, 404);
+  }
+}
+
 const json = (obj, status = 200, extra = {}) => new Response(JSON.stringify(obj), {
   status,
   headers: {
@@ -245,69 +342,178 @@ function b64ToBytes(str) {
   return out;
 }
 
-/* 只读图片头判断宽高：不依赖完整解码，避免把大图塞进 Worker 内存 */
-function imageSize(u8, kind) {
-  if (kind === 'png') {
-    if (u8.length < 24) return null;
-    if (u8[0] !== 0x89 || u8[1] !== 0x50 || u8[2] !== 0x4e || u8[3] !== 0x47 ||
-        u8[4] !== 0x0d || u8[5] !== 0x0a || u8[6] !== 0x1a || u8[7] !== 0x0a) return null;
-    if (u8[12] !== 0x49 || u8[13] !== 0x48 || u8[14] !== 0x44 || u8[15] !== 0x52) return null;
-    const w = ((u8[16] << 24) | (u8[17] << 16) | (u8[18] << 8) | u8[19]) >>> 0;
-    const h = ((u8[20] << 24) | (u8[21] << 16) | (u8[22] << 8) | u8[23]) >>> 0;
-    return { w, h };
+/* ---------- 照片结构校验 ----------
+   前端已经把照片处理成 120×160 的像素画；服务端仍不信任文件头里写的尺寸：
+   - PNG：逐块校验 CRC，拼接所有 IDAT 用 DecompressionStream 真实解压，
+     检查解压后的扫描线字节数、每行 filter 类型与 IHDR 完全一致，拒绝伪造头/截断块；
+   - JPEG：按段走到 SOF 取尺寸，要求有 SOS 与 EOI，段长度不得越界；
+   - WebP：校验 RIFF 总长度与各 chunk 边界，支持 VP8X / VP8 / VP8L 三种头。
+   Worker 运行时没有图片编码器，不做重采样；后台展示照片时按白名单 MIME + nosniff 返回。 */
+let crcTable = null;
+function crc32(u8, start, end) {
+  if (!crcTable) {
+    crcTable = new Uint32Array(256);
+    for (let n = 0; n < 256; n++) {
+      let c = n;
+      for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+      crcTable[n] = c >>> 0;
+    }
   }
-  if (kind === 'jpeg') {
-    if (u8[0] !== 0xff || u8[1] !== 0xd8) return null;
-    let i = 2;
-    while (i + 3 < u8.length) {
-      if (u8[i] !== 0xff) { i++; continue; }
-      let marker = u8[i + 1];
-      i += 2;
-      while (marker === 0xff && i < u8.length) { marker = u8[i]; i++; }
-      if (marker === 0xd8 || marker === 0xd9 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) continue;
-      if (i + 1 >= u8.length) return null;
-      const len = (u8[i] << 8) | u8[i + 1];
-      if (len < 2) return null;
-      if ((marker >= 0xc0 && marker <= 0xc3) || (marker >= 0xc5 && marker <= 0xc7) ||
-          (marker >= 0xc9 && marker <= 0xcb) || (marker >= 0xcd && marker <= 0xcf)) {
-        if (i + 6 >= u8.length) return null;
-        const h = (u8[i + 3] << 8) | u8[i + 4];
-        const w = (u8[i + 5] << 8) | u8[i + 6];
-        return { w, h };
+  let c = 0xffffffff;
+  for (let i = start; i < end; i++) c = crcTable[(c ^ u8[i]) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+const u32be = (u8, i) => ((u8[i] << 24) | (u8[i + 1] << 16) | (u8[i + 2] << 8) | u8[i + 3]) >>> 0;
+const u32le = (u8, i) => (u8[i] | (u8[i + 1] << 8) | (u8[i + 2] << 16) | (u8[i + 3] << 24)) >>> 0;
+const chunkType = (u8, i) => String.fromCharCode(u8[i], u8[i + 1], u8[i + 2], u8[i + 3]);
+
+async function inspectPng(u8) {
+  if (u8.length < 33) return null;
+  if (u8[0] !== 0x89 || u8[1] !== 0x50 || u8[2] !== 0x4e || u8[3] !== 0x47 ||
+      u8[4] !== 0x0d || u8[5] !== 0x0a || u8[6] !== 0x1a || u8[7] !== 0x0a) return null;
+  let off = 8, w = 0, h = 0, bitDepth = 0, colorType = 0, interlace = 0;
+  let sawIHDR = false, sawIDAT = false, sawIEND = false, idatTotal = 0;
+  const idats = [];
+  while (off + 12 <= u8.length) {
+    const len = u32be(u8, off);
+    const type = chunkType(u8, off + 4);
+    const dataStart = off + 8;
+    const dataEnd = dataStart + len;
+    if (!/^[A-Za-z]{4}$/.test(type) || dataEnd + 4 > u8.length) return null;
+    if (crc32(u8, off + 4, dataEnd) !== u32be(u8, dataEnd)) return null;
+    if (!sawIHDR) {
+      if (type !== 'IHDR' || len !== 13) return null;
+      w = u32be(u8, dataStart);
+      h = u32be(u8, dataStart + 4);
+      bitDepth = u8[dataStart + 8];
+      colorType = u8[dataStart + 9];
+      if (u8[dataStart + 10] !== 0 || u8[dataStart + 11] !== 0) return null;
+      interlace = u8[dataStart + 12];
+      if (!w || !h || !(bitDepth === 1 || bitDepth === 2 || bitDepth === 4 || bitDepth === 8 || bitDepth === 16)) return null;
+      if (!(colorType === 0 || colorType === 2 || colorType === 3 || colorType === 4 || colorType === 6)) return null;
+      // 只接受非隔行 PNG：前端 canvas 输出与像素画都是非隔行，降低解析歧义
+      if (interlace !== 0) return null;
+      sawIHDR = true;
+    } else if (type === 'IDAT') {
+      if (len) {
+        idats.push(u8.subarray(dataStart, dataEnd));
+        idatTotal += len;
       }
-      i += len;
+      sawIDAT = true;
+    } else if (type === 'IEND') {
+      if (len !== 0) return null;
+      sawIEND = true;
+      off = dataEnd + 4;
+      break;
     }
-    return null;
+    off = dataEnd + 4;
   }
-  if (kind === 'webp') {
-    if (u8.length < 24) return null;
-    if (u8[0] !== 0x52 || u8[1] !== 0x49 || u8[2] !== 0x46 || u8[3] !== 0x46 ||
-        u8[8] !== 0x57 || u8[9] !== 0x45 || u8[10] !== 0x42 || u8[11] !== 0x50) return null;
-    const chunk = String.fromCharCode(u8[12], u8[13], u8[14], u8[15]);
-    if (chunk === 'VP8X' && u8.length >= 30) {
-      const w = 1 + (u8[24] | (u8[25] << 8) | (u8[26] << 16));
-      const h = 1 + (u8[27] | (u8[28] << 8) | (u8[29] << 16));
-      return { w, h };
-    }
-    if (chunk === 'VP8 ') {
-      if (u8.length < 30 || u8[23] !== 0x9d || u8[24] !== 0x01 || u8[25] !== 0x2a) return null;
-      const w = (u8[26] | (u8[27] << 8)) & 0x3fff;
-      const h = (u8[28] | (u8[29] << 8)) & 0x3fff;
-      return { w, h };
-    }
-    if (chunk === 'VP8L') {
-      if (u8.length < 25 || u8[20] !== 0x2f) return null;
-      const bits = (u8[21] | (u8[22] << 8) | (u8[23] << 16) | (u8[24] << 24)) >>> 0;
-      const w = (bits & 0x3fff) + 1;
-      const h = ((bits >>> 14) & 0x3fff) + 1;
-      return { w, h };
-    }
-    return null;
+  if (!sawIHDR || !sawIDAT || !sawIEND) return null;
+  if (typeof DecompressionStream === 'function') {
+    const channels = colorType === 0 ? 1 : colorType === 2 ? 3 : colorType === 3 ? 1 : colorType === 4 ? 2 : 4;
+    const rowBytes = Math.ceil(w * channels * bitDepth / 8);
+    const expected = h * (1 + rowBytes);
+    if (expected <= 0 || expected > 4 * 1024 * 1024) return null;
+    const merged = new Uint8Array(idatTotal);
+    let at = 0;
+    for (const part of idats) { merged.set(part, at); at += part.length; }
+    try {
+      const stream = new Blob([merged]).stream().pipeThrough(new DecompressionStream('deflate'));
+      const raw = new Uint8Array(await new Response(stream).arrayBuffer());
+      if (raw.length !== expected) return null;
+      // 每行第一个字节是 filter 类型，只能是 0..4
+      for (let y = 0; y < h; y++) if (raw[y * (1 + rowBytes)] > 4) return null;
+    } catch { return null; }
   }
-  return null;
+  return { w, h };
 }
 
-function validatePhoto(p) {
+function inspectJpeg(u8) {
+  if (u8.length < 4 || u8[0] !== 0xff || u8[1] !== 0xd8) return null;
+  let i = 2, dims = null, sawSOS = false, sawEOI = false;
+  const isSof = m => (m >= 0xc0 && m <= 0xc3) || (m >= 0xc5 && m <= 0xc7) ||
+    (m >= 0xc9 && m <= 0xcb) || (m >= 0xcd && m <= 0xcf);
+  while (i < u8.length) {
+    if (u8[i] !== 0xff) return null;
+    while (i < u8.length && u8[i] === 0xff) i++;
+    if (i >= u8.length) return null;
+    const marker = u8[i++];
+    if (marker === 0x00) return null;
+    if (marker === 0xd8 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) continue;
+    if (marker === 0xd9) { sawEOI = true; break; }
+    if (i + 1 >= u8.length) return null;
+    const segLen = (u8[i] << 8) | u8[i + 1];
+    if (segLen < 2 || i + segLen > u8.length) return null;
+    if (isSof(marker)) {
+      if (segLen < 7) return null;
+      const h = (u8[i + 3] << 8) | u8[i + 4];
+      const w = (u8[i + 5] << 8) | u8[i + 6];
+      if (!w || !h) return null;
+      dims = { w, h };
+    }
+    i += segLen;
+    if (marker === 0xda) {
+      sawSOS = true;
+      // 熵编码数据：跳过 FF00 填充与 RSTn，遇到下一个段或 EOI 回到外层
+      while (i < u8.length) {
+        if (u8[i] !== 0xff) { i++; continue; }
+        let j = i + 1;
+        while (j < u8.length && u8[j] === 0xff) j++;
+        if (j >= u8.length) return null;
+        const m = u8[j];
+        if (m === 0x00 || (m >= 0xd0 && m <= 0xd7)) { i = j + 1; continue; }
+        if (m === 0xd9) { sawEOI = true; i = j + 1; break; }
+        i = j - 1;
+        break;
+      }
+      if (sawEOI) break;
+    }
+  }
+  if (!dims || !sawSOS || !sawEOI) return null;
+  return dims;
+}
+
+function inspectWebp(u8) {
+  if (u8.length < 30) return null;
+  if (chunkType(u8, 0) !== 'RIFF' || chunkType(u8, 8) !== 'WEBP') return null;
+  const riffSize = u32le(u8, 4);
+  // RIFF 总长度必须与实际文件相符（允许末尾 1 字节对齐填充）
+  if (riffSize + 8 > u8.length || riffSize + 8 < u8.length - 1) return null;
+  let off = 12, dims = null, chunks = 0;
+  while (off + 8 <= riffSize + 8) {
+    const fourcc = chunkType(u8, off);
+    const size = u32le(u8, off + 4);
+    const dataStart = off + 8;
+    const dataEnd = dataStart + size;
+    if (dataEnd > riffSize + 8) return null;
+    if (fourcc === 'VP8X') {
+      if (size < 10 || dataEnd > u8.length) return null;
+      const w = 1 + (u8[dataStart + 4] | (u8[dataStart + 5] << 8) | (u8[dataStart + 6] << 16));
+      const h = 1 + (u8[dataStart + 7] | (u8[dataStart + 8] << 8) | (u8[dataStart + 9] << 16));
+      if (!w || !h) return null;
+      dims = { w, h };
+    } else if (fourcc === 'VP8 ') {
+      if (size < 10 || u8[dataStart + 3] !== 0x9d || u8[dataStart + 4] !== 0x01 || u8[dataStart + 5] !== 0x2a) return null;
+      const w = (u8[dataStart + 6] | (u8[dataStart + 7] << 8)) & 0x3fff;
+      const h = (u8[dataStart + 8] | (u8[dataStart + 9] << 8)) & 0x3fff;
+      if (!w || !h) return null;
+      if (!dims) dims = { w, h };
+    } else if (fourcc === 'VP8L') {
+      if (size < 5 || u8[dataStart] !== 0x2f) return null;
+      const bits = u32le(u8, dataStart + 1);
+      const w = (bits & 0x3fff) + 1;
+      const h = ((bits >>> 14) & 0x3fff) + 1;
+      if (!w || !h) return null;
+      if (!dims) dims = { w, h };
+    }
+    chunks++;
+    off = dataEnd + (size & 1);
+  }
+  if (!dims || !chunks || off < riffSize + 8) return null;
+  return dims;
+}
+
+async function validatePhoto(p) {
   if (typeof p !== 'string') return false;
   const m = /^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/]+={0,2})$/.exec(p);
   if (!m) return false;
@@ -317,7 +523,8 @@ function validatePhoto(p) {
   let bytes;
   try { bytes = b64ToBytes(b64); } catch { return false; }
   if (!bytes.length || bytes.length > MAX_PHOTO_BYTES) return false;
-  const size = imageSize(bytes, m[1]);
+  const kind = m[1];
+  const size = kind === 'png' ? await inspectPng(bytes) : kind === 'jpeg' ? inspectJpeg(bytes) : inspectWebp(bytes);
   return !!(size && size.w === PHOTO_W && size.h === PHOTO_H);
 }
 
@@ -325,7 +532,7 @@ function validatePhoto(p) {
    普通信件要有非空正文，加密信件要有完整的密文信封，
    主题、字段长度、照片格式与尺寸也一并校验，别存进去一条打不开的记录。
    长度上限与前端一致：收件人/署名 14 字，正文 300 字，照片 120×160 像素画。 */
-function validatePayload(payload, enc) {
+async function validatePayload(payload, enc) {
   let data;
   try { data = JSON.parse(payload); } catch { return 'bad_payload'; }
   if (!data || typeof data !== 'object' || Array.isArray(data)) return 'bad_payload';
@@ -358,7 +565,7 @@ function validatePayload(payload, enc) {
   if (data.t !== undefined && (typeof data.t !== 'string' || !THEMES.has(data.t))) return 'bad_payload';
   if (data.to !== undefined && !validName(data.to)) return 'bad_payload';
   if (data.from !== undefined && !validName(data.from)) return 'bad_payload';
-  if (data.p && !validatePhoto(data.p)) return 'bad_payload';
+  if (data.p && !(await validatePhoto(data.p))) return 'bad_payload';
   return null;
 }
 
@@ -644,7 +851,7 @@ async function createLetter(req, env, ctx) {
   if (new TextEncoder().encode(body.payload).length > MAX_PAYLOAD) return json({ error: 'too_large' }, 413);
 
   const enc = body.enc ? 1 : 0;
-  const bad = validatePayload(body.payload, enc);
+  const bad = await validatePayload(body.payload, enc);
   if (bad) return json({ error: bad }, 400);
   const cleanPayload = canonicalPayload(body.payload, enc);
 
@@ -668,14 +875,18 @@ async function createLetter(req, env, ctx) {
   const ip = req.headers.get('cf-connecting-ip') || 'local';
   const bucket = 'rl:' + ip + ':' + new Date().toISOString().slice(0, 13);
   const limit = Number(env.RATE_LIMIT) || RATE_LIMIT;
+  const nowSec = Math.floor(Date.now() / 1000);
+  const hour = Math.floor(nowSec / 3600);
+  const hourRetry = () => String(Math.max(1, (hour + 1) * 3600 - Math.floor(Date.now() / 1000)));
   // 只读预检：明显超限的请求直接 429，省一次人机验证往返
   const usedBefore = Number(await env.LETTERS.get(bucket)) || 0;
-  if (usedBefore + (pendingCreates.get(ip) || 0) >= limit) {
-    const retry = Math.max(1, 3600 - (Math.floor(Date.now() / 1000) % 3600));
-    return json({ error: 'rate_limited' }, 429, { 'retry-after': String(retry) });
+  if (!countersAvailable(env) && usedBefore + (pendingCreates.get(ip) || 0) >= limit) {
+    return json({ error: 'rate_limited' }, 429, { 'retry-after': hourRetry() });
+  }
+  if (countersAvailable(env) && usedBefore >= limit) {
+    return json({ error: 'rate_limited' }, 429, { 'retry-after': hourRetry() });
   }
   // 人机验证：配置了 Turnstile 时必须先通过 siteverify，失败不占用创建额度。
-  // 注意验证放在限流“读-占位”之前：中间不能再插 await，否则同 isolate 的并发会一起读到旧值。
   if (turnstileSettings(env)) {
     const tsToken = typeof body.turnstileToken === 'string' && body.turnstileToken
       ? body.turnstileToken
@@ -688,16 +899,35 @@ async function createLetter(req, env, ctx) {
       return json({ error: turnstile.error }, 403);
     }
   }
-  // 重新读一次额度后同步占位：从这里到 pendingCreates.set 之间不能有 await
-  const used = Number(await env.LETTERS.get(bucket)) || 0;
-  const pending = pendingCreates.get(ip) || 0;
-  if (used + pending >= limit) {
-    const retry = Math.max(1, 3600 - (Math.floor(Date.now() / 1000) % 3600));
-    return json({ error: 'rate_limited' }, 429, { 'retry-after': String(retry) });
+  // 通过人机验证后才占用创建额度。配置了 COUNTERS 时交给 Durable Object 原子占位；
+  // 没有绑定或 DO 异常时退回 KV 读改写 + isolate 内 pendingCreates 占位（近似）。
+  let counterReserved = false;
+  let pendingSlot = false;
+  let fallbackCount = 0;
+  let created = false;
+  if (countersAvailable(env)) {
+    try {
+      const r = await counterCall(env, 'create:' + ip, '/create/reserve', { hour, limit });
+      if (!r.ok) {
+        return json({ error: 'rate_limited' }, 429, { 'retry-after': String(r.retryAfter || Math.max(1, (hour + 1) * 3600 - Math.floor(Date.now() / 1000))) });
+      }
+      counterReserved = true;
+      try { await env.LETTERS.put(bucket, String(Number(r.used) || 1), { expirationTtl: 3600 * 2 }); } catch { }
+    } catch { counterReserved = false; }
   }
-  pendingCreates.set(ip, pending + 1);
+  if (!counterReserved) {
+    // 重新读一次额度后同步占位：从这里到 pendingCreates.set 之间不能有 await
+    const used = Number(await env.LETTERS.get(bucket)) || 0;
+    const pending = pendingCreates.get(ip) || 0;
+    if (used + pending >= limit) {
+      return json({ error: 'rate_limited' }, 429, { 'retry-after': hourRetry() });
+    }
+    pendingCreates.set(ip, pending + 1);
+    pendingSlot = true;
+    fallbackCount = used + pending + 1;
+  }
   try {
-    await env.LETTERS.put(bucket, String(used + pending + 1), { expirationTtl: 3600 * 2 });
+    if (pendingSlot) await env.LETTERS.put(bucket, String(fallbackCount), { expirationTtl: 3600 * 2 });
 
   const now = Math.floor(Date.now() / 1000);
   const expiresAt = now + EXPIRES[expKey];
@@ -769,6 +999,7 @@ async function createLetter(req, env, ctx) {
   ]);
 
   const origin = new URL(req.url).origin;
+  created = true;
   return json({
     id,
     url: origin + '/s/' + id,
@@ -778,8 +1009,16 @@ async function createLetter(req, env, ctx) {
     maxViews,
   });
   } finally {
-    const left = (pendingCreates.get(ip) || 1) - 1;
-    if (left > 0) pendingCreates.set(ip, left); else pendingCreates.delete(ip);
+    if (pendingSlot) {
+      const left = (pendingCreates.get(ip) || 1) - 1;
+      if (left > 0) pendingCreates.set(ip, left); else pendingCreates.delete(ip);
+    }
+    if (counterReserved && !created) {
+      try {
+        const r = await counterCall(env, 'create:' + ip, '/create/release', { hour });
+        try { await env.LETTERS.put(bucket, String(Math.max(0, Number(r.used) || 0)), { expirationTtl: 3600 * 2 }); } catch { }
+      } catch { }
+    }
   }
 }
 
@@ -795,7 +1034,8 @@ async function readLetter(id, req, env, ctx) {
   const now = Math.floor(Date.now() / 1000);
   if (meta.e && now > meta.e) return json({ error: 'expired' }, 410);
 
-  const views = Number(await env.LETTERS.get('views:' + id)) || 0;
+  const kvViews = Number(await env.LETTERS.get('views:' + id)) || 0;
+  const views = await currentViews(env, id, kvViews);
   if (meta.m && views >= meta.m) return json({ error: 'limit' }, 410);
 
   const head = { x: meta.x, t: meta.t, c: meta.c, e: meta.e, v: views, m: meta.m };
@@ -814,11 +1054,30 @@ async function readLetter(id, req, env, ctx) {
   });
 }
 
+/* 把原子计数结果镜像回 KV 与后台索引（列表展示用）；镜像失败不影响主流程 */
+async function mirrorOpen(env, id, meta, next, now) {
+  const vOpts = meta.e ? { expiration: meta.e + KEEP_AFTER_EXPIRY } : {};
+  try { await env.LETTERS.put('views:' + id, String(next), vOpts); } catch { }
+  try {
+    await Promise.all([
+      env.LETTERS.put('admin:lastAccess', String(now)),
+      env.LETTERS.put('admin:lastAccessId', id),
+    ]);
+    const rec = await getAdminMeta(env, id, meta);
+    if (rec) {
+      rec.viewCount = next;
+      rec.lastAccessAt = now;
+      await saveAdminMeta(env, id, rec, keepFor(rec));
+    }
+  } catch { }
+}
+
 /* ---------- 记一次打开 ----------
    由前端在信真正展示出来之后调用，所以密码错的尝试不会计数。
    同一 IP 每分钟最多上报 30 次，防止脚本刷打开次数烧掉“只看一次”。
-   KV 的读改写不是原子的：同一秒并发打开可能多记一次或少记一次，
-   次数只当"大约"用；要严格计数得换 Durable Object。 */
+   配置了 COUNTERS 时由 view:<id> Durable Object 串行计数，
+   跨 isolate 并发也不会多记，“只看一次”以它为准；
+   没有 DO 绑定时退回 KV 读改写 + isolate 内 pendingOpens 占位（近似值）。 */
 async function openLetter(id, req, env) {
   const ip = req.headers.get('cf-connecting-ip') || 'local';
   const sec = Math.floor(Date.now() / 1000);
@@ -838,29 +1097,31 @@ async function openLetter(id, req, env) {
   if (meta.e && now > meta.e) return json({ error: 'expired' }, 410);
 
   const storedViews = Number(await env.LETTERS.get('views:' + id)) || 0;
+
+  if (countersAvailable(env)) {
+    let r = null;
+    try {
+      r = await counterCall(env, 'view:' + id, '/open', { base: storedViews, max: meta.m == null ? null : Number(meta.m) });
+    } catch { r = null; }
+    if (r) {
+      if (r.limit) return json({ error: 'limit' }, 410);
+      if (!r.ok) return json({ error: 'internal' }, 503);
+      const next = Math.max(0, Number(r.views) || 0);
+      await mirrorOpen(env, id, meta, next, now);
+      return json({ views: next, maxViews: meta.m });
+    }
+  }
+
+  // 未配置 DO 或 DO 异常的兜底：isolate 内占位收紧并发窗口，跨 isolate 仍为近似值
   // 必须在 await 之后再读 isolate 内的占位：并发请求同时读到旧值时，先到的那次已经占位
   const pending = pendingOpens.get(id) || 0;
   const views = storedViews + pending;
   if (meta.m && views >= meta.m) return json({ error: 'limit' }, 410);
 
   const next = views + 1;
-  const vOpts = meta.e ? { expiration: meta.e + KEEP_AFTER_EXPIRY } : {};
   pendingOpens.set(id, pending + 1);
   try {
-    await env.LETTERS.put('views:' + id, String(next), vOpts);
-    // 同步后台记录与最近访问时间；不阻断主流程，失败就忽略
-    try {
-      await Promise.all([
-        env.LETTERS.put('admin:lastAccess', String(now)),
-        env.LETTERS.put('admin:lastAccessId', id),
-      ]);
-      const rec = await getAdminMeta(env, id, meta);
-      if (rec) {
-        rec.viewCount = next;
-        rec.lastAccessAt = now;
-        await saveAdminMeta(env, id, rec, keepFor(rec));
-      }
-    } catch { }
+    await mirrorOpen(env, id, meta, next, now);
     return json({ views: next, maxViews: meta.m });
   } finally {
     const left = (pendingOpens.get(id) || 1) - 1;
@@ -895,7 +1156,8 @@ async function manageLetter(id, req, env) {
   if (!got.value || !got.metadata) return json({ error: 'missing' }, 404);
   if (!(await ownerMatches(key, got.metadata.o))) return json({ error: 'forbidden' }, 403);
 
-  const views = Number(await env.LETTERS.get('views:' + id)) || 0;
+  const kvViews = Number(await env.LETTERS.get('views:' + id)) || 0;
+  const views = await currentViews(env, id, kvViews);
   return json({
     id,
     createdAt: got.metadata.c,
@@ -909,45 +1171,37 @@ async function manageLetter(id, req, env) {
 
 /* ---------- 管理员认证 ---------- */
 
-/* 管理员密码支持两种格式：
-   - pbkdf2-sha256$<迭代次数>$<salt b64url>$<hash b64url>（推荐，带独立 salt）
-   - 旧版无盐 sha256 十六进制（保留兼容，建议用 worker/hash-admin-password.mjs 生成新格式） */
+/* 管理员密码只接受带独立随机盐的 PBKDF2 哈希：
+   pbkdf2-sha256$<迭代次数>$<salt b64url>$<hash b64url>
+   旧版无盐 SHA-256 兼容路径已移除：格式不认识时按未配置处理（登录 503），不会退回弱哈希。 */
 async function verifyAdminPassword(env, password) {
   const stored = env.ADMIN_PASSWORD_HASH;
   if (!stored || typeof stored !== 'string') return { configured: false, ok: false };
   const raw = stored.trim();
-  const lower = raw.toLowerCase();
-
-  if (lower.startsWith('pbkdf2-sha256$')) {
-    const parts = raw.split('$');
-    if (parts.length !== 4) return { configured: false, ok: false };
-    const iterations = Number(parts[1]);
-    if (!Number.isInteger(iterations) || iterations < 10000 || iterations > 2000000) {
-      return { configured: false, ok: false };
-    }
-    let salt;
-    try { salt = b64uToBytes(parts[2]); } catch { return { configured: false, ok: false }; }
-    if (!salt.length || salt.length > 64) return { configured: false, ok: false };
-    let calc;
-    try {
-      const key = await crypto.subtle.importKey(
-        'raw', new TextEncoder().encode(String(password || '')), 'PBKDF2', false, ['deriveBits']
-      );
-      const bits = await crypto.subtle.deriveBits(
-        { name: 'PBKDF2', salt, iterations, hash: 'SHA-256' }, key, 256
-      );
-      calc = bufToB64u(new Uint8Array(bits));
-    } catch {
-      return { configured: false, ok: false };
-    }
-    return { configured: true, ok: timingSafeEqual(calc, parts[3]) };
+  if (!raw.toLowerCase().startsWith('pbkdf2-sha256$')) return { configured: false, ok: false };
+  const parts = raw.split('$');
+  if (parts.length !== 4) return { configured: false, ok: false };
+  const iterations = Number(parts[1]);
+  if (!Number.isInteger(iterations) || iterations < 10000 || iterations > 100000) {
+    // Cloudflare Workers WebCrypto 的 PBKDF2 迭代次数上限为 10 万，超过会抛错按未配置处理
+    return { configured: false, ok: false };
   }
-
-  let expected = lower;
-  if (expected.startsWith('sha256:')) expected = expected.slice(7);
-  if (!/^[a-f0-9]{64}$/.test(expected)) return { configured: false, ok: false };
-  const calc = await sha256hex(String(password || ''));
-  return { configured: true, ok: timingSafeEqual(calc, expected) };
+  let salt;
+  try { salt = b64uToBytes(parts[2]); } catch { return { configured: false, ok: false }; }
+  if (!salt.length || salt.length > 64) return { configured: false, ok: false };
+  let calc;
+  try {
+    const key = await crypto.subtle.importKey(
+      'raw', new TextEncoder().encode(String(password || '')), 'PBKDF2', false, ['deriveBits']
+    );
+    const bits = await crypto.subtle.deriveBits(
+      { name: 'PBKDF2', salt, iterations, hash: 'SHA-256' }, key, 256
+    );
+    calc = bufToB64u(new Uint8Array(bits));
+  } catch {
+    return { configured: false, ok: false };
+  }
+  return { configured: true, ok: timingSafeEqual(calc, parts[3]) };
 }
 
 async function sessionKey(env) {
@@ -1484,7 +1738,8 @@ async function adminGetLetter(id, env) {
   if (!got.value || !got.metadata) return adminJson({ error: 'not_found' }, 404);
   const rec = (await getAdminMeta(env, id, got.metadata)) || defaultAdminMeta(id, got.metadata, null);
   if (got.metadata.r) rec.revoked = true;
-  const views = Number(await env.LETTERS.get('views:' + id)) || 0;
+  const kvViews = Number(await env.LETTERS.get('views:' + id)) || 0;
+  const views = await currentViews(env, id, kvViews);
   const row = publicRow(rec, views);
 
   await audit(env, { letterId: id, action: 'letter_viewed', result: 'ok' });
@@ -1979,7 +2234,8 @@ async function adminStats(env, ctx) {
     latestCreated: latestCreated || null,
     latestAccessed: last,
     purgeable,
-    viewsApproximate: true,
+    viewsApproximate: !countersAvailable(env),
+    counters: countersAvailable(env),
     indexing,
   });
 }
@@ -2069,7 +2325,8 @@ async function letterPage(id, url, env, req) {
   if (meta) {
     if (meta.r || (meta.e && now > meta.e)) dead = true;
     else if (meta.m) {
-      const v = Number(await env.LETTERS.get('views:' + id)) || 0;
+      const kvViews = Number(await env.LETTERS.get('views:' + id)) || 0;
+      const v = await currentViews(env, id, kvViews);
       if (v >= meta.m) dead = true;
     }
   }
@@ -2146,13 +2403,13 @@ function managePage(id) {
     <dt>状态</dt><dd id="s">—</dd>
     <dt>过期</dt><dd id="e">—</dd>
     <dt>打开次数</dt><dd id="v">—</dd>
-    <dt>次数说明</dt><dd>近似值，用于"只看一次"</dd>
+    <dt>次数说明</dt><dd>以服务端原子计数为准；页面展示可能有短暂同步延迟，仅用于"只看一次"等次数限制</dd>
   </dl>
   <button id="revoke" disabled>撤回这封信</button>
   <button class="ghost" id="back">回到首页</button>
   <p class="msg" id="msg" role="status"></p>
 </div>
-<script src="/js/manage.js?v=38"></script>
+<script src="/js/manage.js?v=39"></script>
 </body></html>`;
   return new Response(html, {
     headers: {
@@ -2214,6 +2471,20 @@ export default {
 
     /* ----- 公开接口 ----- */
     const allowOnly = allow => json({ error: 'method_not_allowed' }, 405, { allow });
+    if (p === '/robots.txt') {
+      if (req.method !== 'GET' && req.method !== 'HEAD') return allowOnly('GET, HEAD');
+      const res = await env.ASSETS.fetch(new URL('/robots.txt', url));
+      const h = new Headers(res.headers);
+      h.set('content-type', 'text/plain; charset=utf-8');
+      h.set('cache-control', 'public, max-age=3600');
+      h.set('referrer-policy', 'no-referrer');
+      h.set('x-content-type-options', 'nosniff');
+      h.set('x-frame-options', 'SAMEORIGIN');
+      h.set('permissions-policy', 'camera=(), microphone=(), geolocation=()');
+      h.set('strict-transport-security', HSTS);
+      h.set('cross-origin-opener-policy', 'same-origin');
+      return new Response(res.body, { status: res.status, headers: h });
+    }
     if (p === '/api/config') {
       if (req.method !== 'GET' && req.method !== 'HEAD') return allowOnly('GET, HEAD');
       const conf = turnstileSettings(env);

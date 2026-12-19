@@ -1,5 +1,5 @@
-import { CARD, byId, paintCover, paintSwatch, paintPaper, pixelatePhoto } from './art.js?v=38';
-import { Fx, clamp, lerp } from './tree.js?v=38';
+import { CARD, byId, paintCover, paintSwatch, paintPaper, pixelatePhoto } from './art.js?v=39';
+import { Fx, clamp, lerp } from './tree.js?v=39';
 
 const $ = s => document.querySelector(s);
 const app = $('#app');
@@ -35,6 +35,7 @@ const toCount = $('#toCount');
 const fromCount = $('#fromCount');
 const letterCount = $('#letterCount');
 const linkMeta = $('#linkMeta');
+const preLinkMeta = $('#preLinkMeta');
 const fx = new Fx($("#fx"), $("#fx2"));
 // 旧数据或损坏链接里的未知主题统一回退到 leaves，不让整棵树渲染中断
 const themeOf = id => byId(id) || byId('leaves');
@@ -59,6 +60,79 @@ const state = {
   sealed: null,        // 加密信件的密文包
   meta: null,
 };
+
+/* ---------- 本地草稿（仅当前标签页 sessionStorage） ----------
+   普通信的收信人、署名、正文、封面主题、照片和分享选项在编辑时自动写入
+   sessionStorage，刷新/误关后还能恢复；生成链接成功、撤回或「再写一封」后清除。
+   一旦在分享面板里填了密码（准备加密），立即把本机草稿换成只含封面与选项的版本：
+   正文、姓名、照片不落本地，也不会保存密码。 */
+const DRAFT_KEY = 'shuxin-draft-v1';
+const DRAFT_EXPIRES = new Set(['1d', '7d', '30d']);
+const DRAFT_VIEWS = new Set([0, 1, 3, 5]);
+let draftTimer = 0;
+let draftRestoring = false;
+
+function readDraft() {
+  try {
+    const raw = sessionStorage.getItem(DRAFT_KEY);
+    if (!raw) return null;
+    const d = JSON.parse(raw);
+    if (!d || typeof d !== 'object' || d.v !== 1) return null;
+    return d;
+  } catch { return null; }
+}
+function clearDraft() {
+  clearTimeout(draftTimer);
+  draftTimer = 0;
+  try { sessionStorage.removeItem(DRAFT_KEY); } catch { }
+}
+function hasUnsavedWork() {
+  if (state.mode !== 'compose' || state.remote || state.busy) return false;
+  // 已经生成链接（短链或退回的长链接）就不算未发送内容
+  if (!shareLink.hidden) return false;
+  if (state.phase === 'tree' || state.phase === 'done') return true;
+  return !!(letter.value || (toName.textContent || '').trim() || (fromName.textContent || '').trim() || state.photo || state.phase === 'writing');
+}
+function hasDraftContent() {
+  if (state.mode !== 'compose' || state.remote) return false;
+  return !!(letter.value || (toName.textContent || '').trim() || (fromName.textContent || '').trim() || state.photo || $('#sharePass').value.trim());
+}
+function draftPayload() {
+  const pass = $('#sharePass') ? $('#sharePass').value.trim() : '';
+  if (pass) {
+    // 加密信：正文、姓名、照片都不落本地，最多保留封面主题和分享选项
+    return { v: 1, enc: 1, theme: state.theme, expires: state.expires, maxViews: state.maxViews };
+  }
+  let photo = '';
+  if (state.photo && state.photo.canvas) {
+    try { photo = state.photo.canvas.toDataURL('image/png'); } catch { photo = ''; }
+  }
+  return {
+    v: 1, enc: 0,
+    to: normalizeName(toName.textContent || ''),
+    from: normalizeName(fromName.textContent || ''),
+    m: letter.value,
+    theme: state.theme,
+    photo,
+    expires: state.expires,
+    maxViews: state.maxViews,
+  };
+}
+function saveDraft() {
+  draftTimer = 0;
+  if (draftRestoring) return;
+  if (state.mode !== 'compose' || state.remote) return;
+  if (!shareLink.hidden) return; // 已生成链接（含退回的长链接）不再写草稿
+  if (state.phase === 'read' || state.phase === 'broken') return;
+  if (!hasDraftContent()) { clearDraft(); return; }
+  try { sessionStorage.setItem(DRAFT_KEY, JSON.stringify(draftPayload())); } catch { }
+}
+function scheduleDraftSave(delay = 180) {
+  if (draftRestoring) return;
+  if (state.mode !== 'compose' || state.remote) return;
+  clearTimeout(draftTimer);
+  draftTimer = setTimeout(saveDraft, delay);
+}
 
 /* ---------- 工具 ---------- */
 function toast(msg, bad = false, ms = 2400) {
@@ -619,11 +693,12 @@ letter.addEventListener('beforeinput', e => {
   }
 });
 letter.addEventListener('input', () => {
-  if (letterComposing) { updateCounts(); return; }
+  if (letterComposing) { updateCounts(); scheduleDraftSave(); return; }
   syncLetter(true);
+  scheduleDraftSave();
 });
 letter.addEventListener('compositionstart', () => { letterComposing = true; });
-letter.addEventListener('compositionend', () => { letterComposing = false; syncLetter(true); });
+letter.addEventListener('compositionend', () => { letterComposing = false; syncLetter(true); scheduleDraftSave(); });
 letter.addEventListener('paste', e => {
   e.preventDefault();
   const text = ((e.clipboardData || window.clipboardData).getData('text') || '').replace(/\r\n?/g, '\n');
@@ -636,6 +711,7 @@ letter.addEventListener('paste', e => {
   }
   letter.setRangeText(text, start, end, 'end');
   syncLetter(true);
+  scheduleDraftSave();
 });
 
 /* contenteditable 没有 maxlength：用 beforeinput 拦截，输入法组字结束后再兜底校验 */
@@ -677,6 +753,7 @@ function insertPlainText(el, text) {
     lastGood = el.textContent || '';
     el.style.maxWidth = 'calc(14em + 12px)';
     updateCounts();
+    scheduleDraftSave();
     return true;
   };
   el.addEventListener('beforeinput', e => {
@@ -725,6 +802,7 @@ document.querySelectorAll('.swatch[data-theme]').forEach(btn => {
     state.theme = btn.dataset.theme;
     clearOwnPhoto();
     paintAll();
+    scheduleDraftSave();
     if (!still()) {
       const el = frontArt;
       el.animate([{ opacity: .35, transform: 'scale(1.02)' }, { opacity: 1, transform: 'scale(1)' }], { duration: 320, easing: 'ease-out' });
@@ -842,6 +920,7 @@ $('#fileInput').addEventListener('change', async e => {
     if (!thumb) { thumb = document.createElement('img'); thumb.alt = '已选照片'; thumb.decoding = 'async'; own.prepend(thumb); }
     thumb.src = canvas.toDataURL('image/png');
     paintAll();
+    scheduleDraftSave();
     toast('照片已经变成像素画了');
   } catch (err) {
     toast('这张照片打不开，只支持 JPG / PNG / WebP；换一张试试', true, 3200);
@@ -1049,6 +1128,7 @@ function showShare() {
   hint.hidden = true;
   setStagger('.share-opts > *', shareOpts);
   replay(shareOpts);
+  updatePreLinkHint();
   openModal(sharePanel, '#makeLinkBtn');
 }
 
@@ -1137,29 +1217,63 @@ async function postJSON(url, body, ms = 8000) {
   } finally { clearTimeout(timer); }
 }
 
+function applyShareOptionUI() {
+  document.querySelectorAll('#sharePanel .chip[data-exp]').forEach(c => {
+    const on = c.dataset.exp === state.expires;
+    c.classList.toggle('is-on', on);
+    c.setAttribute('aria-pressed', String(on));
+  });
+  document.querySelectorAll('#sharePanel .chip[data-views]').forEach(c => {
+    const on = Number(c.dataset.views) === Number(state.maxViews);
+    c.classList.toggle('is-on', on);
+    c.setAttribute('aria-pressed', String(on));
+  });
+}
 document.querySelectorAll('#sharePanel .chip[data-exp]').forEach(chip => {
   chip.addEventListener('click', () => {
-    document.querySelectorAll('#sharePanel .chip[data-exp]').forEach(c => {
-      const on = c === chip;
-      c.classList.toggle('is-on', on);
-      c.setAttribute('aria-pressed', String(on));
-    });
     state.expires = chip.dataset.exp;
+    applyShareOptionUI();
+    scheduleDraftSave();
   });
 });
 
 document.querySelectorAll('#sharePanel .chip[data-views]').forEach(chip => {
   chip.addEventListener('click', () => {
-    document.querySelectorAll('#sharePanel .chip[data-views]').forEach(c => {
-      const on = c === chip;
-      c.classList.toggle('is-on', on);
-      c.setAttribute('aria-pressed', String(on));
-    });
     state.maxViews = Number(chip.dataset.views) || 0;
+    applyShareOptionUI();
+    scheduleDraftSave();
   });
 });
 
+/* 长链接降级提前估算：普通信短链失败时会退回 #l= 长链接，
+   在生成前就按 payload 算出大概长度并提示，而不是生成后才告诉用户。 */
+const LONG_LINK_WARN = 500;
+function estimateFallbackLinkLength() {
+  if ($('#sharePass').value.trim()) return 0; // 加密信只走短链，不退回长链接
+  try { return makeLink().length; } catch { return 0; }
+}
+function updatePreLinkHint() {
+  if (!preLinkMeta) return;
+  const len = estimateFallbackLinkLength();
+  if (len > LONG_LINK_WARN) {
+    preLinkMeta.hidden = false;
+    preLinkMeta.classList.add('warn');
+    preLinkMeta.textContent = '若短链生成失败，会退回约 ' + len.toLocaleString() + ' 个字符的长链接，容易被聊天软件截断；可换一张更小的照片或精简正文。';
+  } else {
+    preLinkMeta.hidden = true;
+    preLinkMeta.textContent = '';
+    preLinkMeta.classList.remove('warn');
+  }
+}
+$('#sharePass').addEventListener('input', () => {
+  // 填了密码就意味着要加密：立刻用不含正文/姓名/照片的草稿覆盖本机旧草稿
+  clearTimeout(draftTimer);
+  saveDraft();
+  updatePreLinkHint();
+});
+
 function showLink(url, manage, locked, fallback) {
+  clearDraft();
   shareOpts.hidden = true;
   shareLink.hidden = false;
   setStagger(':scope > *', shareLink);
@@ -1293,12 +1407,16 @@ async function startMakeLink() {
   try { key = await loadConfig(); } finally { startPending = false; }
   if (state.busy || !verifyPanel.hidden) return;
   shareNote.classList.remove('bad');
+  updatePreLinkHint();
+  const pass = $('#sharePass').value.trim();
+  // 一旦确定要加密，先把本机草稿降级为只含封面与选项（防止密码管理器自动填入没触发 input）
+  if (pass) saveDraft();
   if (key) {
-    openVerify(key, $('#sharePass').value.trim());
+    openVerify(key, pass);
     return;
   }
   // 站点没配 Turnstile（或配置没取到）：直接创建；若服务端启用了验证会返回 403 并提示重新验证
-  await generateLink($('#sharePass').value.trim(), '');
+  await generateLink(pass, '');
 }
 // 分享选项包在 <form> 里：点「生成链接」或输入框里按回车都走 submit，支持键盘与密码管理器语义
 shareOpts.addEventListener('submit', e => { e.preventDefault(); startMakeLink(); });
@@ -1366,6 +1484,7 @@ $('#revokeBtn').addEventListener('click', async () => {
   try {
     const res = await postJSON('/api/letters/' + r.id + '/revoke', { key: r.key });
     if (res.ok) {
+      clearDraft();
       shareNote.textContent = '已撤回，这个链接现在打不开了';
       $('#copyBtn').disabled = true;
       toast('已撤回');
@@ -1437,6 +1556,7 @@ function backToEdit() {
   letter.readOnly = false;
   updateCounts();
   layout();
+  scheduleDraftSave();
   toWriting(true);
 }
 $('#editBtn').addEventListener('click', backToEdit);
@@ -1444,6 +1564,7 @@ $('#editBtn2').addEventListener('click', backToEdit);
 
 function resetCompose() {
   if (state.busy) return;
+  clearDraft();
   clearTimeout(commit._hangTimer);
   clearTimeout(toWriting._focusTimer);
   photoReq++;
@@ -1474,18 +1595,10 @@ function resetCompose() {
   fullWarned = false;
   fitText();
   updateCounts();
-  document.querySelectorAll('#sharePanel .chip[data-exp]').forEach(c => {
-    const on = c.dataset.exp === '30d';
-    c.classList.toggle('is-on', on);
-    c.setAttribute('aria-pressed', String(on));
-  });
-  document.querySelectorAll('#sharePanel .chip[data-views]').forEach(c => {
-    const on = c.dataset.views === '0';
-    c.classList.toggle('is-on', on);
-    c.setAttribute('aria-pressed', String(on));
-  });
   state.expires = '30d';
   state.maxViews = 0;
+  applyShareOptionUI();
+  if (preLinkMeta) { preLinkMeta.hidden = true; preLinkMeta.textContent = ''; preLinkMeta.classList.remove('warn'); }
   resetDrag();
   cancelTilt();
   cardBox.classList.remove('hanging', 'dropping', 'lifting');
@@ -2082,6 +2195,61 @@ function scheduleResize(fromWindow) {
 window.addEventListener('resize', () => scheduleResize(true));
 if (window.visualViewport) window.visualViewport.addEventListener('resize', () => scheduleResize(false));
 
+/* 恢复本标签页里的草稿：加密草稿只恢复封面主题与分享选项，不恢复正文/姓名/照片 */
+async function restoreDraft() {
+  const d = readDraft();
+  if (!d) return null;
+  state.theme = themeOf(typeof d.theme === 'string' ? d.theme : '').id;
+  state.expires = DRAFT_EXPIRES.has(d.expires) ? d.expires : '30d';
+  state.maxViews = DRAFT_VIEWS.has(Number(d.maxViews)) ? Number(d.maxViews) : 0;
+  applyShareOptionUI();
+  if (d.enc) {
+    paintAll();
+    return 'enc';
+  }
+  draftRestoring = true;
+  try {
+    toName.textContent = typeof d.to === 'string' ? normalizeName(d.to).slice(0, MAX_NAME) : '';
+    fromName.textContent = typeof d.from === 'string' ? normalizeName(d.from).slice(0, MAX_NAME) : '';
+    letter.value = typeof d.m === 'string' ? d.m.slice(0, MAX_BODY) : '';
+    if (typeof d.photo === 'string' && /^data:image\/(png|jpeg|webp);base64,/.test(d.photo) && d.photo.length <= 600000) {
+      try {
+        const img = await loadImageUrl(d.photo);
+        if (img && img.width && img.height) {
+          const c = photoFromImage(img);
+          state.photo = { canvas: c };
+          const own = $('#ownBtn');
+          own.classList.add('has-photo');
+          let thumb = own.querySelector('img');
+          if (!thumb) { thumb = document.createElement('img'); thumb.alt = '已选照片'; thumb.decoding = 'async'; own.prepend(thumb); }
+          thumb.src = c.toDataURL('image/png');
+        }
+      } catch { state.photo = null; }
+    }
+  } finally { draftRestoring = false; }
+  paintAll();
+  fitText();
+  updateCounts();
+  lastLetterGood = letter.value;
+  fullWarned = false;
+  return 'plain';
+}
+
+/* 未发送内容离开页面前给一次浏览器原生确认；刷新后仍能从草稿恢复 */
+window.addEventListener('beforeunload', e => {
+  if (!hasUnsavedWork()) return;
+  e.preventDefault();
+  e.returnValue = '';
+  return '';
+});
+// 页面隐藏/卸载前把还在防抖窗口里的输入落盘
+window.addEventListener('pagehide', () => {
+  if (state.mode === 'compose' && !state.remote) saveDraft();
+});
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden && draftTimer && state.mode === 'compose' && !state.remote) saveDraft();
+});
+
 /* 启动 */
 function markBooted() {
   document.documentElement.dataset.booted = '1';
@@ -2118,13 +2286,29 @@ loadConfig();
     if (res.kind === 'ok') { await bootReader(res.data); return; }
     if (res.kind === 'bad') { showBroken(); return; }
 
-    letter.value = '';
+    // PWA 快捷方式「写一封」：/?write=1 直接翻到写信面
+    const wantWrite = new URLSearchParams(location.search).get('write') === '1';
+    const restored = await restoreDraft();
     letter.readOnly = false;
-    lastLetterGood = '';
-    fitText();
-    updateCounts();
+    if (!restored) {
+      letter.value = '';
+      lastLetterGood = '';
+      fitText();
+      updateCounts();
+    }
     setFlipped(false);
     app.dataset.phase = 'edit';
+    if (restored === 'enc') {
+      toast('已恢复封面和选项；加密信的正文不保存在本机，需要重新写', false, 3600);
+    } else if (restored === 'plain') {
+      toast('已恢复上次未写完的草稿', false, 2400);
+    }
+    if (wantWrite) {
+      try { history.replaceState(null, '', location.pathname); } catch { }
+      setTimeout(() => {
+        if (state.mode === 'compose' && state.phase === 'edit' && !state.busy) toWriting(true);
+      }, 140);
+    }
     // 封面静下来的时候，背景里有几片叶子在慢慢往下飘
     fx.ambient(byId(state.theme));
   } catch (err) {

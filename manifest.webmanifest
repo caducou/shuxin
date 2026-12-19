@@ -30,5 +30,16 @@
       "purpose": "maskable"
     }
   ],
-  "id": "/"
+  "id": "/",
+  "shortcuts": [
+    {
+      "name": "写一封",
+      "short_name": "写一封",
+      "description": "打开就能写一封新信",
+      "url": "/?write=1",
+      "icons": [
+        { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png" }
+      ]
+    }
+  ]
 }

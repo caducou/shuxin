@@ -165,7 +165,7 @@ export function adminPage(nonce) {
 </header>
 <main>
   <section class="stats" id="stats" aria-label="总览"></section>
-  <p class="stats-note">信件数量按列表索引统计；打开次数由阅读端显示后上报，KV 读改写不保证原子，<b>为近似值</b>，仅用于“只看一次”等次数限制，不作为精确审计依据。</p>
+  <p class="stats-note">信件数量按列表索引统计；打开次数由阅读端显示后上报，配置 Durable Object 时为<b>原子计数</b>（回退 KV 环境仍为近似值）。后台列表读取计数镜像，极端情况下可能短暂滞后，仅用于“只看一次”等次数限制，不作为精确审计依据。</p>
 
   <section class="panel" aria-label="筛选">
     <h2>筛选与搜索</h2>
@@ -275,7 +275,7 @@ export function adminPage(nonce) {
         <thead><tr>
           <th><input type="checkbox" id="checkAll" aria-label="选择本页"></th>
           <th>ID</th><th>创建时间</th><th>过期时间</th><th>加密</th><th>主题</th>
-          <th>收件人</th><th>署名</th><th>摘要</th><th>查看次数（近似）</th><th>状态</th>
+          <th>收件人</th><th>署名</th><th>摘要</th><th>查看次数</th><th>状态</th>
           <th>风险</th><th>审核</th><th>后台备注</th><th>操作</th>
         </tr></thead>
         <tbody id="rows"></tbody>
@@ -724,7 +724,7 @@ export function adminPage(nonce) {
     grid.appendChild(kv('主题', THEME[d.theme] || d.theme));
     grid.appendChild(kv('收件人', d.encrypted ? '（已加密，服务端不可见）' : (d.to || '—')));
     grid.appendChild(kv('署名', d.encrypted ? '（已加密，服务端不可见）' : (d.from || '—')));
-    grid.appendChild(kv('查看次数（近似值）', String(d.viewCount || 0) + (d.maxViews ? ' / ' + d.maxViews : ' / 不限')));
+    grid.appendChild(kv('查看次数', String(d.viewCount || 0) + (d.maxViews ? ' / ' + d.maxViews : ' / 不限')));
     grid.appendChild(kv('风险等级', RISK[d.risk] || d.risk || '无'));
     grid.appendChild(kv('后台备注', d.adminNote || '—'));
     grid.appendChild(kv('风险标记时间', d.flaggedAt ? fmt(d.flaggedAt) : '—'));

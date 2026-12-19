@@ -43,7 +43,7 @@ Cloudflare Worker  ── /s/:id      → 注入 og:title 后返回首页
 Cloudflare KV
   letter:<id>        = gzip(信件 JSON)   metadata: 时间、过期、主题、owner hash
   meta:<id>          = 很小的一份摘要，/s 页注入 og 用
-  views:<id>         = 打开次数（近似，前端上报）
+  views:<id>         = 打开次数 KV 镜像（真源是 Durable Object；无绑定时回退 KV 近似）
   admin:meta:<id>    = 后台记录：风险、备注、IP/UA 哈希、最近打开时间（加密信不含正文相关字段）
   admin:idx:<倒序时间>:<id> = 后台列表索引，KV cursor 倒序分页
   audit:<时间>:<id>  = 管理员操作审计日志（摘要放 metadata，保留 180 天）
@@ -58,6 +58,8 @@ Cloudflare KV
 ```
 
 静态资源直接挂在 Worker 的 assets 上（`directory = "."`，`.assetsignore` 排除源码），不经过 Pages 构建。
+
+**Durable Object（`COUNTERS` 绑定，类 `Counters`）**：`create:<ip>` 对象串行处理每小时创建额度的 reserve/release，`view:<id>` 对象串行处理打开次数与“只看一次”上限判断；`wrangler.toml` 用 `new_sqlite_classes` 迁移。绑定存在时计数跨 isolate 也是原子的；没有绑定时（或 DO 异常）自动回退到 KV 读改写 + isolate 内 `pendingCreates` / `pendingOpens` 占位，并继续标记为近似值。
 
 ### 接口
 
@@ -111,11 +113,10 @@ Cloudflare KV
 ### 数据与限制
 
 - 单封信上限 40 万 UTF-8 字节（约 400KB，中文一个字算 3 字节）；正文 300 字、姓名 14 字、照片 120×160 / 160KB 以内（与前端一致），照片会先在 PNG / JPEG 里挑更小的那个。
-- 同一 IP 每小时最多创建 15 封（KV 计数器，最终一致，只挡脚本，不做严格风控）；同一 IP 每分钟最多上报 30 次打开。
+- 同一 IP 每小时最多创建 15 封；同一 IP 每分钟最多上报 30 次打开。配置 `COUNTERS` 后创建额度与打开次数由 Durable Object 原子计数（跨并发、跨 isolate 不超限），未配置绑定的环境回退 KV 近似计数。
 - 过期后 KV 记录再保留 30 天，方便给出「已过期」而不是「不存在」的提示。
-- KV 是最终一致存储：刚写完立刻读偶尔会慢半拍（所以 `/s` 的预览元数据单独放 `meta:<id>`，读单 key 比 `list()` 稳）。
-- 打开次数用独立 key 读改写，不是原子操作：并发下可能多记或少记一次，只作近似值；同 isolate 并发已用 `pendingOpens` 占位收紧，跨 isolate 要严格「只看一次」得换 Durable Object。阅读页、管理页、后台表头/详情/统计说明都明确标注「近似值」，不作为精确审计指标。
-- 打开成功后会把 `viewCount` 与 `lastAccessAt` 回写到 `admin:meta:<id>` 与列表索引 metadata（`v` / `a`）；后台列表、“次数用完”筛选和导出优先用索引里的同步近似值，旧索引缺字段时才回退读 `views:<id>`，详情仍读最新 `views:<id>`。统计接口返回 `viewsApproximate: true` 与 `purgeable`（过期超过 30 天保留窗口却仍留在索引里的残片数，正常会被 KV TTL 清掉），后台总览显示「过期残片」。
+- KV 是最终一致存储：刚写完立刻读偶尔会慢半拍（所以 `/s` 的预览元数据单独放 `meta:<id>`，读单 key 比 `list()` 稳）；限流/次数判断与“只看一次”以 Durable Object 为准，不依赖 KV 的最终一致。
+- 打开次数真源在 `view:<id>` Durable Object：并发打开串行处理，超过 `maxViews` 直接返回 410；旧信已有 KV `views:<id>` 时以较大的旧值为基数继续递增。KV `views:<id>`、`admin:meta:<id>` 与列表索引 metadata（`v` / `a`）只是镜像，用于后台列表/筛选/导出展示，极端情况下可能短暂滞后。统计接口在配置 DO 时返回 `viewsApproximate: false` 且 `counters: true`，未配置时回退 `viewsApproximate: true`；仍返回 `purgeable`（过期超过 30 天保留窗口却仍留在索引里的残片数）。
 - 不适合放超大附件、语音、多图；要这些就得上 R2，并把照片 key 放进元数据。
 
 ## 隐私说明
@@ -141,19 +142,19 @@ Cloudflare KV
 node worker/hash-admin-password.mjs '你的管理员密码'
 # 或避免进 shell 历史：
 ADMIN_PASSWORD='你的管理员密码' node worker/hash-admin-password.mjs
-# 输出形如 pbkdf2-sha256$210000$<salt>$<hash>（base64url）
+# 输出形如 pbkdf2-sha256$100000$<salt>$<hash>（base64url）
 
 npx wrangler secret put ADMIN_PASSWORD_HASH      # 填入上面输出的整串
 npx wrangler secret put ADMIN_SESSION_SECRET     # 可选；不设时由密码哈希派生 HMAC 密钥
 ```
 
-旧版 64 位无盐 SHA-256（可带 `sha256:` 前缀）仍能验证，方便已有部署平滑迁移；新部署不要再使用它。更换密码或怀疑泄露时，建议同时轮换 `ADMIN_SESSION_SECRET`，让旧会话签名一并失效。
+Workers 运行时 WebCrypto 的 PBKDF2 迭代上限是 **10 万次**（超过会抛错，服务端按未配置处理），所以脚本与校验都限定 `10000–100000`。旧版 64 位无盐 SHA-256 的兼容解析路径已经移除：线上 `ADMIN_PASSWORD_HASH` 已轮换为 PBKDF2（幂等保留原密码），格式不认识时登录返回 503。更换密码或怀疑泄露时，建议同时轮换 `ADMIN_SESSION_SECRET`，让旧会话签名一并失效。
 
 没有设置 `ADMIN_PASSWORD_HASH`（或格式无法识别）时，`/admin` 始终停在登录页，登录接口返回 503，不会匿名放行。本地开发可以在 `.dev.vars`（已在 `.gitignore`）里写这两项。
 
 ### 登录与会话
 
-- `POST /admin/api/login` 校验密码（PBKDF2 或旧版 SHA-256），失败按 IP 哈希计数：15 分钟内连续错 5 次返回 429，成功后清零。
+- `POST /admin/api/login` 校验密码（仅 PBKDF2-SHA256，带独立随机盐），失败按 IP 哈希计数：15 分钟内连续错 5 次返回 429，成功后清零。
 - 登录成功签发 HMAC 签名的会话 token，放在 `HttpOnly; SameSite=Strict; Path=/admin` 的 cookie 里，有效期 1 小时；token 带随机 nonce。
 - `POST /admin/api/logout` 除了清除 cookie，还会把 nonce 写入 `admin:revoked:<nonce>`（TTL 到原过期时间），之后携带旧 token 的请求一律 401；KV 跨地域传播通常为数秒级，极端情况下可能有短暂延迟。
 - 后台页面响应头带 `X-Robots-Tag: noindex, nofollow`、`X-Frame-Options: DENY` 和带 nonce 的 CSP；所有后台接口响应都 `no-store`。
@@ -168,7 +169,7 @@ npx wrangler secret put ADMIN_SESSION_SECRET     # 可选；不设时由密码�
 - 旧信没有 `admin:meta` / `admin:idx`：后台详情会从原 `letter` metadata 与 `meta:<id>` 兜底读取，默认 `risk=none`、备注为空。
 - 旧信补建不再阻塞后台请求：列表/总览发现 `admin:booted` 为空时立即返回 `indexing: true`，把补建交给 `ctx.waitUntil()` 分片执行（单次 15 秒时间预算，超时保存 `admin:backfill` cursor 等下一次请求接着跑）；后台页面会显示「旧信索引正在生成」并自动轮询刷新，也可点「补建旧信索引」调用 `POST /admin/api/backfill` 手动启动。
 - 后台列表按创建时间倒序，用 KV 原生 cursor 分页；索引 key 用倒序时间做前缀，所以不需要全量拉取。列表接口直接支持按关键词、收件人、署名、主题、加密状态（`encrypted`）、风险等级（`risk`）、审核状态（`reviewed=0|1`）、审核时间（`reviewedSince` / `reviewedUntil`）、创建时间与状态筛选；索引 metadata 带 `reviewedAt`（`rv`）、`viewCount`（`v`）与 `lastAccessAt`（`a`），旧索引缺失时回退读后台记录/`views:` 键。状态筛选与列表/导出显示的 `status` 用同一优先级（撤回 > 过期 > 次数用完 `limit` > 正常 `normal`），次数用完的信不会混进「正常」；`status=limit` 直接用索引里的 `v` 判断，不再逐封读取 `views:`。筛选会按页扫描，每页请求最多扫 25 段索引（`MAX_SCAN_PAGES`），条件稀疏没凑满时仍返回 `nextCursor` 与 `scannedPages`，下一页接着扫、不会跳过未检查的记录；测试覆盖了稀疏条件跨 10 段以上索引与筛选后分页不重不漏。数据量继续增长时可迁移到 D1 / Durable Object。
-- 加密信件：后台只显示「信件已加密，服务端无法查看正文」与密文存在状态，**不提供解密入口、也不设后门**，也不会把密文当正文返回。因端到端加密与逐封内容审核存在结构性矛盾，后台不能审核密文正文；遇到举报/申诉只能撤回、清理或要求写信人配合，需内容可审核时只能改用未加密信件。
+- 加密信件：后台只显示「信件已加密，服务端无法查看正文」与密文存在状态，**不提供解密入口、也不设后门**，也不会把密文当正文返回。产品上明确选择保留端到端加密与“不可人工逐封审核”的边界：遇到举报/申诉只能撤回、清理或要求写信人/收信人提交原文配合，需内容可审核时只能改用未加密信件；不会为了审核在现有加密机制里加解密后门或托管密钥。
 - 未加密信件的照片不放进详情 JSON：详情只返回 `hasPhoto` 与 `photoUrl`，前端按需请求 `GET /admin/api/letters/:id/photo`，避免大 base64 把详情接口和页面拖重。
 - 管理员撤回会同时更新 `letter:<id>` 的 `r=1`，所以原 `POST /api/letters/:id/revoke` 与公开 `GET /api/letters/:id` 的过期/撤回/次数逻辑都保持不变；写信人撤回与管理员撤回（含批量撤回）都会删除 `meta:<id>` 预览摘要。
 - 短链预览的隐私边界：`/s/:id` 只有在信件仍可打开时才注入收件人/署名/摘要；已撤回、已过期或打开次数用完的信统一显示中性标题「这封信现在打不开了」，不再从 `meta:<id>` 或 `letter` metadata 里泄露内容。预览摘要 `meta:<id>` 新增 `m`（最大打开次数），用于判断次数是否耗尽。
@@ -241,12 +242,12 @@ npx wrangler kv namespace create LETTERS
 ```bash
 npm ci                 # 按 package-lock.json 安装（wrangler 版本固定为 4.42.0）
 npx wrangler dev       # http://127.0.0.1:8788，KV 用本地模拟，不需要登录
-npm test               # Worker 单测：有效期、payload/字段白名单/照片/信封校验、次数与元数据同步、撤回、OG/预览隐私、CSP/HSTS/COOP、接口方法限制、无 Content-Length 请求体上限、限流（创建/并发/打开上报）、后台认证/注销/PBKDF2/审核撤销/审计重试与失败/分页/批量备注超长/导出筛选审计/冷却/索引字段/清理/旧索引兜底/XSS/照片接口/补建/状态筛选一致性/登录限流 retryAfter、照片格式白名单、加密字段白名单、名称空白规范化、并发打开占位、稀疏筛选跨段扫描、筛选分页不重不漏、后台撤回流程、近似值标注、Turnstile 人机验证（配置接口、缺 token/伪造 token/action 不匹配/上游异常、失败不占创建额度、CSP 放行）、索引 metadata 同步打开次数与最近访问、缺 views 键时按 metadata 筛选、过期残片统计、首页按钮 type/表单/`mobile-web-app-capable` 语义
+npm test               # Worker 单测：有效期、payload/字段白名单/照片/信封校验、次数与元数据同步、撤回、OG/预览隐私、CSP/HSTS/COOP、接口方法限制、无 Content-Length 请求体上限、限流（创建/并发/打开上报）、后台认证/注销/PBKDF2（拒绝旧无盐哈希）/审核撤销/审计重试与失败/分页/批量备注超长/导出筛选审计/冷却/索引字段/清理/旧索引兜底/XSS/照片接口/补建/状态筛选一致性/登录限流 retryAfter、照片格式白名单、加密字段白名单、名称空白规范化、并发打开占位、稀疏筛选跨段扫描、筛选分页不重不漏、后台撤回流程、原子/近似口径、Turnstile 人机验证、索引 metadata 同步、过期残片统计、首页语义；第七轮新增 Durable Object 并发创建/打开严格计数与旧次数迁移、PNG IDAT 篡改与 WebP RIFF 校验、robots.txt 规则、草稿/PWA/隐藏用户名字段静态断言
 npm run check          # 发版自检：版本号一致性、关键文件（含 package-lock.json）、前后端主题清单/文案一致、PWA manifest、SW 预缓存覆盖、安全头（含 COOP）、Wrangler 配置
 npm run admin:hash -- '你的管理员密码'   # 生成带盐 PBKDF2 哈希
 ```
 
-单测不依赖 wrangler / miniflare：`worker/test.mjs` 里用一个内存 KV 直接调 Worker 的 `fetch`，改接口时先跑一遍。仓库提交了 `package-lock.json`，本地与 CI 用 `npm ci` 安装，安装结果可复现；升级 wrangler 时同步改 `package.json` 并重新生成锁文件。`.github/workflows/ci.yml` 会在 push / PR 时自动跑 `npm test`、`npm run check` 和 `wrangler deploy --dry-run`。
+单测不依赖 wrangler / miniflare：`worker/test.mjs` 里用一个内存 KV 与 `FakeCounters`（直接实例化 `Counters` 并按对象排队串行执行）调 Worker 的 `fetch`，改接口时先跑一遍；本地 `wrangler dev` 会按 `wrangler.toml` 的迁移自动模拟 `COUNTERS` Durable Object，没有绑定的旧测试环境走 KV 兜底。仓库提交了 `package-lock.json`，本地与 CI 用 `npm ci` 安装，安装结果可复现；升级 wrangler 时同步改 `package.json` 并重新生成锁文件。`.github/workflows/ci.yml` 会在 push / PR 时自动跑 `npm test`、`npm run check` 和 `wrangler deploy --dry-run`。
 
 只改前端时也可以 `python3 -m http.server 8787`，这时没有接口，分享会自动走长链接。
 
@@ -267,7 +268,14 @@ npm run admin:hash -- '你的管理员密码'   # 生成带盐 PBKDF2 哈希
 - 分享面板与密码锁改为真正的模态层：带 `role="dialog"` / `aria-modal="true"`，打开时把背景节点设为 `inert`，Tab 在面板内循环，关闭/解锁后释放 `inert`；帮助弹窗仍用原生 `dialog`，点内边距不误关。
 - 照片格式前后端对齐：前端 `accept` 与校验只保留 JPG / PNG / WebP（去掉 GIF / BMP / AVIF 的尝试），错误提示与服务端白名单一致，减少无效格式上传。
 - 加密短链接生成失败时草稿仍留在当前页面，分享面板上用常驻提示区分网络、限流（显示等待秒数）、参数和体积问题，按钮变成「重试生成」，不会退回会丢失密码的长链接，也不让用户误以为内容丢了。
-- OG 图主图使用 PNG（`og:image` 指向 `/og.png`，`og:image:type` 为 `image/png`），`og.webp` 保留为兼容文件并继续有七天缓存，但 Service Worker 只预缓存页面真正声明的 `og.png`，避免两套社交图缓存版本不一致。
+- OG 图统一使用 PNG（`og:image` / `twitter:image` 都指向 `/og.png`，`og:image:type` 为 `image/png`）；`og.webp` 文件与缓存规则已移除，Service Worker 只预缓存 `og.png`，不再维护两套社交图。
+- 草稿自动保存：普通信的收信人、署名、正文、封面主题、照片与分享选项写入当前标签页的 `sessionStorage`（`shuxin-draft-v1`，约 180ms 防抖并在 `pagehide` 落盘），刷新/误关同标签页后恢复；生成链接成功（含退回长链接）、撤回、再写一封或关闭标签页后清除。在分享面板填入密码的瞬间（以及提交前兜底）草稿立刻降级为只含 `theme / expires / maxViews` 的加密草稿，正文、姓名、照片不落本地，密码从不保存。存在未发送内容且未生成链接时，`beforeunload` 会触发浏览器原生离开确认。
+- 长链接降级提前估算：普通信在分享面板打开、修改密码框与点「生成链接」前，按当前 payload 估算退回 `#l=` 时的 URL 长度；超过 500 字符就在生成前提示“若短链生成失败会退回约 N 字符的长链接”，加密信不退回长链接所以不显示该提示。
+- 服务端照片结构收紧：不再只看文件头——PNG 逐块校验 CRC，并用 `DecompressionStream('deflate')` 真实解压全部 IDAT，核对扫描线字节数、每行 filter 类型与 IHDR 尺寸一致；JPEG 按段检查长度并在 SOS 后走到 EOI；WebP 校验 RIFF 总长度与 chunk 边界（VP8X/VP8/VP8L），同时保持 120×160 与 160KB 上限。Worker 运行时没有重编码器，不做重采样，后台照片接口按白名单 MIME + `nosniff` 返回。
+- 密码表单无障碍：分享选项与密码锁两个 `<form>` 各带一个 `sr-only`、`tabindex="-1"`、`aria-hidden="true"` 的隐藏 `input[name="username"][autocomplete="username"]`，消除浏览器“密码表单缺少 username”警告；`contenteditable` 姓名框保留 `role="textbox"` / `aria-label` / `aria-placeholder` 播报。
+- 固定浅色主题：首页 `meta color-scheme: light` 与 `style.css` 的 `:root{color-scheme:light}`、隐私页补充 `meta` 与 `html{color-scheme:light}`，系统深色模式下表单控件也保持同一浅色调色板。
+- PWA：`manifest.webmanifest` 新增「写一封」快捷方式（`/?write=1`），首页启动识别后清掉查询参数并直接翻到写信面；maskable 图标内容均落在中央安全区内，`start_url` / `theme_color` / `background_color` 与页面一致。
+- `robots.txt`：静态提供站点规则，`Allow: /` 与 `Allow: /s/`（短链需要被抓取以生成聊天预览），`Disallow: /admin`、`/admin/`、`/m/`、`/api/`；`_headers` 设 1 小时缓存，Worker 也保留同源兜底路由并限制只读方法。
 - 服务端名称规范化：`to` / `from` 在入库前 trim 并折叠连续空白，摘要与后台详情同步；前端阅读端也按同一口径展示。
 - 阅读端交互防误触：点击正文（`textarea`）、输入框、按钮、链接等可交互元素不会触发卡片翻面——以前在可滚动长信里点一下正文选字/滚动，卡片会被翻回封面；上锁的信在解锁前点封面也不会把空白信纸翻出来。翻面写字后 520ms 的自动聚焦如果期间已点「写好了」回封面会取消，不会在封面上把手机键盘弹起来；重选照片/切主题/重新写时，正在解码的旧照片任务会作废，不会在切主题后又被旧照片盖回去；短链读取与打开上报带 12 秒 / 8 秒超时，网络卡住会落到离线提示而不是一直空转；帮助弹窗点内边距不会误关，只有点遮罩才关；解锁错误提示在重新输入时自动收起。
 - 碎片生命周期显式命名：`queued → falling → heap → flying / ground / vanish → canopy / gone`；叶子带 `t / dur / freq / ph / amp / front`，前层稍晚冒出并轻微过冲，前后层摆幅（1.7×）、频率、相位各不相同；飞升过渡色按 20 档量化缓存，不每帧拼字符串。
@@ -282,11 +290,13 @@ npm run admin:hash -- '你的管理员密码'   # 生成带盐 PBKDF2 哈希
 
 ## 发版注意
 
-- `_headers` 给 `/js/*`、`/style.css`、`/fonts/*` 设了 `immutable` 长缓存，靠 URL 上的 `?v=` 换版本。**改前端必须同步改版本号**：`index.html` 里的 `style.css?v=` / `app.js?v=` / `boot.js?v=` / `boot-legacy.js?v=`，`js/app.js` 里 import 的 `art.js?v=` / `tree.js?v=`，以及 `worker/index.js` 里管理页引用的 `manage.js?v=`；`npm run check` 会检查这些版本号是否一致。**每次更新静态资源时同步提升 `sw.js` 的 `CACHE`（`shuxin-vN`）**，否则图片/图标这类 cache-first 资源可能暂时拿到旧版本（当前 `shuxin-v23`）；`PRECACHE` 预缓存 `og.png`（页面 `og:image` 实际声明），`og.webp` 只保留文件与 `_headers` 的七天缓存，不进 `PRECACHE`。
+- `_headers` 给 `/js/*`、`/style.css`、`/fonts/*` 设了 `immutable` 长缓存，靠 URL 上的 `?v=` 换版本。**改前端必须同步改版本号**：`index.html` 里的 `style.css?v=` / `app.js?v=` / `boot.js?v=` / `boot-legacy.js?v=`，`js/app.js` 里 import 的 `art.js?v=` / `tree.js?v=`，以及 `worker/index.js` 里管理页引用的 `manage.js?v=`；`npm run check` 会检查这些版本号是否一致。**每次更新静态资源时同步提升 `sw.js` 的 `CACHE`（`shuxin-vN`）**，否则图片/图标这类 cache-first 资源可能暂时拿到旧版本（当前 `shuxin-v24`）；`PRECACHE` 预缓存 `og.png`（页面 `og:image` 实际声明）。
+- 发布新代码前确认线上 `ADMIN_PASSWORD_HASH` 已是 `pbkdf2-sha256$` 且迭代次数不超过 10 万（本轮已把线上 Secret 轮换为 10 万次 PBKDF2，原密码不变）；新代码已移除旧版无盐 SHA-256 兼容路径，未轮换就部署会锁死后台。
+- `wrangler.toml` 新增 `COUNTERS` Durable Object 绑定与 `new_sqlite_classes = ["Counters"]` 迁移（tag `v1`）；首次部署会自动创建迁移，旧 KV 数据无需搬迁，已有 `views:<id>` 会在该信第一次打开时作为 DO 计数基数继续累加。
 - 公开页面（首页、`/s/:id`、`/privacy`、`/m/:id`）都带限制型 CSP：`default-src 'self'`，脚本只允许同源、Cloudflare Web Analytics 信标与 Turnstile（`https://challenges.cloudflare.com`，同时放行 `connect-src` 与 `frame-src`）（启动兜底和管理页脚本都已拆成独立文件，**不再保留 `script-src 'unsafe-inline'`**；后台页面用 nonce CSP），样式、连接、字体、`data:`/`blob:` 图片也限制在同源与 CF 信标；同时带 HSTS、`nosniff`、`Referrer-Policy: no-referrer` 与 `Cross-Origin-Opener-Policy: same-origin`（`_headers` 与 Worker 兜底响应都已补上）。
 - 所有页面与静态资源都带 `Strict-Transport-Security: max-age=31536000; includeSubDomains`（`_headers` 与 Worker 两条路径同步设置）。
 - Cloudflare 免费版 Bot Fight Mode 依赖 JavaScript Detections（`enable_js`），会在 HTML 末尾注入一条带动态 ray / 时间戳的内联脚本（加载 `/cdn-cgi/challenge-platform/scripts/jsd/main.js`）。脚本每请求都变，固定 SHA-256 hash 无法稳定匹配；放宽 `script-src 'unsafe-inline'` 又会削弱 CSP。因此已在 Cloudflare Zone 关闭 Bot Fight Mode 与 JavaScript Detections（`bot_management: { fight_mode: false, enable_js: false }`），控制台 CSP 报错随之消失，**CSP 本身没有放宽**。创建链接仍有 Turnstile 人机验证，Worker 侧仍有创建/打开限流；若以后重新开启 Bot Fight Mode，需要改用 nonce CSP 或接受该控制台报错。
-- 安全边界：Turnstile 必须同时配置 Worker 变量 `TURNSTILE_SITE_KEY` 与 Secret `TURNSTILE_SECRET` 才启用，缺一会跳过验证只剩 IP 限流（本地开发方便；线上两项均已配置，`/api/config` 返回 siteKey）。Worker 只读取 Cloudflare 覆盖后的 `CF-Connecting-IP`，站点只通过 Cloudflare 自定义域提供服务、没有可绕过的源站地址；不要在其他代理后直接暴露该 Worker。管理员密码哈希、会话撤销、`noindex`、`frame-ancestors 'none'` / `X-Frame-Options: DENY` 均已具备。
+- 安全边界：Turnstile 必须同时配置 Worker 变量 `TURNSTILE_SITE_KEY` 与 Secret `TURNSTILE_SECRET` 才启用，缺一会跳过验证只剩 IP 限流（本地开发方便；线上两项均已配置，`/api/config` 返回 siteKey）。Worker 只读取 Cloudflare 覆盖后的 `CF-Connecting-IP`，站点只通过 Cloudflare 自定义域（橙色云、Proxied）提供服务、没有可绕过的源站地址；**禁止关闭代理或把 Worker 源站/其他直连地址暴露给公网**，否则客户端可伪造 `CF-Connecting-IP` 绕过限流。管理员密码哈希、会话撤销、`noindex`、`frame-ancestors 'none'` / `X-Frame-Options: DENY` 均已具备。
 - Service Worker 会跳过 `/api/`、`/s/`、`/admin`、`/m/`，不会把后台页面或接口响应写进缓存。
 - 页面兜底：脚本 6 秒没起来会自动重载一次（每个会话一次），再失败就显示「没加载出来」和重试按钮，不会留一张白纸。
 
@@ -298,11 +308,11 @@ npm run admin:hash -- '你的管理员密码'   # 生成带盐 PBKDF2 哈希
 - 管理密钥只在生成时返回一次，丢了就只能等过期；这是为了不在服务端保存可用的凭证。撤回后的信保留 30 天再清理，旧永久信撤回后同样补 30 天 TTL。
 - 短链的 `og:image` 还是通用图：要按信件出图，得把缩略图存到 R2 或单独的 `thumb:<id>`，再让 Worker 返回图片地址；加密信仍只显示通用锁图。
 - 像素字体没有子集化：正文是用户自己写的，生僻字和生僻姓氏都可能出现，切字集会掉字；要做得先定一份足够大的字表加按需回退。
-- 创建限流是同一 isolate 内先占用并发名额再写 KV，缩小先读后写的并发窗口；跨 isolate 的 KV 最终一致仍可能在高并发下漏记，规模再大时再迁移到 Durable Object 做原子计数。
+- 创建限流与打开次数已迁移到 Durable Object（`COUNTERS` 绑定）做原子计数；“只看一次”跨并发/跨 isolate 严格生效。无 DO 绑定的本地或降级环境仍走 KV 读改写 + isolate 内占位，并明确标记为近似值。
 - 暂缓的结构化改造：前端 `js/app.js` 仍未拆分（UI 状态、加密、分享、照片与动效集中在一个模块，等下一次大改再按状态机拆文件）；界面文案仍是中文硬编码，未做 i18n 字典；选照片后直接像素化，暂无裁切/旋转预览步骤。
-- 后台列表与导出仍会对每行读取一次 `admin:meta:<id>`（备注、风险、审核等完整字段），索引 metadata 只承担筛选与近似展示；信件量再大时应迁移到 D1 或把列表字段全部冗余进 metadata。
+- 后台列表与导出仍会对每行读取一次 `admin:meta:<id>`（备注、风险、审核等完整字段），索引 metadata 只承担筛选与计数镜像展示；信件量再大时应迁移到 D1 或把列表字段全部冗余进 metadata。
 - 后台单管理员、无角色区分；退出登录会写 KV 注销名单，正常即时生效，但 KV 跨地域传播极端情况下可能有秒级延迟；会话最长 1 小时自然过期。更换 `ADMIN_SESSION_SECRET` 可立即让所有旧会话失效。
 - 普通用户只能撤回，不能物理删除；管理员可以单封或批量物理清理（会记审计）。撤回后的记录仍按 30 天 TTL 自动清理。
 - 限流基于 KV 计数，只挡基础脚本；公开传播后可叠加 Cloudflare WAF 速率规则。单管理员够用，暂不做多角色权限。
 - 导出最多 1000 条且一次扫描最多 50 页索引，更大量级需要分批筛选导出或迁移 D1。
-- 严格「只看一次」仍受 KV 非原子计数限制（README 与隐私页都说明是近似值；同 isolate 已用 `pendingOpens` 收紧并发窗口）；如果需要跨 isolate 绝对原子，需要换 Durable Object。
+- Durable Object 计数是强一致的，但后台列表/导出读的是 KV 镜像，极端情况下可能短暂滞后；页面与隐私说明均按“以原子计数为准、镜像可能延迟”的措辞披露。

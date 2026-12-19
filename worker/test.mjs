@@ -3,7 +3,7 @@
    直接调用 worker 的 fetch，覆盖有效期、校验、次数、撤回、OG 等关键路径。
    跑法：node worker/test.mjs（或 npm test） */
 
-import worker from './index.js';
+import worker, { Counters } from './index.js';
 import { gunzipSync } from 'node:zlib';
 import { readFileSync } from 'node:fs';
 
@@ -49,6 +49,40 @@ class MemKV {
     };
     if (!complete) res.cursor = Buffer.from(String(next), 'utf8').toString('base64url');
     return res;
+  }
+}
+
+/* 内存版 Durable Object 命名空间：直接实例化 Counters 并按对象排队串行执行 */
+class FakeCounters {
+  constructor() {
+    this.stores = new Map();
+    this.objects = new Map();
+  }
+  idFromName(name) { return String(name); }
+  get(id) {
+    if (!this.objects.has(id)) {
+      const store = new Map();
+      const state = {
+        storage: {
+          async get(k) { return store.has(k) ? JSON.parse(JSON.stringify(store.get(k))) : undefined; },
+          async put(k, v) { store.set(k, JSON.parse(JSON.stringify(v))); },
+          async delete(k) { store.delete(k); },
+        },
+      };
+      const obj = new Counters(state, {});
+      obj.__tail = Promise.resolve();
+      this.stores.set(id, store);
+      this.objects.set(id, obj);
+    }
+    const obj = this.objects.get(id);
+    return {
+      fetch: (input, init) => {
+        const req = new Request(input, init);
+        const run = obj.__tail.then(() => obj.fetch(req));
+        obj.__tail = run.then(() => { }, () => { });
+        return run;
+      },
+    };
   }
 }
 
@@ -99,8 +133,8 @@ async function call(env, path, { method = 'GET', body, headers } = {}) {
   return res;
 }
 
-const PHOTO120 = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAHgAAACgCAIAAABIaz/HAAABMUlEQVR42u3bsQmAQBBFwVPODoztH8uxBGM7MNAavOCz4LxcFoZlE7npOfY22n2dw98u6/aruXNTJNCgQQs0aNAIQIMWaNCgBRq0QIMGLdCg9bXuv19mro12OkALNGjQCECDFmjQoAUatECDBi3QoAW6aN1/v8xcG+10gBZo0KARgAYt0KBBCzRogQYNWqBBC3TRvDMMzbXRTgdogQYNGgFo0AINGrRAgxZo0KAFGrRAF807w9BcG+10gBZo0KARgAYt0KBBCzRogQYNWqBBC3TRvDMMzbXRTgdogQYNGgFo0AINGrRAgxZo0KAFGrRAF+0FhwpLkq7zc1gAAAAASUVORK5CYII=';
-const PHOTO1 = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC';
+const PHOTO120 = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAHgAAACgCAIAAABIaz/HAAABy0lEQVR42u3UsXECAAwEQXBZjKswGS1Qj1tw5p6cMe6CDoCRXkrYj6Xkgj1+fp1+v38OD3e+Xtw0b47/t7+Dze9DAqHfI/T5enn67Ob1G0ajQ2jrhubp3A2j0SG0VULzdOeG0egQ2pKhmZu9YTQ6hLZuaJ7O3TAaHUJbJTRPd24YjQ6hLRmaudkbRqNDaOuG5uncDaPRIbRVQvN054bR6BDakqGZm71hNDqEtm5ons7dMBodQlslNE93bhiNDqEtGZq52RtGo0No64bm6dwNo9EhtFVC83TnhtHoENqSoZmbvWE0OoS2bmiezt0wGh1CWyU0T3duGI0OoS0ZmrnZG0ajQ2jrhubp3A2j0SG0VULzdOeG0egQ2pKhmZu9YTQ6hLZuaJ7O3TAaHUJbJTRPd24YjQ6hLRmaudkbRqNDaOuG5uncDaPRIbRVQvN054bR6BDakqGZm71hNDqEtm5ons7dMBodQlslNE93bhiNDqEtGZq52RtGo0No64bm6dwNo9EhtFVC83TnhtHoENqSoZmbvWE0OoS2bmiezt0wGh1CWyU0T3duGI0OoS0ZmrnZG0ajQ2jrhubp3A2j0SG0VULzdOeG0egQ2gq7A4zDNPbXOEqSAAAAAElFTkSuQmCC';
+const PHOTO1 = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGPgEpEDAABoAD1UCKP3AAAAAElFTkSuQmCC';
 const PHOTO_WEBP = 'data:image/webp;base64,UklGRmwAAABXRUJQVlA4IGAAAACQBwCdASp4AKAAPm02mUmkIyKhIGgAgA2JaW7hdUlwAADuh1VJsmIdVSbJiHVUmyYh1VJsmIdVSbJiHVUmyYh1VJsmFgAA/v9EAH/8WtbhaWH/9XUZfkh89GqwUAAAAAA=';
 
 const letterPayload = extra => JSON.stringify({
@@ -498,9 +532,9 @@ async function testAdminAuth() {
   const brokenEnv = makeEnv({ RATE_LIMIT: '500', ADMIN_PASSWORD_HASH: 'pbkdf2-sha256$oops' });
   await eq((await loginAdmin(brokenEnv)).res.status, 503, '损坏的密码哈希应 503');
 
-  // 旧版无盐 SHA-256 哈希仍可登录（兼容已有 Secret）
+  // 旧版无盐 SHA-256 哈希兼容路径已移除：不认识的格式按未配置处理，不能登录
   const legacyEnv = makeEnv({ RATE_LIMIT: '500', ADMIN_PASSWORD_HASH: await sha256HexPass(ADMIN_PASS) });
-  await eq((await loginAdmin(legacyEnv)).res.status, 200, '旧版 SHA-256 哈希兼容登录');
+  await eq((await loginAdmin(legacyEnv)).res.status, 503, '旧版 SHA-256 哈希已拒绝（按未配置 503）');
 
   // 错误的密码不能登录 PBKDF2 配置
   const wrongPw = await loginAdmin(env, ADMIN_PASS + 'x');
@@ -1408,9 +1442,9 @@ async function testRound3Polish() {
   await eq(st.viewsApproximate, true, '统计接口标记 viewsApproximate=true');
   const adminHtml = await (await call(envN, '/admin', { headers: NH })).text();
   ok(adminHtml.includes('不作为精确审计依据'), '后台页面说明打开次数不作为精确审计依据');
-  ok(adminHtml.includes('查看次数（近似）') && adminHtml.includes('查看次数（近似值）'), '后台表头与详情标注打开次数为近似值');
+  ok(adminHtml.includes('<th>查看次数</th>') && adminHtml.includes("kv('查看次数'"), '后台表头与详情使用查看次数字段');
   const manageHtml = await (await call(envN, '/m/' + nid)).text();
-  ok(manageHtml.includes('近似值'), '管理页继续标注打开次数为近似值');
+  ok(manageHtml.includes('以服务端原子计数为准'), '管理页标注打开次数以原子计数为准');
 
   // 同一 isolate 内并发上报：只看一次的信只能成功一次，不会一起放行
   const envO = await adminEnv();
@@ -1665,6 +1699,147 @@ async function testRound5IndexAndSemantics() {
   ok(appSrc.includes("shareOpts.addEventListener('submit'") && appSrc.includes("lockPanel.addEventListener('submit'"), '前端缺少表单提交处理');
 }
 
+async function testRound7CountersDraftPwa() {
+  // 1) 配置 Durable Object 时，创建限流并发严格不超限
+  const fakeC = new FakeCounters();
+  const envC = makeEnv({ RATE_LIMIT: '2', COUNTERS: fakeC });
+  const creates = await Promise.all([1, 2, 3].map(() => call(envC, '/api/letters', {
+    method: 'POST',
+    body: { payload: letterPayload(), enc: 0, expires: '30d', theme: 'leaves' },
+  })));
+  const cStatus = creates.map(r => r.status).sort();
+  ok(cStatus.filter(x => x === 200).length === 2 && cStatus.filter(x => x === 429).length === 1,
+    'DO 并发创建严格不超过每小时上限', JSON.stringify(cStatus));
+  const limitedRes = creates.find(r => r.status === 429);
+  ok(Number(limitedRes.headers.get('retry-after')) >= 1, 'DO 创建限流带 retry-after');
+
+  // Turnstile 验证失败不消耗 DO 创建额度
+  const envT = makeEnv({ RATE_LIMIT: '1', TURNSTILE_SITE_KEY: 'k-test', TURNSTILE_SECRET: 's-test', COUNTERS: new FakeCounters() });
+  let tsOk = false;
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async url => {
+    if (String(url).includes('/siteverify')) {
+      return new Response(JSON.stringify(tsOk ? { success: true, action: 'create_letter' } : { success: false }), {
+        status: 200, headers: { 'content-type': 'application/json' },
+      });
+    }
+    throw new Error('unexpected fetch');
+  };
+  try {
+    const badTs = await call(envT, '/api/letters', {
+      method: 'POST', body: { payload: letterPayload(), enc: 0, expires: '30d', theme: 'leaves', turnstileToken: 'bad' },
+    });
+    await eq(badTs.status, 403, 'DO 环境 Turnstile 验证失败 403');
+    tsOk = true;
+    const goodTs = await call(envT, '/api/letters', {
+      method: 'POST', body: { payload: letterPayload(), enc: 0, expires: '30d', theme: 'leaves', turnstileToken: 'good' },
+    });
+    await eq(goodTs.status, 200, 'Turnstile 失败不消耗 DO 创建额度');
+    const overTs = await call(envT, '/api/letters', {
+      method: 'POST', body: { payload: letterPayload(), enc: 0, expires: '30d', theme: 'leaves', turnstileToken: 'good' },
+    });
+    await eq(overTs.status, 429, 'DO 创建额度用尽后应 429');
+  } finally { globalThis.fetch = realFetch; }
+
+  // 2) 打开次数：并发打开“只看一次”严格只成功一次
+  const fakeO = new FakeCounters();
+  const envO = makeEnv({ RATE_LIMIT: '500', COUNTERS: fakeO });
+  const once = await create(envO, { m: '原子计数只看一次。' }, { maxViews: 1 });
+  const oid = once.data.id;
+  const opened = await Promise.all([1, 2, 3].map(() => call(envO, '/api/letters/' + oid + '/opened', { method: 'POST' })));
+  const oStatus = opened.map(r => r.status).sort();
+  ok(oStatus.filter(x => x === 200).length === 1 && oStatus.filter(x => x === 410).length === 2,
+    'DO 并发打开严格只有一次成功', JSON.stringify(oStatus));
+  const win = opened.find(r => r.status === 200);
+  await eq((await win.json()).views, 1, 'DO 返回原子计数 1');
+  await eq(Number(await envO.LETTERS.get('views:' + oid)) || 0, 1, 'DO 计数镜像写回 KV');
+  await eq(fakeO.stores.get('view:' + oid).get('views').v, 1, 'DO 内部状态为 1');
+  const afterLimit = await call(envO, '/api/letters/' + oid);
+  await eq(afterLimit.status, 410, 'DO 计数满后 GET 返回 410');
+  const manage = await call(envO, '/api/letters/' + oid + '/manage', { method: 'POST', body: { key: once.data.key } });
+  await eq((await manage.json()).views, 1, '管理接口读取 DO 原子次数');
+
+  // 旧信已有 KV 次数时，DO 以较大值为基数继续严格递增
+  const legacy = await create(envO, { m: '旧次数迁移。' }, { maxViews: 3 });
+  const lid = legacy.data.id;
+  await envO.LETTERS.put('views:' + lid, '2');
+  const third = await call(envO, '/api/letters/' + lid + '/opened', { method: 'POST' });
+  await eq(third.status, 200, '旧次数基数下第三次打开成功');
+  await eq((await third.json()).views, 3, 'DO 继承旧 KV 次数后递增到 3');
+  const fourth = await call(envO, '/api/letters/' + lid);
+  await eq(fourth.status, 410, '旧次数基数达到上限后 GET 410');
+
+  // 统计口径：配置 DO 时不再标记近似值
+  const adminDo = await adminEnv({ COUNTERS: fakeO });
+  const { cookie } = await loginAdmin(adminDo);
+  const stats = await (await call(adminDo, '/admin/api/stats', { headers: adminHeaders(cookie) })).json();
+  await eq(stats.viewsApproximate, false, '配置 DO 时统计标记 viewsApproximate=false');
+  await eq(stats.counters, true, '统计标记 counters=true');
+
+  // 3) 照片结构收紧：IDAT 被篡改、WebP RIFF 长度不符都要拒绝
+  const tamperedPng = (() => {
+    const [head, b64] = PHOTO120.split(',');
+    const buf = Buffer.from(b64, 'base64');
+    const i = buf.indexOf(Buffer.from('IDAT'));
+    buf[i + 8] ^= 0x5a;
+    return head + ',' + buf.toString('base64');
+  })();
+  const badPngRes = await create(envO, { p: tamperedPng });
+  await eq(badPngRes.res.status, 400, 'PNG 校验和被篡改应 400');
+  const tamperedWebp = (() => {
+    const [head, b64] = PHOTO_WEBP.split(',');
+    const buf = Buffer.from(b64, 'base64');
+    buf[4] = (buf[4] + 20) & 0xff;
+    return head + ',' + buf.toString('base64');
+  })();
+  const badWebpRes = await create(envO, { p: tamperedWebp });
+  await eq(badWebpRes.res.status, 400, 'WebP RIFF 长度不符应 400');
+  const goodPhoto = await create(envO, { p: PHOTO120 });
+  await eq(goodPhoto.res.status, 200, '结构完整的 120×160 PNG 仍通过');
+
+  // 4) robots.txt：静态规则、允许短链抓取预览、禁止后台与管理接口
+  const robotsTxt = readFileSync(new URL('../robots.txt', import.meta.url), 'utf8');
+  const envR = makeEnv({
+    ASSETS: {
+      async fetch(input) {
+        const u = new URL(String(input));
+        if (u.pathname === '/robots.txt') return new Response(robotsTxt, { status: 200, headers: { 'content-type': 'text/plain' } });
+        return new Response(HTML, { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } });
+      },
+    },
+  });
+  const rb = await call(envR, '/robots.txt');
+  await eq(rb.status, 200, 'GET /robots.txt 应 200');
+  ok((rb.headers.get('content-type') || '').startsWith('text/plain'), 'robots.txt 应为 text/plain');
+  ok((rb.headers.get('cache-control') || '').includes('max-age=3600'), 'robots.txt 缓存头');
+  const rbText = await rb.text();
+  ok(rbText.includes('Allow: /s/') && rbText.includes('Disallow: /admin') &&
+    rbText.includes('Disallow: /m/') && rbText.includes('Disallow: /api/'), 'robots.txt 规则完整');
+  await eq((await call(envR, '/robots.txt', { method: 'POST' })).status, 405, 'POST /robots.txt 应 405');
+
+  // 5) 前端草稿、表单语义与 PWA 快捷方式静态断言
+  const appSrc = readFileSync(new URL('../js/app.js', import.meta.url), 'utf8');
+  const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  const privacy = readFileSync(new URL('../privacy.html', import.meta.url), 'utf8');
+  const manifest = JSON.parse(readFileSync(new URL('../manifest.webmanifest', import.meta.url), 'utf8'));
+  ok(appSrc.includes("DRAFT_KEY = 'shuxin-draft-v1'") && appSrc.includes('sessionStorage.setItem(DRAFT_KEY') &&
+    appSrc.includes('sessionStorage.removeItem(DRAFT_KEY)'), '前端缺少 sessionStorage 草稿读写与清理');
+  ok(appSrc.includes('function draftPayload') && appSrc.includes('if (pass)') && appSrc.includes('enc: 1, theme: state.theme'),
+    '加密草稿应只保留封面与选项');
+  ok(appSrc.includes("window.addEventListener('beforeunload'") && appSrc.includes('function hasUnsavedWork'),
+    '缺少未发送内容离开提示');
+  ok(html.includes('name="username" autocomplete="username"') && (html.match(/name="username"/g) || []).length >= 2,
+    '分享密码与锁信表单应各有一个隐藏用户名字段');
+  ok(html.includes('id="preLinkMeta"') && appSrc.includes('estimateFallbackLinkLength') && appSrc.includes('updatePreLinkHint'),
+    '缺少长链接降级提前估算提示');
+  ok(manifest.shortcuts && manifest.shortcuts.some(x => x.url === '/?write=1'),
+    'manifest 缺少“写一封”快捷方式');
+  ok(appSrc.includes("history.replaceState") && appSrc.includes("get('write') === '1'"),
+    '前端缺少写一封快捷入口处理');
+  ok(privacy.includes('sessionStorage') && privacy.includes('Durable Object') && privacy.includes('原子计数'),
+    '隐私页需同步本地草稿与原子计数口径');
+}
+
 /* ---------- 跑 ---------- */
 const suites = [
   ['有效期白名单', testExpires],
@@ -1691,6 +1866,7 @@ const suites = [
   ['第三轮打磨：照片白名单/加密字段/名称规范化/并发打开/稀疏分页/后台撤回', testRound3Polish],
   ['第四轮：Turnstile 人机验证（配置/校验/失败不计额/CSP）', testRound4Turnstile],
   ['第五轮：索引计数同步/缺键筛选/过期残片/表单与语义', testRound5IndexAndSemantics],
+  ['第七轮：Durable Object 原子计数/照片结构/robots/草稿与 PWA', testRound7CountersDraftPwa],
 ];
 
 for (const [name, fn] of suites) {

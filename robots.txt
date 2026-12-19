@@ -1,0 +1,9 @@
+# 见信如树：允许首页、隐私说明和分享短链被抓取（生成聊天预览用），
+# 后台、管理链接和接口一律不允许抓取。
+User-agent: *
+Allow: /
+Allow: /s/
+Disallow: /admin
+Disallow: /admin/
+Disallow: /m/
+Disallow: /api/
