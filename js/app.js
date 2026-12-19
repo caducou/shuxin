@@ -1,5 +1,5 @@
-import { CARD, byId, paintCover, paintSwatch, paintPaper, pixelatePhoto } from './art.js?v=43';
-import { Fx, clamp, lerp } from './tree.js?v=43';
+import { CARD, byId, paintCover, paintSwatch, paintPaper, pixelatePhoto } from './art.js?v=44';
+import { Fx, clamp, lerp } from './tree.js?v=44';
 
 const $ = s => document.querySelector(s);
 const app = $('#app');
@@ -2342,7 +2342,53 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden && draftTimer && state.mode === 'compose' && !state.remote) saveDraft();
 });
 
-/* 顶部字标右侧的一句一言（hitokoto.cn 公开接口）：纯装饰，请求失败就保持空白，不阻塞启动 */
+/* 顶部字标右侧的一句一言（hitokoto.cn 公开接口）：纯装饰，请求失败就保持空白，不阻塞启动。
+   短句放得下就静态显示；超出可用宽度时复制一份首尾相接，匀速向左循环滚动。 */
+let wordmarkQuoteText = '';
+let wordmarkQuoteRaf = 0;
+
+function fitWordmarkQuote() {
+  const box = document.getElementById('wordmarkQuote');
+  if (!box) return;
+  box.classList.remove('is-scrolling');
+  box.style.removeProperty('--marquee-distance');
+  box.style.removeProperty('--marquee-dur');
+  box.style.removeProperty('--marquee-gap');
+  if (!wordmarkQuoteText) { box.textContent = ''; return; }
+  // 先按纯文本测量：放得下就沿用普通省略号，不滚动
+  box.textContent = wordmarkQuoteText;
+  const avail = box.clientWidth;
+  const full = box.scrollWidth;
+  if (!avail || full <= avail + 0.5) return;
+  // 减少动态效果模式下保持静态省略号，不做循环滚动
+  if (typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  box.textContent = '';
+  const track = document.createElement('span');
+  track.className = 'wordmark-quote-track';
+  for (let i = 0; i < 2; i++) {
+    const item = document.createElement('span');
+    item.className = 'wordmark-quote-text';
+    item.textContent = wordmarkQuoteText;
+    track.appendChild(item);
+  }
+  box.appendChild(track);
+  const itemW = track.firstElementChild.getBoundingClientRect().width || full;
+  const gap = Math.round(Math.max(32, Math.min(72, avail * 0.16)));
+  const distance = itemW + gap;
+  box.style.setProperty('--marquee-gap', gap + 'px');
+  box.style.setProperty('--marquee-distance', distance.toFixed(1) + 'px');
+  // 约 26px/s 的匀速，太短的距离也给足 6 秒，避免文字一闪而过
+  box.style.setProperty('--marquee-dur', Math.max(6, distance / 26).toFixed(2) + 's');
+  box.classList.add('is-scrolling');
+}
+
+function scheduleFitWordmarkQuote() {
+  if (wordmarkQuoteRaf) return;
+  const raf = window.requestAnimationFrame || (fn => setTimeout(fn, 16));
+  wordmarkQuoteRaf = raf(() => { wordmarkQuoteRaf = 0; fitWordmarkQuote(); });
+}
+window.addEventListener('resize', scheduleFitWordmarkQuote);
+
 async function loadWordmarkQuote() {
   const box = document.getElementById('wordmarkQuote');
   if (!box || typeof fetch !== 'function') return;
@@ -2360,9 +2406,12 @@ async function loadWordmarkQuote() {
     const raw = data && typeof data.hitokoto === 'string' ? data.hitokoto : '';
     const text = normalizeBody(raw).replace(/\s+/g, ' ').trim();
     if (!text) return;
-    box.textContent = text;
+    wordmarkQuoteText = text;
     const title = box.parentElement;
     if (title) title.classList.add('has-quote');
+    fitWordmarkQuote();
+    // 像素字体加载完宽度可能变化，再量一次；窗口尺寸变化由上面的 resize 处理
+    if (document.fonts && document.fonts.ready) document.fonts.ready.then(scheduleFitWordmarkQuote).catch(() => { });
   } catch { }
   finally { if (timer) clearTimeout(timer); }
 }

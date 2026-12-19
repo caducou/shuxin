@@ -189,6 +189,10 @@ ok(/\.wordmark-sep\{/.test(read('style.css')) && /\.wordmark-quote\{/.test(read(
   '首页字标竖线/一言缺少样式');
 ok(app.includes('https://v1.hitokoto.cn/?encode=json') && app.includes('function loadWordmarkQuote') && app.includes('has-quote'),
   '前端缺少一言加载逻辑');
+ok(app.includes('function fitWordmarkQuote') && app.includes('is-scrolling') && app.includes('--marquee-distance') &&
+  read('style.css').includes('@keyframes wordmark-marquee') && read('style.css').includes('.wordmark-quote.is-scrolling'),
+  '过长一言缺少自动循环滚动');
+ok(app.includes("matchMedia('(prefers-reduced-motion: reduce)')") && read('style.css').includes('.wordmark-quote.is-scrolling .wordmark-quote-track{animation:none!important'), '一言跑马灯未处理减少动态效果');
 ok(read('privacy.html').includes('v1.hitokoto.cn') && read('privacy.html').includes('一言'), '隐私说明缺少一言接口披露');
 ok(/^TURNSTILE_SITE_KEY\s*=\s*"0x4AAAAA/m.test(read('wrangler.toml')), 'wrangler.toml 缺少 TURNSTILE_SITE_KEY');
 ok(!/^\s*TURNSTILE_SECRET\s*=/m.test(read('wrangler.toml')), 'TURNSTILE_SECRET 不应明文写入 wrangler.toml');

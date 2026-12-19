@@ -87,6 +87,27 @@ body::after{
   color:rgba(38,40,44,.34);
   opacity:0;transition:opacity var(--dur-slow) var(--ease-soft);
 }
+.wordmark-quote.is-scrolling{
+  text-overflow:clip;
+  -webkit-mask-image:linear-gradient(90deg,#000 0,#000 calc(100% - 12px),transparent 100%);
+  mask-image:linear-gradient(90deg,#000 0,#000 calc(100% - 12px),transparent 100%);
+}
+.wordmark-quote-track{display:inline-flex;align-items:center;white-space:nowrap;will-change:transform}
+.wordmark-quote.is-scrolling .wordmark-quote-track{
+  animation:wordmark-marquee var(--marquee-dur,12s) linear infinite;
+}
+.wordmark-quote.is-scrolling .wordmark-quote-text + .wordmark-quote-text{
+  margin-left:var(--marquee-gap,48px);
+}
+/* 两份相同文本首尾相接，滚过「文本宽 + 间距」后正好回到起点，循环无缝 */
+@keyframes wordmark-marquee{
+  from{transform:translate3d(0,0,0)}
+  to{transform:translate3d(calc(-1 * var(--marquee-distance,0px)),0,0)}
+}
+.app[data-phase="tree"] .wordmark-quote-track{animation-play-state:paused}
+@media (prefers-reduced-motion:reduce){
+  .wordmark-quote.is-scrolling .wordmark-quote-track{animation:none!important;transform:none!important}
+}
 .wordmark.has-quote .wordmark-sep,
 .wordmark.has-quote .wordmark-quote{opacity:1}
 .privacy-link{
