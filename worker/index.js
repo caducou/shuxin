@@ -33,7 +33,7 @@ const HSTS = 'max-age=31536000; includeSubDomains';
 const PUBLIC_CSP =
   "default-src 'self'; script-src 'self' https://static.cloudflareinsights.com https://challenges.cloudflare.com; " +
   "style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; " +
-  "connect-src 'self' https://cloudflareinsights.com https://challenges.cloudflare.com; " +
+  "connect-src 'self' https://cloudflareinsights.com https://challenges.cloudflare.com https://v1.hitokoto.cn; " +
   "frame-src https://challenges.cloudflare.com; manifest-src 'self'; " +
   "worker-src 'self'; media-src 'self' blob:; base-uri 'self'; form-action 'self'; frame-ancestors 'self'";
 
@@ -2674,7 +2674,7 @@ function managePage(id) {
   <button class="ghost" id="back">回到首页</button>
   <p class="msg" id="msg" role="status"></p>
 </div>
-<script src="/js/manage.js?v=42"></script>
+<script src="/js/manage.js?v=43"></script>
 </body></html>`;
   return new Response(html, {
     headers: {

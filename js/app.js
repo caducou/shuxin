@@ -1,5 +1,5 @@
-import { CARD, byId, paintCover, paintSwatch, paintPaper, pixelatePhoto } from './art.js?v=42';
-import { Fx, clamp, lerp } from './tree.js?v=42';
+import { CARD, byId, paintCover, paintSwatch, paintPaper, pixelatePhoto } from './art.js?v=43';
+import { Fx, clamp, lerp } from './tree.js?v=43';
 
 const $ = s => document.querySelector(s);
 const app = $('#app');
@@ -2342,6 +2342,31 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden && draftTimer && state.mode === 'compose' && !state.remote) saveDraft();
 });
 
+/* 顶部字标右侧的一句一言（hitokoto.cn 公开接口）：纯装饰，请求失败就保持空白，不阻塞启动 */
+async function loadWordmarkQuote() {
+  const box = document.getElementById('wordmarkQuote');
+  if (!box || typeof fetch !== 'function') return;
+  const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+  const timer = ctrl ? setTimeout(() => { try { ctrl.abort(); } catch { } }, 6000) : 0;
+  try {
+    const res = await fetch('https://v1.hitokoto.cn/?encode=json&charset=utf-8&max_length=32', {
+      signal: ctrl ? ctrl.signal : undefined,
+      credentials: 'omit',
+      referrerPolicy: 'no-referrer',
+      cache: 'no-store',
+    });
+    if (!res.ok) return;
+    const data = await res.json();
+    const raw = data && typeof data.hitokoto === 'string' ? data.hitokoto : '';
+    const text = normalizeBody(raw).replace(/\s+/g, ' ').trim();
+    if (!text) return;
+    box.textContent = text;
+    const title = box.parentElement;
+    if (title) title.classList.add('has-quote');
+  } catch { }
+  finally { if (timer) clearTimeout(timer); }
+}
+
 /* 启动 */
 function markBooted() {
   document.documentElement.dataset.booted = '1';
@@ -2351,6 +2376,7 @@ function markBooted() {
 }
 
 loadConfig();
+loadWordmarkQuote();
 
 (async function boot() {
   // 二次打开走本地缓存，字体（几百 KB）不用再下一次

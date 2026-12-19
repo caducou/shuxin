@@ -181,7 +181,15 @@ ok(app.includes('function openVerify') && app.includes('turnstileToken') && app.
 ok(worker.includes('function turnstileSettings') && worker.includes('async function verifyTurnstile') && worker.includes('TURNSTILE_SITE_KEY'), 'Worker 缺少 Turnstile 校验');
 ok(worker.includes("p === '/api/config'") && worker.includes('turnstile_required') && worker.includes('turnstile_unavailable'), 'Worker 缺少配置接口或 Turnstile 错误码');
 ok(/Content-Security-Policy:[^\n]*https:\/\/challenges\.cloudflare\.com/.test(headers) && /frame-src https:\/\/challenges\.cloudflare\.com/.test(headers), '_headers 的 CSP 未放行 Turnstile');
-ok(worker.includes('frame-src https://challenges.cloudflare.com') && worker.includes("connect-src 'self' https://cloudflareinsights.com https://challenges.cloudflare.com"), 'Worker 兜底 CSP 未放行 Turnstile');
+ok(worker.includes('frame-src https://challenges.cloudflare.com') && worker.includes("connect-src 'self' https://cloudflareinsights.com https://challenges.cloudflare.com https://v1.hitokoto.cn"), 'Worker 兜底 CSP 未放行 Turnstile/一言');
+ok(/connect-src[^;]*https:\/\/v1\.hitokoto\.cn/.test(headers), '_headers 的 CSP 未放行一言接口');
+ok(html.includes('id="wordmarkQuote"') && html.includes('class="wordmark-sep"') && html.includes('见信如树'),
+  '首页字标右侧缺少竖线与一言容器');
+ok(/\.wordmark-sep\{/.test(read('style.css')) && /\.wordmark-quote\{/.test(read('style.css')) && /\.wordmark\.has-quote/.test(read('style.css')),
+  '首页字标竖线/一言缺少样式');
+ok(app.includes('https://v1.hitokoto.cn/?encode=json') && app.includes('function loadWordmarkQuote') && app.includes('has-quote'),
+  '前端缺少一言加载逻辑');
+ok(read('privacy.html').includes('v1.hitokoto.cn') && read('privacy.html').includes('一言'), '隐私说明缺少一言接口披露');
 ok(/^TURNSTILE_SITE_KEY\s*=\s*"0x4AAAAA/m.test(read('wrangler.toml')), 'wrangler.toml 缺少 TURNSTILE_SITE_KEY');
 ok(!/^\s*TURNSTILE_SECRET\s*=/m.test(read('wrangler.toml')), 'TURNSTILE_SECRET 不应明文写入 wrangler.toml');
 ok(tests.includes('缺 Turnstile token 应 403') && tests.includes('action 不匹配应 403') && tests.includes('验证失败的 token 应 403') && tests.includes('siteverify 上游错误应 503'), 'worker/test.mjs 缺少 Turnstile 用例');

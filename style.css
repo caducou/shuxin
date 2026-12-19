@@ -65,11 +65,30 @@ body::after{
   position:absolute;z-index:6;pointer-events:none;
   top:max(12px,env(safe-area-inset-top));
   left:max(18px,env(safe-area-inset-left));
+  right:calc(max(12px,env(safe-area-inset-right)) + 42px);
+  display:flex;align-items:center;
   font-size:13px;font-weight:400;line-height:1.4;
-  letter-spacing:.22em;text-indent:.22em;
   color:rgba(38,40,44,.42);
   transition:opacity var(--dur-normal) var(--ease-soft);
 }
+.wordmark-name{
+  flex:none;padding-left:.22em;letter-spacing:.22em;
+  white-space:nowrap;
+}
+/* 字标右侧一道细竖线 + 一言短句；短句加载成功前不占可见空间 */
+.wordmark-sep{
+  flex:none;width:1px;height:10px;margin:0 9px 0 2px;
+  background:rgba(38,40,44,.24);
+  opacity:0;transition:opacity var(--dur-normal) var(--ease-soft);
+}
+.wordmark-quote{
+  min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;
+  font-size:.88em;letter-spacing:.06em;
+  color:rgba(38,40,44,.34);
+  opacity:0;transition:opacity var(--dur-slow) var(--ease-soft);
+}
+.wordmark.has-quote .wordmark-sep,
+.wordmark.has-quote .wordmark-quote{opacity:1}
 .privacy-link{
   position:absolute;z-index:5;
   left:max(18px,env(safe-area-inset-left));
