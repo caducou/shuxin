@@ -574,7 +574,8 @@ export function adminPage(nonce) {
     var idxText = idx.available === false
       ? '索引快照未生成（打开一次总览后生成）'
       : '索引 metadata 最大 ' + (Number(idx.metaMaxBytes) || 0) + '/' + (Number(idx.metaBudget) || 1024) + ' 字节' +
-        (idx.metaMaxId ? '（记录 ' + idx.metaMaxId + '）' : '') + (idx.truncated ? ' · 扫描已截断' : '');
+        (idx.metaMaxId ? '（记录 ' + idx.metaMaxId + '）' : '') + (idx.truncated ? ' · 扫描已截断' : '') +
+        (idx.letterCount ? ' · 已扫描约 ' + idx.letterCount + ' 封' : '');
     meta.textContent = [
       tsText, cText, idxText,
       '清理队列 ' + ((h.purge && h.purge.pending) || 0) + ' 项',
@@ -1291,7 +1292,7 @@ export function adminPage(nonce) {
   $('#exportCancel').addEventListener('click', function(){
     if (!exporting || !exportAc) return;
     exportCancelled = true;
-    try { exportAc.abort(); } catch (e) { }
+    try { exportAc.abort(); } catch { /* ignore */ }
     say('batchMsg', '正在取消导出…');
   });
 
@@ -1372,7 +1373,7 @@ export function adminPage(nonce) {
   /* ---------- 会话到期提醒与重新登录前备注保护 ---------- */
   var lastSessionRemaining = null;
   function clearPendingNote(){
-    try { sessionStorage.removeItem('shuxin-admin-pending-v1'); } catch (e) { }
+    try { sessionStorage.removeItem('shuxin-admin-pending-v1'); } catch { /* ignore */ }
   }
   function savePendingNote(){
     try {
@@ -1382,7 +1383,7 @@ export function adminPage(nonce) {
       sessionStorage.setItem('shuxin-admin-pending-v1', JSON.stringify({
         detailId: state.detailId, note: val.slice(0, 1000), savedAt: Date.now()
       }));
-    } catch (e) { }
+    } catch { /* ignore */ }
   }
   function updateSessionWarn(remainingSec){
     var rem = Number(remainingSec);
@@ -1405,7 +1406,7 @@ export function adminPage(nonce) {
       if (!d) return;
       var rem = d.remainingSec != null ? Number(d.remainingSec) : (d.expiresAt ? Number(d.expiresAt) - Math.floor(Date.now() / 1000) : NaN);
       updateSessionWarn(rem);
-    }).catch(function(){ });
+    }).catch(function(){ /* ignore */ });
   }
   $('#reloginBtn').addEventListener('click', function(){
     savePendingNote();
@@ -1421,7 +1422,7 @@ export function adminPage(nonce) {
     var p = null;
     try { p = JSON.parse(raw); } catch (e) { p = null; }
     if (!p || typeof p.detailId !== 'string' || !/^[a-z0-9]{6,16}$/.test(p.detailId)) {
-      try { sessionStorage.removeItem('shuxin-admin-pending-v1'); } catch (e) { }
+      try { sessionStorage.removeItem('shuxin-admin-pending-v1'); } catch { /* ignore */ }
       return;
     }
     setTimeout(function(){
@@ -1431,7 +1432,7 @@ export function adminPage(nonce) {
           say('detailMsg', '已恢复重新登录前未保存的备注，请确认后再保存。');
         }
         clearPendingNote();
-      }).catch(function(){ });
+      }).catch(function(){ /* ignore */ });
     }, 350);
   }
 

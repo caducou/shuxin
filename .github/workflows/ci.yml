@@ -4,6 +4,9 @@ on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -21,6 +24,9 @@ jobs:
 
       - name: Install dependencies
         run: npm ci --no-audit --no-fund
+
+      - name: Lint Worker and frontend
+        run: npm run lint
 
       - name: Worker tests
         run: npm test
@@ -48,10 +54,9 @@ jobs:
           cache: npm
       - name: Install dependencies
         run: npm ci --no-audit --no-fund
-      # Playwright 不在常规依赖里（安装包较大），CI 按需装固定版本浏览器做核心流程冒烟
-      - name: Install Playwright and Chromium
-        run: |
-          npm install --no-save @playwright/test@1.49.1
-          npx playwright install --with-deps chromium
-      - name: Run core browser tests
+      # @playwright/test 已锁定在 package.json / package-lock.json 的 devDependencies，
+      # CI 只安装对应版本的 Chromium，避免 --no-save 漂移到未锁定版本。
+      - name: Install Chromium for locked Playwright
+        run: npx playwright install --with-deps chromium
+      - name: Run browser tests
         run: npx playwright test

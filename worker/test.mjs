@@ -115,7 +115,7 @@ function makeEnv(over = {}) {
 
 const pending = [];
 const ctx = {
-  waitUntil(p) { pending.push(Promise.resolve(p).catch(() => { })); },
+  waitUntil(p) { pending.push(Promise.resolve(p).catch(() => { /* ignore */ })); },
 };
 async function flushCtx() {
   while (pending.length) {
@@ -125,16 +125,19 @@ async function flushCtx() {
 }
 const BASE = 'https://shuxin.test';
 
-async function call(env, path, { method = 'GET', body, headers } = {}) {
+async function callAt(base, env, path, { method = 'GET', body, headers } = {}) {
   const init = { method, headers: { ...(headers || {}) } };
   if (body !== undefined) {
     init.headers['content-type'] = 'application/json';
     init.body = JSON.stringify(body);
   }
-  const res = await worker.fetch(new Request(BASE + path, init), env, ctx);
+  const res = await worker.fetch(new Request(base + path, init), env, ctx);
   // 等后台任务（旧信补索引等）跑完，测试里保持确定性
   await flushCtx();
   return res;
+}
+async function call(env, path, opts = {}) {
+  return callAt(BASE, env, path, opts);
 }
 
 const PHOTO120 = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAHgAAACgCAIAAABIaz/HAAABy0lEQVR42u3UsXECAAwEQXBZjKswGS1Qj1tw5p6cMe6CDoCRXkrYj6Xkgj1+fp1+v38OD3e+Xtw0b47/t7+Dze9DAqHfI/T5enn67Ob1G0ajQ2jrhubp3A2j0SG0VULzdOeG0egQ2pKhmZu9YTQ6hLZuaJ7O3TAaHUJbJTRPd24YjQ6hLRmaudkbRqNDaOuG5uncDaPRIbRVQvN054bR6BDakqGZm71hNDqEtm5ons7dMBodQlslNE93bhiNDqEtGZq52RtGo0No64bm6dwNo9EhtFVC83TnhtHoENqSoZmbvWE0OoS2bmiezt0wGh1CWyU0T3duGI0OoS0ZmrnZG0ajQ2jrhubp3A2j0SG0VULzdOeG0egQ2pKhmZu9YTQ6hLZuaJ7O3TAaHUJbJTRPd24YjQ6hLRmaudkbRqNDaOuG5uncDaPRIbRVQvN054bR6BDakqGZm71hNDqEtm5ons7dMBodQlslNE93bhiNDqEtGZq52RtGo0No64bm6dwNo9EhtFVC83TnhtHoENqSoZmbvWE0OoS2bmiezt0wGh1CWyU0T3duGI0OoS0ZmrnZG0ajQ2jrhubp3A2j0SG0VULzdOeG0egQ2gq7A4zDNPbXOEqSAAAAAElFTkSuQmCC';
@@ -1655,6 +1658,7 @@ async function testRound4Turnstile() {
     const csp = home.headers.get('content-security-policy') || '';
     ok(csp.includes('https://challenges.cloudflare.com'), 'CSP 未放行 Cloudflare Turnstile');
   } finally {
+    // eslint-disable-next-line require-atomic-updates -- 测试结束恢复原始 fetch
     globalThis.fetch = realFetch;
   }
 }
@@ -1743,7 +1747,10 @@ async function testRound7CountersDraftPwa() {
       method: 'POST', body: { payload: letterPayload(), enc: 0, expires: '30d', theme: 'leaves', turnstileToken: 'good' },
     });
     await eq(overTs.status, 429, 'DO 创建额度用尽后应 429');
-  } finally { globalThis.fetch = realFetch; }
+  } finally {
+    // eslint-disable-next-line require-atomic-updates -- 测试结束恢复原始 fetch
+    globalThis.fetch = realFetch;
+  }
 
   // 2) 打开次数：并发打开“只看一次”严格只成功一次
   const fakeO = new FakeCounters();
@@ -1982,7 +1989,10 @@ async function testRound8ConsistencyAndResilience() {
       body: { payload: letterPayload(), enc: 0, expires: '30d', theme: 'leaves', turnstileToken: 'bad' },
     });
     await eq(tsBad.status, 403, 'Turnstile 失败应 403');
-  } finally { globalThis.fetch = realFetch; }
+  } finally {
+    // eslint-disable-next-line require-atomic-updates -- 测试结束恢复原始 fetch
+    globalThis.fetch = realFetch;
+  }
   ok(Number(await envTs.LETTERS.get('metric:err:' + today + ':create.turnstile_failed')) === 1,
     'Turnstile 失败应记录分类指标');
 
@@ -2380,7 +2390,7 @@ async function testRound10ReviewTier1() {
   const health = await call(envH, '/api/health');
   await eq(health.status, 200, '/api/health 应 200');
   const hj = await health.json();
-  ok(hj.ok === true && hj.kv === true && String(hj.version) === '51', '健康检查返回 ok/kv/version');
+  ok(hj.ok === true && hj.kv === true && String(hj.version) === '52', '健康检查返回 ok/kv/version');
   ok((await call(envH, '/api/health', { method: 'POST' })).status === 405, '/api/health 仅允许 GET');
   const offEnv = makeEnv();
   offEnv.LETTERS.get = async () => { throw new Error('kv down'); };
@@ -2629,7 +2639,7 @@ async function testRound13ReviewOps() {
 
   // 5) 运行健康：Turnstile 未启用/DO/索引/错误指标/清理队列，以及配置接口字段
   const cfg = await (await call(env, '/api/config')).json();
-  ok(cfg.counters === true && cfg.version === '51', '/api/config 应返回计数模块状态与版本');
+  ok(cfg.counters === true && cfg.version === '52', '/api/config 应返回计数模块状态与版本');
   await eq((await call(env, '/admin/api/health')).status, 401, '健康接口需管理员登录');
   await env.LETTERS.put('metric:client:' + day + ':unlock_failed', '60', { expirationTtl: 600 });
   const st = await (await call(env, '/admin/api/stats', { headers: H })).json();
@@ -2688,18 +2698,114 @@ async function testRound13ReviewOps() {
     appSrc.includes("reportClientError('unlock_failed')") && appSrc.includes("reportClientError('font_failed')") &&
     appSrc.includes("reportClientError('sw_updated')") && appSrc.includes("reportClientError('counters_degraded')") &&
     appSrc.includes("reportClientError('offline_start')"), '前端错误可观测性代码不完整');
-  ok(appSrc.includes('function ensureFx') && appSrc.includes("import('./tree.js?v=51')") &&
+  ok(appSrc.includes('function ensureFx') && appSrc.includes("import('./tree.js?v=52')") &&
     appSrc.includes('function scheduleTreeLoad') && !html.includes('js/tree.js?v='),
     'tree.js 应改为按需动态加载且不在首页预加载');
   ok(css.includes('@media (min-width:640px) and (min-height:900px)') && css.includes('.card-box{top:50%}') &&
     css.includes('.read-dock{bottom:max(96px'), '高屏桌面阅读纵向节奏未进一步收紧');
   ok(html.includes('id="updateBar"') && html.includes('id="updateBtn"') && css.includes('.update-bar{') &&
     appSrc.includes("reg.addEventListener('updatefound'") && swSrc.includes('OFFLINE_HTML') &&
-    swSrc.includes('shuxin-v36') && swSrc.includes("statusText: 'offline'"), 'SW 离线降级/新版本提示条不完整');
+    swSrc.includes('shuxin-v37') && swSrc.includes("statusText: 'offline'"), 'SW 离线降级/新版本提示条不完整');
   ok(adminSrc.includes('id="healthCard"') && adminSrc.includes('id="healthRefresh"') &&
     adminSrc.includes('function renderHealth') && adminSrc.includes('当前未启用 Turnstile') &&
     adminSrc.includes('indexMetaMaxId') && adminSrc.includes('clientErrors'), '后台缺少运行健康视图');
   ok(privacy.includes('短代码计数') && privacy.includes('sessionStorage'), '隐私说明应同步客户端上报告知与一言缓存');
+}
+
+/* ---------- 第十四轮：仓库工程与 CI / 预览保护 / 扩容阈值 / 灾备演练 ---------- */
+async function testRound14EngineeringAndDr() {
+  // 1) 预览环境（*.workers.dev 或 PREVIEW_READONLY=1）禁止所有写接口
+  const preview = await adminEnv({ PREVIEW_READONLY: '' });
+  const previewId = (await create(preview)).data.id;
+  const pvBase = 'https://pr-14-shuxin.example.workers.dev';
+  const blocked = [
+    ['POST /api/letters', '/api/letters', { method: 'POST', body: { payload: letterPayload(), enc: 0, expires: '30d', theme: 'leaves' } }],
+    ['POST /api/letters/:id/opened', '/api/letters/' + previewId + '/opened', { method: 'POST' }],
+    ['POST /api/letters/:id/revoke', '/api/letters/' + previewId + '/revoke', { method: 'POST', body: { key: 'x' } }],
+    ['POST /api/telemetry', '/api/telemetry', { method: 'POST', body: { events: [{ code: 'offline', n: 1 }] } }],
+    ['POST /admin/api/login', '/admin/api/login', { method: 'POST', body: { password: ADMIN_PASS } }],
+  ];
+  for (const [name, path, opts] of blocked) {
+    const r = await callAt(pvBase, preview, path, opts);
+    const d = await r.json().catch(() => ({}));
+    ok(r.status === 403 && d.error === 'preview_readonly' && r.headers.get('x-shuxin-preview') === 'readonly',
+      `预览环境应拒绝 ${name} 写入`, `${r.status} ${JSON.stringify(d)}`);
+  }
+  ok((await callAt(pvBase, preview, '/api/health')).status === 200, '预览环境仍允许只读健康检查');
+  ok((await callAt(pvBase, preview, '/api/config')).status === 200, '预览环境仍允许只读配置接口');
+  ok((await callAt(pvBase, preview, '/api/letters/' + previewId)).status === 200, '预览环境仍允许只读读取信件');
+  const prodBase = 'https://caducous.indevs.in';
+  ok((await callAt(prodBase, await adminEnv(), '/api/letters', {
+    method: 'POST', body: { payload: letterPayload(), enc: 0, expires: '30d', theme: 'leaves' },
+  })).status === 200, '生产自定义域仍允许创建');
+  ok((await callAt('http://127.0.0.1:8787', await adminEnv(), '/api/letters', {
+    method: 'POST', body: { payload: letterPayload(), enc: 0, expires: '30d', theme: 'leaves' },
+  })).status === 200, '本地开发地址仍允许创建');
+  const forced = await adminEnv({ PREVIEW_READONLY: '1' });
+  ok((await callAt(prodBase, forced, '/api/letters', {
+    method: 'POST', body: { payload: letterPayload(), enc: 0, expires: '30d', theme: 'leaves' },
+  })).status === 403, '显式 PREVIEW_READONLY=1 时生产域也只读');
+
+  // 2) 索引扩容阈值提示：扫描到约 4 万封时进入健康提醒
+  const scaleEnv = await adminEnv({ COUNTERS: new FakeCounters() });
+  const scaleLogin = await loginAdmin(scaleEnv);
+  await scaleEnv.LETTERS.put('admin:health:snapshot', JSON.stringify({
+    at: Math.floor(Date.now() / 1000),
+    indexMetaMaxBytes: 300,
+    indexMetaMaxId: 'scale000',
+    truncated: false,
+    scannedPages: 40,
+    pendingPurges: 0,
+    total: 40000,
+  }), { expirationTtl: 3600 });
+  const scaleHealth = await (await call(scaleEnv, '/admin/api/health', { headers: adminHeaders(scaleLogin.cookie) })).json();
+  ok(scaleHealth.issues.some(i => i.code === 'index_scale_near_limit') &&
+    scaleHealth.index.letterCount === 40000 && scaleHealth.index.scaleWarnAt === 40000,
+    '索引扫描接近 5 万条时应提示迁移 D1 / DO 有序索引');
+
+  // 3) KV 恢复 + DO 重置演练（内存模拟）：已存信件可读、打开次数以 KV 镜像为基数继续累加、
+  //    新发号不会撞上已存 ID、限流计数重置不影响已存信件
+  const source = await adminEnv({ COUNTERS: new FakeCounters() });
+  const made = await create(source, {}, { maxViews: undefined });
+  const oldId = made.data.id;
+  await call(source, '/api/letters/' + oldId + '/opened', { method: 'POST' });
+  await call(source, '/api/letters/' + oldId + '/opened', { method: 'POST' });
+  await eq(Number(await source.LETTERS.get('views:' + oldId)), 2, '演练前 KV 镜像打开次数应为 2');
+
+  const mirror = new Map();
+  for (const [k, v] of source.LETTERS.map) mirror.set(k, { value: v.value, metadata: v.metadata ? JSON.parse(JSON.stringify(v.metadata)) : null });
+
+  const restored = await adminEnv({ COUNTERS: new FakeCounters() });
+  for (const [k, v] of mirror) {
+    restored.LETTERS.map.set(k, { value: v.value, metadata: v.metadata });
+    const exp = source.LETTERS.expiry.get(k);
+    if (exp) restored.LETTERS.expiry.set(k, exp);
+  }
+  // DO 是全新的（FakeCounters 无任何历史），模拟灾难恢复后 DO 重置
+  const readBack = await call(restored, '/api/letters/' + oldId);
+  await eq(readBack.status, 200, 'KV 恢复 + DO 重置后旧短链仍可读取');
+  const readHead = JSON.parse(decodeURIComponent(readBack.headers.get('x-letter-meta')));
+  await eq(readHead.v, 2, '恢复后读取展示的打开次数以 KV 镜像为基数');
+
+  const afterOpen = await call(restored, '/api/letters/' + oldId + '/opened', { method: 'POST' });
+  await eq(afterOpen.status, 200, '恢复后打开上报应成功');
+  await eq(Number(await restored.LETTERS.get('views:' + oldId)), 3, 'DO 重置后打开次数从 KV 镜像 2 继续累加到 3');
+
+  const nextLetter = await create(restored, { m: '灾备演练后的新信' });
+  await eq(nextLetter.res.status, 200, '恢复后仍可正常创建新信');
+  ok(nextLetter.data.id !== oldId, 'DO 重置后新发号不应与已存信件 ID 相同');
+  await eq((await call(restored, '/api/letters/' + oldId)).status, 200, '新信写入后旧信仍然可读');
+  await eq((await call(restored, '/api/letters/' + nextLetter.data.id)).status, 200, '新信写入后新短链可读');
+
+  // 预览只读与灾备脚本/文档的静态结构断言
+  const appSrc = readFileSync(new URL('../public/js/app.js', import.meta.url), 'utf8');
+  const swSrc = readFileSync(new URL('../public/sw.js', import.meta.url), 'utf8');
+  const workerSrc = readFileSync(new URL('./index.js', import.meta.url), 'utf8');
+  ok(appSrc.includes('preview_readonly') && appSrc.includes("location.hostname === 'localhost'"),
+    '前端应展示预览只读提示并在 localhost 启用 SW');
+  ok(workerSrc.includes('function isPreviewHost') && workerSrc.includes('INDEX_SCALE_WARN') &&
+    workerSrc.includes('index_scale_near_limit'), 'Worker 缺少预览只读保护或扩容阈值提示');
+  ok(swSrc.includes('shuxin-v37'), 'SW 缓存版本应升级到 shuxin-v37');
 }
 
 /* ---------- 跑 ---------- */
@@ -2735,6 +2841,7 @@ const suites = [
   ['第十一轮：审查跟进（审计翻页/扫描上限标记/索引最近访问/元数据预算）', testRound11ReviewFollowups],
   ['第十二轮：体验报告（占位/字数遮挡/离开草稿/弹窗关闭/一言兜底/深色模式/主题名称/纵向节奏）', testRound12UxReview],
   ['第十三轮：运维健康/遥测/分类指标/照片与元数据加固/分享提示/缓存与按需加载', testRound13ReviewOps],
+  ['第十四轮：仓库工程与 CI / 预览只读 / 扩容阈值 / 灾备演练', testRound14EngineeringAndDr],
 ];
 
 for (const [name, fn] of suites) {

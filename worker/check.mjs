@@ -428,18 +428,67 @@ ok(admin13.includes('id="healthCard"') && admin13.includes('id="healthRefresh"')
   '后台缺少运行健康视图或 Turnstile 未启用提示');
 ok(html.includes('id="shareRisk"') && html.includes('id="updateBar"') && html.includes('id="updateBtn"') &&
   !html.includes('js/tree.js?v=') && app.includes('function ensureFx') &&
-  app.includes("import('./tree.js?v=51')") && app.includes('function scheduleTreeLoad'),
+  app.includes("import('./tree.js?v=52')") && app.includes('function scheduleTreeLoad'),
   '首页缺少分享前提示/更新条，或 tree.js 未改为按需加载');
 ok(app.includes('QUOTE_CACHE_KEY') && app.includes('readCachedQuote') && app.includes('flushTelemetry') &&
   app.includes("fetch('/api/telemetry'") && app.includes('updatefound') && app.includes('unlock_failed') &&
   app.includes('font_failed') && app.includes('long_link_fallback'), '前端缺少一言缓存/遥测/更新检测');
-ok(read('public/sw.js').includes('shuxin-v36') && read('public/sw.js').includes('OFFLINE_HTML') &&
+ok(read('public/sw.js').includes('shuxin-v37') && read('public/sw.js').includes('OFFLINE_HTML') &&
   read('public/sw.js').includes("statusText: 'offline'"), 'Service Worker 缺少离线降级');
 ok(read('privacy.html').includes('短代码计数') && read('privacy.html').includes('sessionStorage'),
   '隐私说明缺少客户端上报或一言缓存口径');
 ok(read('style.css').includes('@media (min-width:640px) and (min-height:900px)') &&
   read('style.css').includes('.app[data-mode="read"] .card-box{top:50%}') &&
   read('style.css').includes('.read-dock{bottom:max(96px'), '高屏桌面阅读纵向节奏未进一步收紧');
+
+// 第十四轮：仓库工程与 CI / 预览只读 / 备份与监控 / 扩容阈值 / 灾备演练
+let pkg14 = {};
+try { pkg14 = JSON.parse(read('package.json')); } catch { /* ignore */ }
+const dd = pkg14.devDependencies || {};
+ok(dd['@playwright/test'] && dd['@axe-core/playwright'] && dd.eslint,
+  'package.json 缺少 Playwright/axe/ESLint 开发依赖');
+const lock14 = read('package-lock.json');
+ok(lock14.includes('"node_modules/@playwright/test"') && lock14.includes('"node_modules/eslint"') &&
+  lock14.includes('"node_modules/@axe-core/playwright"'), 'package-lock.json 未锁定 Playwright/axe/ESLint');
+const ci14 = read('.github/workflows/ci.yml');
+ok(!ci14.includes('npm install --no-save @playwright') && ci14.includes('npm run lint') &&
+  ci14.includes('npx playwright test') && ci14.includes('contents: read') &&
+  ci14.includes('npx playwright install --with-deps chromium'),
+  'CI 缺少最小权限/ESLint/Playwright 安装，或仍在临时安装 Playwright');
+for (const wf of ['deploy.yml', 'rollback.yml', 'backup.yml', 'monitor.yml']) {
+  const src = read('.github/workflows/' + wf);
+  ok(src.includes('permissions:') && src.includes('contents: read'), `.github/workflows/${wf} 缺少最小权限`);
+}
+const pv14 = read('.github/workflows/preview.yml');
+ok(pv14.includes('pull-requests: write') && pv14.includes('contents: read') && pv14.includes('PREVIEW_READONLY:1'),
+  'preview.yml 缺少最小权限或预览只读变量');
+ok(existsSync(join(root, 'eslint.config.mjs')) && existsSync(join(root, 'playwright.config.mjs')) &&
+  existsSync(join(root, 'tests/e2e/flows.spec.mjs')) && existsSync(join(root, 'tests/e2e/a11y.spec.mjs')) &&
+  existsSync(join(root, 'tests/e2e/pwa.spec.mjs')) && existsSync(join(root, 'tests/e2e/visual.spec.mjs')) &&
+  existsSync(join(root, 'tests/e2e/turnstile-mock.mjs')) && existsSync(join(root, 'worker/monitor.mjs')),
+  '缺少第十四轮 ESLint/Playwright 配置或 E2E/监控脚本');
+ok(worker.includes('function isPreviewHost') && worker.includes('preview_readonly') &&
+  worker.includes('x-shuxin-preview') && worker.includes('PREVIEW_READONLY') && worker.includes('PRODUCTION_HOSTS'),
+  'Worker 缺少预览环境只读保护');
+ok(worker.includes('INDEX_SCALE_WARN') && worker.includes('index_scale_near_limit') && worker.includes('scaleWarnAt'),
+  'Worker 缺少 KV 索引扩容阈值');
+const tests14 = read('worker/test.mjs');
+ok(tests14.includes('preview_readonly') && tests14.includes('index_scale_near_limit') &&
+  tests14.includes('testRound14EngineeringAndDr'), 'worker/test.mjs 缺少第十四轮用例');
+ok(app.includes("app.dataset.ready = '1'") && app.includes('preview_readonly') &&
+  app.includes("location.hostname === '127.0.0.1'"), '前端缺少稳定态标记、预览只读提示或本地 SW 注册');
+const css14 = read('style.css');
+ok(css14.includes('transition:none!important') && /\.pass-entry\{[^}]*right:0/.test(css14),
+  '减少动效或 360px 溢出修复缺失');
+const backup14 = read('worker/backup.mjs');
+ok(backup14.includes('function prefixStats') && backup14.includes('prefixStats(items') &&
+  backup14.includes('--dry-run'), 'worker/backup.mjs 缺少 dry-run 分类统计或校验');
+ok(read('.github/workflows/backup.yml').includes('gpg') &&
+  read('.github/workflows/backup.yml').includes('AES256') &&
+  read('.github/workflows/monitor.yml').includes('node worker/monitor.mjs'),
+  '备份或监控 workflow 不完整');
+ok(read('README.md').includes('color-scheme: light dark') &&
+  !read('README.md').includes('并声明 `color-scheme: light`'), 'README 深色模式描述过期');
 
 if (fails.length) {
   console.error('自检失败：');

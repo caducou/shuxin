@@ -525,7 +525,9 @@ body::after{
 
 @media (prefers-reduced-motion:reduce){
   /* 让入场动画一帧放完就直接停；否则无限循环的动画在 .01ms 下会空转 */
-  *{animation-duration:.01ms!important;animation-delay:0s!important;animation-iteration-count:1!important;transition-duration:.01ms!important;transition-delay:0s!important}
+  /* 直接关闭过渡：.01ms + 默认 transition-property:all 会让字号等样式变更延迟一帧，
+     导致 fitText 同步量高度读到旧值（满字数被误判“写满了”）。动画保留极短时长便于进度结束。 */
+  *{animation-duration:.01ms!important;animation-delay:0s!important;animation-iteration-count:1!important;transition:none!important}
   /* 这几处是纯装饰的循环动画，直接停掉，连一帧都不重绘 */
   .card-box,.stage::before,.hint,.finish::after,.fronts .swatch,.pill[disabled]{animation:none!important}
 }
@@ -757,7 +759,7 @@ body::after{
   font-size:10.5px;line-height:1.65;color:#7a5a14;background:rgba(255,248,236,.78)}
 .share-opts{position:relative}
 /* 密码入口：收在右下角、极淡的小字里，点开才显示完整密码区 */
-.pass-entry{position:absolute;z-index:4;right:-8px;bottom:-32px;text-align:right}
+.pass-entry{position:absolute;z-index:4;right:0;bottom:-32px;text-align:right}
 .pass-toggle{
   padding:4px 2px;font:9.5px/1.4 var(--serif);letter-spacing:.08em;
   color:rgba(38,40,44,.26);

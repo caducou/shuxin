@@ -54,8 +54,8 @@ if (!touched.length) {
 }
 
 let baseHtml = '', baseSw = '';
-try { baseHtml = git(['show', baseRef + ':public/index.html']); } catch { }
-try { baseSw = git(['show', baseRef + ':public/sw.js']); } catch { }
+try { baseHtml = git(['show', baseRef + ':public/index.html']); } catch { /* ignore */ }
+try { baseSw = git(['show', baseRef + ':public/sw.js']); } catch { /* ignore */ }
 const curApp = appVerOf(curHtml), baseApp = appVerOf(baseHtml);
 const curSwV = swVerOf(curSw), baseSwV = swVerOf(baseSw);
 const problems = [];

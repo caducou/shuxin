@@ -27,7 +27,7 @@ async function get(path, ms = 10000) {
 try {
   const h = await get('/api/health');
   let hj = {};
-  try { hj = JSON.parse(h.text); } catch { }
+  try { hj = JSON.parse(h.text); } catch { /* ignore */ }
   ok(h.status === 200 && hj.ok === true && hj.kv === true, '健康检查 /api/health 返回 200 且 KV 可读');
   ok(String(hj.version) === String(expectVer), `健康检查版本与前端一致（站点 ${hj.version}，本地 ${expectVer}）`);
   const home = await get('/');

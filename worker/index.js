@@ -28,7 +28,7 @@ const EXPORT_MAX = 1000;         // 一次最多导出多少封
 const ADMIN_EXPORT_COOLDOWN = 30; // 同一后台会话两次导出最短间隔（秒）
 const ADMIN_BATCH_COOLDOWN = 5;   // 同一后台会话两次批量操作最短间隔（秒）
 const HSTS = 'max-age=31536000; includeSubDomains';
-const APP_VERSION = '51'; // 与 public/index.html 的 ?v= 保持一致，/api/health 与发版冒烟用
+const APP_VERSION = '52'; // 与 public/index.html 的 ?v= 保持一致，/api/health 与发版冒烟用
 
 // 启动脚本已移到 js/boot.js，公开页不再需要 script-src 'unsafe-inline'
 const PUBLIC_CSP =
@@ -37,6 +37,28 @@ const PUBLIC_CSP =
   "connect-src 'self' https://cloudflareinsights.com https://challenges.cloudflare.com https://v1.hitokoto.cn; " +
   "frame-src https://challenges.cloudflare.com; manifest-src 'self'; " +
   "worker-src 'self'; media-src 'self' blob:; base-uri 'self'; form-action 'self'; frame-ancestors 'self'";
+
+/* 预览环境只读保护：wrangler versions upload 生成的 *.workers.dev 预览地址与显式
+   PREVIEW_READONLY=1 环境一律禁止写接口，避免预览测试污染生产 KV 与后台数据。
+   自定义域（生产）与本地 localhost / 127.0.0.1 不受影响。 */
+const PRODUCTION_HOSTS = new Set(['caducous.indevs.in']);
+function isPreviewHost(url, env) {
+  if (env && String(env.PREVIEW_READONLY || '') === '1') return true;
+  const host = String((url && url.hostname) || '').toLowerCase();
+  if (!host || host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]') return false;
+  if (PRODUCTION_HOSTS.has(host)) return false;
+  return host.endsWith('.workers.dev');
+}
+function previewReadonlyResponse(req, env, url) {
+  if (!req || req.method === 'GET' || req.method === 'HEAD') return null;
+  if (!isPreviewHost(url, env)) return null;
+  const p = String((url && url.pathname) || '');
+  if (!(p === '/api' || p.startsWith('/api/') || p === '/admin/api' || p.startsWith('/admin/api/'))) return null;
+  return json({
+    error: 'preview_readonly',
+    message: '预览环境只读：不会创建、撤回、清理或写入生产 KV。',
+  }, 403, { 'x-shuxin-preview': 'readonly', 'cache-control': 'no-store' });
+}
 
 /* 管理员后台 */
 const RISK_LEVELS = new Set(['none', 'low', 'medium', 'high']);
@@ -108,7 +130,7 @@ export class Counters {
       if (rec && (Number(rec.hour) + 1) * 3600 <= nowSec) {
         await this.state.storage.delete('create');
       }
-    } catch { }
+    } catch { /* ignore */ }
   }
   async handle(req) {
     const reply = (obj, status = 200) => new Response(JSON.stringify(obj), {
@@ -137,7 +159,7 @@ export class Counters {
         if (typeof storage.setAlarm === 'function') {
           await storage.setAlarm((hour + 1) * 3600 * 1000 + 60000);
         }
-      } catch { }
+      } catch { /* ignore */ }
       return reply({ ok: true, used: rec.n, limit });
     }
     if (url.pathname === '/create/release') {
@@ -176,7 +198,7 @@ export class Counters {
             }
           }
         }
-      } catch { }
+      } catch { /* ignore */ }
       for (let i = 0; i < 12; i++) {
         const cand = randomId(8);
         const key = 'id:' + cand;
@@ -199,9 +221,9 @@ export class Counters {
     }
     if (url.pathname === '/purge') {
       // 信件物理清理时一并清掉 DO 里的计数状态，避免对象存储残留
-      try { await storage.delete('views'); } catch { }
-      try { await storage.delete('create'); } catch { }
-      try { if (typeof storage.deleteAlarm === 'function') await storage.deleteAlarm(); } catch { }
+      try { await storage.delete('views'); } catch { /* ignore */ }
+      try { await storage.delete('create'); } catch { /* ignore */ }
+      try { if (typeof storage.deleteAlarm === 'function') await storage.deleteAlarm(); } catch { /* ignore */ }
       return reply({ ok: true });
     }
     if (url.pathname === '/open') {
@@ -378,10 +400,10 @@ function bumpErrorMetric(env, ctx, code) {
     try {
       const n = Number(await env.LETTERS.get(key)) || 0;
       await env.LETTERS.put(key, String(n + 1), { expirationTtl: METRIC_TTL });
-    } catch { }
+    } catch { /* ignore */ }
   })();
   if (ctx && typeof ctx.waitUntil === 'function') {
-    try { ctx.waitUntil(task); } catch { }
+    try { ctx.waitUntil(task); } catch { /* ignore */ }
   }
 }
 
@@ -402,14 +424,14 @@ async function readMetricPrefix(env, prefix) {
       if (!r || r.list_complete || !r.cursor) break;
       cursor = r.cursor;
     }
-  } catch { }
+  } catch { /* ignore */ }
   return out;
 }
 
 /* 客户端错误聚合上报：只接受短代码 + 次数，不含任何正文/链接/个人信息。
    KV 写入为近似计数，按 IP 每分钟限 30 次、单次最多 12 个代码，只用于诊断。 */
 const CLIENT_METRIC_CODES = /^[a-z][a-z0-9_]{1,31}$/;
-async function clientTelemetry(req, env, ctx) {
+async function clientTelemetry(req, env, _ctx) {
   const parsed = await readBody(req, 4096);
   if (parsed.tooLarge) return json({ error: 'too_large' }, 413);
   const body = parsed.body;
@@ -423,7 +445,7 @@ async function clientTelemetry(req, env, ctx) {
     hits = Number(await env.LETTERS.get(rlKey)) || 0;
     if (hits >= 30) return json({ ok: true, limited: true });
     await env.LETTERS.put(rlKey, String(hits + 1), { expirationTtl: 120 });
-  } catch { }
+  } catch { /* ignore */ }
   const counts = new Map();
   for (const item of body.events) {
     const code = item && typeof item.code === 'string' ? item.code.toLowerCase() : '';
@@ -437,7 +459,7 @@ async function clientTelemetry(req, env, ctx) {
     try {
       const cur = Number(await env.LETTERS.get(key)) || 0;
       await env.LETTERS.put(key, String(Math.min(99999, cur + n)), { expirationTtl: METRIC_TTL });
-    } catch { }
+    } catch { /* ignore */ }
   }));
   return json({ ok: true });
 }
@@ -498,7 +520,7 @@ async function readJsonCapped(req, maxBytes) {
       if (!value) continue;
       total += value.byteLength;
       if (total > maxBytes) {
-        try { await reader.cancel(); } catch { }
+        try { await reader.cancel(); } catch { /* ignore */ }
         return { tooLarge: true };
       }
       chunks.push(value);
@@ -800,7 +822,7 @@ async function validatePayload(payload, enc, onPhotoReject) {
   if (data.to !== undefined && !validName(data.to)) return 'bad_payload';
   if (data.from !== undefined && !validName(data.from)) return 'bad_payload';
   if (data.p && !(await validatePhoto(data.p))) {
-    if (typeof onPhotoReject === 'function') { try { onPhotoReject(); } catch { } }
+    if (typeof onPhotoReject === 'function') { try { onPhotoReject(); } catch { /* ignore */ } }
     return 'bad_payload';
   }
   return null;
@@ -856,7 +878,7 @@ const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;'
 async function metaOf(env, id) {
   const brief = await env.LETTERS.get('meta:' + id);
   if (brief) {
-    try { return JSON.parse(brief); } catch { }
+    try { return JSON.parse(brief); } catch { /* ignore */ }
   }
   // 早期创建的信没有 meta:<id>，退回 KV 元数据（会顺带读正文，只发生在旧链接上）
   const got = await env.LETTERS.getWithMetadata('letter:' + id, 'arrayBuffer');
@@ -967,7 +989,7 @@ async function getAdminMeta(env, id, letterMeta) {
     try {
       const rec = JSON.parse(raw);
       if (rec && typeof rec === 'object') return normalizeAdminMeta(rec, id);
-    } catch { }
+    } catch { /* ignore */ }
   }
   let lm = letterMeta;
   if (lm === undefined) {
@@ -978,7 +1000,7 @@ async function getAdminMeta(env, id, letterMeta) {
   if (!lm) return null;
   let brief = null;
   const briefRaw = await env.LETTERS.get('meta:' + id);
-  if (briefRaw) { try { brief = JSON.parse(briefRaw); } catch { } }
+  if (briefRaw) { try { brief = JSON.parse(briefRaw); } catch { /* ignore */ } }
   return defaultAdminMeta(id, lm, brief);
 }
 
@@ -1066,7 +1088,7 @@ async function backfillStatus(env) {
   try {
     const raw = await env.LETTERS.get(BACKFILL_META_KEY);
     if (raw) st = JSON.parse(raw);
-  } catch { }
+  } catch { /* ignore */ }
   return backfillStatusFrom(booted, st);
 }
 
@@ -1140,7 +1162,7 @@ async function runBackfill(env) {
           try {
             rawObj = JSON.parse(existingRaw);
             if (rawObj && typeof rawObj === 'object') existing = normalizeAdminMeta(rawObj, id);
-          } catch { }
+          } catch { /* ignore */ }
         }
         if (existing) {
           // 旧记录没有 customTheme 字段时，读取一次载荷确认是否上传过自定义照片
@@ -1153,7 +1175,7 @@ async function runBackfill(env) {
             const ig = await env.LETTERS.getWithMetadata(indexKey(existing.createdAt, id));
             const im = ig && ig.metadata;
             idxOk = !!(im && indexMetaComplete(im) && im.i === id);
-          } catch { }
+          } catch { /* ignore */ }
           if (!rawObj || !adminMetaComplete(rawObj) || !idxOk) {
             existing.viewCount = Number(await env.LETTERS.get('views:' + id)) || existing.viewCount || 0;
             await saveAdminMeta(env, id, existing, keepFor(existing));
@@ -1195,7 +1217,7 @@ async function runBackfill(env) {
       await saveBackfillState(env, state);
     }
   } finally {
-    try { await env.LETTERS.delete(BACKFILL_LOCK_KEY); } catch { }
+    try { await env.LETTERS.delete(BACKFILL_LOCK_KEY); } catch { /* ignore */ }
   }
   return state.scanned;
 }
@@ -1238,7 +1260,7 @@ async function allocateLetterId(env) {
     try {
       const r = await counterCall(env, 'ids', '/id/reserve', {});
       if (r && r.ok && typeof r.id === 'string' && /^[a-z0-9]{8}$/.test(r.id)) return r.id;
-    } catch { }
+    } catch { /* ignore */ }
   }
   for (let i = 0; i < 12; i++) {
     const cand = randomId(8);
@@ -1335,7 +1357,7 @@ async function createLetter(req, env, ctx) {
         return fail('rate_limited', 429, { 'retry-after': String(r.retryAfter || Math.max(1, (hour + 1) * 3600 - Math.floor(Date.now() / 1000))) });
       }
       counterReserved = true;
-      try { await env.LETTERS.put(bucket, String(Number(r.used) || 1), { expirationTtl: 3600 * 2 }); } catch { }
+      try { await env.LETTERS.put(bucket, String(Number(r.used) || 1), { expirationTtl: 3600 * 2 }); } catch { /* ignore */ }
     } catch { counterReserved = false; }
   }
   if (!counterReserved) {
@@ -1375,7 +1397,7 @@ async function createLetter(req, env, ctx) {
       meta.to = to;
       meta.f = from;
       meta.s = snippet;
-    } catch { }
+    } catch { /* ignore */ }
   }
 
   // 8 位随机 ID：配置 Durable Object 时由单例串行发号并记录已发放 ID，跨 isolate 也不撞号
@@ -1437,14 +1459,14 @@ async function createLetter(req, env, ctx) {
         try {
           const cur = Number(await env.LETTERS.get(bucket)) || 0;
           await env.LETTERS.put(bucket, String(Math.max(cur, fallbackCount)), { expirationTtl: 3600 * 2 });
-        } catch { }
+        } catch { /* ignore */ }
       }
     }
     if (counterReserved && !created) {
       try {
         const r = await counterCall(env, 'create:' + ip, '/create/release', { hour });
-        try { await env.LETTERS.put(bucket, String(Math.max(0, Number(r.used) || 0)), { expirationTtl: 3600 * 2 }); } catch { }
-      } catch { }
+        try { await env.LETTERS.put(bucket, String(Math.max(0, Number(r.used) || 0)), { expirationTtl: 3600 * 2 }); } catch { /* ignore */ }
+      } catch { /* ignore */ }
     }
   }
 }
@@ -1539,7 +1561,7 @@ async function consumeView(env, id, meta, now) {
 /* 把原子计数结果镜像回 KV 与后台索引（列表展示用）；镜像失败不影响主流程 */
 async function mirrorOpen(env, id, meta, next, now) {
   const vOpts = meta.e ? { expiration: meta.e + KEEP_AFTER_EXPIRY } : {};
-  try { await env.LETTERS.put('views:' + id, String(next), vOpts); } catch { }
+  try { await env.LETTERS.put('views:' + id, String(next), vOpts); } catch { /* ignore */ }
   try {
     // 最近访问只写每封信的 admin:meta 与索引 metadata（a 字段）：
     // 不再写全局 admin:lastAccess 单键，避免并发打开时最后写入覆盖别人的时间
@@ -1549,7 +1571,7 @@ async function mirrorOpen(env, id, meta, next, now) {
       rec.lastAccessAt = now;
       await saveAdminMeta(env, id, rec, keepFor(rec));
     }
-  } catch { }
+  } catch { /* ignore */ }
 }
 
 /* ---------- 记一次打开 ----------
@@ -1654,8 +1676,8 @@ async function revokeLetter(id, req, env, ctx) {
   opts.expiration = keepExp;
   await env.LETTERS.put('letter:' + id, got.value, opts);
   // 撤回后不再保留聊天预览摘要，避免短链预览继续露出收件人/署名/正文
-  try { await env.LETTERS.delete('meta:' + id); } catch { }
-  try { await syncAdminRevoked(env, id, got.metadata, keepExp); } catch { }
+  try { await env.LETTERS.delete('meta:' + id); } catch { /* ignore */ }
+  try { await syncAdminRevoked(env, id, got.metadata, keepExp); } catch { /* ignore */ }
   return json({ ok: true });
 }
 
@@ -1854,7 +1876,7 @@ async function auditWrite(env, entry, keyOverride) {
         expirationTtl: ADMIN_AUDIT_TTL,
       });
       return key;
-    } catch { }
+    } catch { /* ignore */ }
   }
   return null;
 }
@@ -1876,7 +1898,7 @@ async function adminLogin(req, env, ctx) {
   try {
     const raw = await env.LETTERS.get(failKey);
     if (raw) rec = JSON.parse(raw);
-  } catch { }
+  } catch { /* ignore */ }
 
   if (rec && Number(rec.n) >= ADMIN_FAIL_LIMIT && now < Number(rec.until || 0)) {
     await audit(env, { action: 'admin_login_failed', result: 'rate_limited', detail: ipHash.slice(0, 8) });
@@ -1902,7 +1924,7 @@ async function adminLogin(req, env, ctx) {
     return adminJson({ error: 'bad_credentials' }, 401);
   }
 
-  if (rec) { try { await env.LETTERS.delete(failKey); } catch { } }
+  if (rec) { try { await env.LETTERS.delete(failKey); } catch { /* ignore */ } }
   const exp = now + ADMIN_SESSION_TTL;
   const token = await signSession(env, exp);
   await audit(env, { action: 'admin_login_success', result: 'ok' });
@@ -2098,7 +2120,7 @@ async function adminListLetters(env, url, ctx) {
   const items = await Promise.all(collected.map(async ({ id, m }) => {
     let rec = null;
     const raw = await env.LETTERS.get('admin:meta:' + id);
-    if (raw) { try { rec = normalizeAdminMeta(JSON.parse(raw), id); } catch { } }
+    if (raw) { try { rec = normalizeAdminMeta(JSON.parse(raw), id); } catch { /* ignore */ } }
     if (!rec) {
       rec = defaultAdminMeta(id, {
         c: m.c, e: m.e, x: m.x, t: m.t, r: m.r, to: m.to, f: m.f, s: m.s, m: m.m,
@@ -2228,7 +2250,7 @@ async function adminExport(env, url, nonce) {
   const rows = await mapLimit(entries, 10, async ({ id, m }) => {
     let rec = null;
     const raw = await env.LETTERS.get('admin:meta:' + id);
-    if (raw) { try { rec = normalizeAdminMeta(JSON.parse(raw), id); } catch { } }
+    if (raw) { try { rec = normalizeAdminMeta(JSON.parse(raw), id); } catch { /* ignore */ } }
     if (!rec) rec = defaultAdminMeta(id, m, null);
     if (m.p === 1) rec.customTheme = true;
     if (m.r) rec.revoked = true;
@@ -2372,7 +2394,7 @@ async function adminLetterPhoto(id, env) {
   if (!got.value || !got.metadata) return adminJson({ error: 'not_found' }, 404);
   if (got.metadata.x) return adminJson({ error: 'encrypted' }, 404);
   let payload = null;
-  try { payload = JSON.parse(await gunzipText(got.value)); } catch { }
+  try { payload = JSON.parse(await gunzipText(got.value)); } catch { /* ignore */ }
   const p = payload && typeof payload.p === 'string' ? payload.p : '';
   const m = /^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/]+={0,2})$/.exec(p);
   if (!m) return adminJson({ error: 'no_photo' }, 404);
@@ -2494,7 +2516,7 @@ async function adminRevokeLetter(id, env) {
       expiration: keepExp,
     });
   }
-  try { await env.LETTERS.delete('meta:' + id); } catch { }
+  try { await env.LETTERS.delete('meta:' + id); } catch { /* ignore */ }
   const rec = await getAdminMeta(env, id, got.metadata);
   if (rec) {
     const next = { ...rec, id, revoked: true, updatedAt: now };
@@ -2529,7 +2551,7 @@ async function deleteIndexKeysById(env, id) {
 }
 
 async function removePendingPurge(env, id) {
-  try { await env.LETTERS.delete('admin:purgeq:' + id); } catch { }
+  try { await env.LETTERS.delete('admin:purgeq:' + id); } catch { /* ignore */ }
 }
 
 async function purgeLetterRecord(env, id, detail) {
@@ -2537,7 +2559,7 @@ async function purgeLetterRecord(env, id, detail) {
   const recRaw = await env.LETTERS.get('admin:meta:' + id);
   if (!got.value && !recRaw) return 'not_found';
   let recMeta = null;
-  if (recRaw) { try { recMeta = JSON.parse(recRaw); } catch { } }
+  if (recRaw) { try { recMeta = JSON.parse(recRaw); } catch { /* ignore */ } }
   let createdAt = got.metadata && got.metadata.c;
   if (!createdAt && recMeta) createdAt = Number(recMeta.createdAt) || 0;
 
@@ -2573,7 +2595,7 @@ async function purgeLetterRecord(env, id, detail) {
       await env.LETTERS.delete('admin:lastAccess');
       await env.LETTERS.delete('admin:lastAccessId');
     }
-  } catch { }
+  } catch { /* ignore */ }
 
   const partial = failed.length > 0 || doPending;
   if (partial) {
@@ -2585,7 +2607,7 @@ async function purgeLetterRecord(env, id, detail) {
       do: doPending,
       at: Math.floor(Date.now() / 1000),
     };
-    try { await env.LETTERS.put('admin:purgeq:' + id, JSON.stringify(queue), { expirationTtl: 30 * 86400 }); } catch { }
+    try { await env.LETTERS.put('admin:purgeq:' + id, JSON.stringify(queue), { expirationTtl: 30 * 86400 }); } catch { /* ignore */ }
     await auditWrite(env, {
       letterId: id,
       action: 'letter_purged',
@@ -2610,8 +2632,8 @@ async function retryPendingPurges(env, limit = 5) {
     pending = keys.length;
     for (const k of keys.slice(0, limit)) {
       let q = null;
-      try { q = JSON.parse(await env.LETTERS.get(k.name)); } catch { }
-      if (!q || !q.id) { try { await env.LETTERS.delete(k.name); } catch { } continue; }
+      try { q = JSON.parse(await env.LETTERS.get(k.name)); } catch { /* ignore */ }
+      if (!q || !q.id) { try { await env.LETTERS.delete(k.name); } catch { /* ignore */ } continue; }
       const failed = [];
       for (const key of (Array.isArray(q.keys) ? q.keys : [])) {
         try { await env.LETTERS.delete(key); } catch { failed.push(key); }
@@ -2630,14 +2652,14 @@ async function retryPendingPurges(env, limit = 5) {
         q.scan = q.scan && !!(scanFailed && scanFailed.length);
         q.do = doFailed;
         q.tries = (Number(q.tries) || 0) + 1;
-        try { await env.LETTERS.put(k.name, JSON.stringify(q), { expirationTtl: 30 * 86400 }); } catch { }
+        try { await env.LETTERS.put(k.name, JSON.stringify(q), { expirationTtl: 30 * 86400 }); } catch { /* ignore */ }
       } else {
-        try { await env.LETTERS.delete(k.name); pending = Math.max(0, pending - 1); } catch { }
+        try { await env.LETTERS.delete(k.name); pending = Math.max(0, pending - 1); } catch { /* ignore */ }
         await audit(env, { letterId: q.id, action: 'letter_purged', result: 'ok', detail: 'retried' });
       }
       retried++;
     }
-  } catch { }
+  } catch { /* ignore */ }
   return { retried, pending };
 }
 
@@ -2787,7 +2809,7 @@ async function adminBatch(req, env, nonce) {
             expiration: keepExp,
           });
         }
-        try { await env.LETTERS.delete('meta:' + id); } catch { }
+        try { await env.LETTERS.delete('meta:' + id); } catch { /* ignore */ }
         const next = { ...rec, id, revoked: true, updatedAt: now };
         await saveAdminMeta(env, id, next, { expiration: keepExp });
         const logged = await audit(env, {
@@ -2852,7 +2874,7 @@ async function adminAuditList(env, url) {
       }
       const raw = await env.LETTERS.get(k.name);
       if (!raw) continue;
-      try { rows.push(JSON.parse(raw)); } catch { }
+      try { rows.push(JSON.parse(raw)); } catch { /* ignore */ }
     }
     if (res.list_complete) { nextCursor = null; break; }
     nextCursor = res.cursor || null;
@@ -2869,6 +2891,7 @@ const ERROR_SPIKE_TOTAL = 25;
 const ERROR_SPIKE_SINGLE = 10;
 const CLIENT_SPIKE_TOTAL = 50;
 const CLIENT_SPIKE_SINGLE = 20;
+const INDEX_SCALE_WARN = 40000; // 索引信封数接近 50 页扫描上限（约 5 万）时提示迁移 D1 / DO 有序索引
 
 function metricTotals(counts) {
   let total = 0, max = 0;
@@ -2909,6 +2932,10 @@ function buildAdminHealth(input) {
       add('warn', 'index_meta_near_budget', '索引 metadata 最大 ' + metaBytes + '/' + budget + ' 字节（记录 ' + (idx.metaMaxId || '未知') + '），接近 KV 上限，超限会先截断摘要、再清空姓名。');
     }
     if (idx.truncated) add('warn', 'index_scan_truncated', '统计只扫描了前 ' + (Number(idx.scannedPages) || 50) + ' 页索引（约 5 万条），总数与分类计数可能偏少。');
+    const letterCount = Number(idx.letterCount) || 0;
+    if (letterCount >= INDEX_SCALE_WARN) {
+      add('warn', 'index_scale_near_limit', '索引已扫描约 ' + letterCount + ' 封，达到扩容提示阈值 ' + INDEX_SCALE_WARN + '；列表/统计仍依赖 KV 前缀扫描，建议规划迁移到 D1 或 Durable Object 有序索引。');
+    }
   }
   const purgePending = Number(input.pendingPurges) || 0;
   if (purgePending > 20) add('error', 'purge_backlog', '待重试清理队列积压 ' + purgePending + ' 项。');
@@ -2942,6 +2969,8 @@ function buildAdminHealth(input) {
       metaBudget: Number(idx.metaBudget) || KV_META_LIMIT,
       truncated: !!idx.truncated,
       scannedPages: Number(idx.scannedPages) || 0,
+      letterCount: Number(idx.letterCount) || 0,
+      scaleWarnAt: INDEX_SCALE_WARN,
       snapshotAt: Number(idx.snapshotAt) || null,
     },
     purge: { pending: purgePending, retried: Number(input.purgeRetried) || 0 },
@@ -2984,18 +3013,18 @@ async function adminHealth(env) {
   const ts = turnstileStatus(env);
   const day = new Date().toISOString().slice(0, 10);
   let errors = {}, clientErrors = {};
-  try { errors = await readMetricPrefix(env, 'metric:err:' + day + ':'); } catch { }
-  try { clientErrors = await readMetricPrefix(env, 'metric:client:' + day + ':'); } catch { }
+  try { errors = await readMetricPrefix(env, 'metric:err:' + day + ':'); } catch { /* ignore */ }
+  try { clientErrors = await readMetricPrefix(env, 'metric:client:' + day + ':'); } catch { /* ignore */ }
   let pendingPurges = 0;
   try {
     const r = await env.LETTERS.list({ prefix: 'admin:purgeq:', limit: 100 });
     pendingPurges = ((r && r.keys) || []).length;
-  } catch { }
+  } catch { /* ignore */ }
   let snap = null;
   try {
     const raw = await env.LETTERS.get(HEALTH_SNAPSHOT_KEY);
     if (raw) snap = JSON.parse(raw);
-  } catch { }
+  } catch { /* ignore */ }
   const health = buildAdminHealth({
     kvOk,
     countersBound: pc.bound,
@@ -3008,6 +3037,7 @@ async function adminHealth(env) {
       metaBudget: KV_META_LIMIT,
       truncated: !!snap.truncated,
       scannedPages: snap.scannedPages,
+      letterCount: Number(snap.total) || 0,
       snapshotAt: snap.at,
     } : { available: false },
     pendingPurges,
@@ -3022,7 +3052,7 @@ async function adminHealth(env) {
 async function adminStats(env, ctx) {
   const indexing = await ensureAdminBoot(env, ctx);
   let purgeQueue = { retried: 0, pending: 0 };
-  try { purgeQueue = await retryPendingPurges(env, 5); } catch { }
+  try { purgeQueue = await retryPendingPurges(env, 5); } catch { /* ignore */ }
   let cursorIn;
   let pages = 0;
   let total = 0, plain = 0, encrypted = 0, revoked = 0, expired = 0, highRisk = 0, latestCreated = 0;
@@ -3059,7 +3089,7 @@ async function adminStats(env, ctx) {
           maxIndexMetaBytes = bytes;
           indexMetaMaxId = typeof m.i === 'string' ? m.i : null;
         }
-      } catch { }
+      } catch { /* ignore */ }
     }
     if (!res || res.list_complete || !res.cursor) { complete = true; break; }
     cursorIn = res.cursor;
@@ -3086,6 +3116,7 @@ async function adminStats(env, ctx) {
       metaBudget: KV_META_LIMIT,
       truncated,
       scannedPages: pages,
+      letterCount: total,
       snapshotAt: nowSec,
     },
     pendingPurges: purgeQueue.pending,
@@ -3106,7 +3137,7 @@ async function adminStats(env, ctx) {
       pendingPurges: purgeQueue.pending,
       total,
     }), { expirationTtl: HEALTH_SNAPSHOT_TTL });
-  } catch { }
+  } catch { /* ignore */ }
 
   return adminJson({
     total,
@@ -3164,7 +3195,7 @@ async function handleAdminApi(req, env, url, ctx) {
     });
   }
   if (p === '/admin/api/logout' && req.method === 'POST') {
-    try { await revokeSession(env, getCookie(req, ADMIN_COOKIE)); } catch { }
+    try { await revokeSession(env, getCookie(req, ADMIN_COOKIE)); } catch { /* ignore */ }
     await audit(env, { action: 'admin_logout', result: 'ok' });
     return adminJson({ ok: true }, 200, { 'set-cookie': adminCookie('', 0, req) });
   }
@@ -3222,7 +3253,7 @@ async function handleAdminApi(req, env, url, ctx) {
 }
 
 /* ---------- /s/:id 页面 ---------- */
-async function letterPage(id, url, env, req) {
+async function letterPage(id, url, env, _req) {
   // 不要带上条件请求头，否则可能拿到 304 空正文
   const res = await env.ASSETS.fetch(new URL('/index.html', url));
   let html = await res.text();
@@ -3286,7 +3317,7 @@ async function letterPage(id, url, env, req) {
 }
 
 /* ---------- /m/:id 管理页 ---------- */
-function managePage(id) {
+function managePage(_id) {
   const html = `<!doctype html><html lang="zh-CN"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="color-scheme" content="light">
@@ -3321,7 +3352,7 @@ function managePage(id) {
   <button class="ghost" id="back">回到首页</button>
   <p class="msg" id="msg" role="status"></p>
 </div>
-<script src="/js/manage.js?v=51"></script>
+<script src="/js/manage.js?v=52"></script>
 </body></html>`;
   return new Response(html, {
     headers: {
@@ -3343,6 +3374,8 @@ export default {
   async fetch(req, env, ctx) {
     const url = new URL(req.url);
     const p = url.pathname;
+    const previewBlocked = previewReadonlyResponse(req, env, url);
+    if (previewBlocked) return previewBlocked;
 
     /* ----- 管理员后台 ----- */
     if (p === '/admin' || p === '/admin/') {
@@ -3359,7 +3392,7 @@ export default {
       } catch (err) {
         // 不泄露栈信息、KV key 结构或内部细节；只留一条便于检索的结构化错误日志
         bumpErrorMetric(env, ctx, 'admin.internal');
-        try { console.error(JSON.stringify({ evt: 'admin_internal', path: url.pathname, msg: String(err && err.message || err).slice(0, 160) })); } catch { }
+        try { console.error(JSON.stringify({ evt: 'admin_internal', path: url.pathname, msg: String(err && err.message || err).slice(0, 160) })); } catch { /* ignore */ }
         return adminJson({ error: 'internal' }, 500);
       }
     }

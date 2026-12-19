@@ -423,7 +423,7 @@ export class Fx {
       fx.imageSmoothingEnabled = false;
       fx.drawImage(source, 0, 0, 300, 400);
       pixels = fx.getImageData(0, 0, 300, 400).data;
-    } catch { }
+    } catch { /* ignore */ }
 
     const approach = .46, hover = .22, insertDur = 1.78;
     const emitT0 = approach + hover;

@@ -10,6 +10,7 @@ const payload = JSON.stringify({
 test('首页可启动、切换主题并写信，emoji 按码点计数', async ({ page }) => {
   await page.goto('/');
   await expect(page.locator('html')).toHaveAttribute('data-booted', '1');
+  await expect(page.locator('#app')).toHaveAttribute('data-ready', '1');
   await expect(page.locator('.wordmark-name')).toHaveText('见信如树');
   // 切主题后 aria-pressed 跟随
   await page.locator('.swatch[data-theme="snow"]').click();
@@ -75,5 +76,5 @@ test('健康检查返回当前前端版本', async ({ request }) => {
   const j = await res.json();
   expect(j.ok).toBe(true);
   expect(j.kv).toBe(true);
-  expect(String(j.version)).toBe('51');
+  expect(String(j.version)).toBe('52');
 });

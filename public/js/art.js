@@ -710,7 +710,7 @@ function drawSnowBorder(ctx, theme, R) {
   }
 
   // 四角的雪簇：雪花更密一点，角落更饱满
-  [[2, 2.5], [cols - 8, 2], [2, rows - 8], [cols - 8, rows - 8]].forEach(([cx, cy], idx) => {
+  [[2, 2.5], [cols - 8, 2], [2, rows - 8], [cols - 8, rows - 8]].forEach(([cx, cy]) => {
     for (let i = 0; i < 9; i++) {
       const x = cx + 1 + (R() - .5) * 9, y = cy + 1 + (R() - .5) * 9;
       const c = shade[1 + (i % 3)];

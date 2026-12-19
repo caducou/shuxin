@@ -36,7 +36,7 @@
       $('#v').textContent = d.views + (d.maxViews ? ' / ' + d.maxViews : '');
       $('#revoke').disabled = !!d.revoked;
       if (d.revoked) setMsg('这封信已经撤回，链接现在打不开。');
-    } catch (e) {
+    } catch {
       setMsg('网络没接通，刷新页面再试一次。');
       $('#revoke').disabled = true;
     }
@@ -55,7 +55,7 @@
         setMsg(r.data.error === 'forbidden' ? '管理密钥不对，没法撤回。' : '撤回失败，请稍后再试。');
         b.disabled = false;
       }
-    } catch (e) {
+    } catch {
       setMsg('网络没接通，请稍后再试。');
       b.disabled = false;
     }

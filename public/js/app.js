@@ -1,4 +1,4 @@
-import { CARD, byId, paintCover, paintSwatch, paintPaper, pixelatePhoto } from './art.js?v=51';
+import { CARD, byId, paintCover, paintSwatch, paintPaper, pixelatePhoto } from './art.js?v=52';
 
 const $ = s => document.querySelector(s);
 const app = $('#app');
@@ -67,12 +67,12 @@ function flushTelemetry(useBeacon) {
   const rest = { ...counts };
   for (const e of events) rest[e.code] = Math.max(0, (Number(rest[e.code]) || 0) - e.n);
   for (const c of Object.keys(rest)) if (!(rest[c] > 0)) delete rest[c];
-  try { sessionStorage.setItem(TEL_KEY, JSON.stringify(rest)); } catch { }
+  try { sessionStorage.setItem(TEL_KEY, JSON.stringify(rest)); } catch { /* ignore */ }
   const body = JSON.stringify({ events });
   if (useBeacon && typeof navigator.sendBeacon === 'function') {
     try {
       if (navigator.sendBeacon('/api/telemetry', new Blob([body], { type: 'application/json' }))) return;
-    } catch { }
+    } catch { /* ignore */ }
   }
   telInflight = true;
   fetch('/api/telemetry', {
@@ -81,13 +81,13 @@ function flushTelemetry(useBeacon) {
     body,
     keepalive: true,
     cache: 'no-store',
-  }).catch(() => { }).finally(() => { telInflight = false; });
+  }).catch(() => { /* ignore */ }).finally(() => { telInflight = false; });
 }
 function reportClientError(code) {
   if (typeof code !== 'string' || !/^[a-z][a-z0-9_]{1,31}$/.test(code)) return;
   const counts = readTelemetry();
   counts[code] = Math.min(9999, (Number(counts[code]) || 0) + 1);
-  try { sessionStorage.setItem(TEL_KEY, JSON.stringify(counts)); } catch { }
+  try { sessionStorage.setItem(TEL_KEY, JSON.stringify(counts)); } catch { /* ignore */ }
   if (!telTimer) telTimer = setTimeout(() => { telTimer = 0; flushTelemetry(false); }, TEL_FLUSH_MS);
 }
 window.addEventListener('error', e => {
@@ -122,11 +122,11 @@ const fxQueue = [];
 function ensureFx() {
   if (fxReal) return Promise.resolve(fxReal);
   if (!fxLoading) {
-    fxLoading = import('./tree.js?v=51').then(mod => {
+    fxLoading = import('./tree.js?v=52').then(mod => {
       fxReal = new mod.Fx($('#fx'), $('#fx2'));
       const q = fxQueue.splice(0);
       for (const [name, args] of q) {
-        try { if (typeof fxReal[name] === 'function') fxReal[name](...args); } catch { }
+        try { if (typeof fxReal[name] === 'function') fxReal[name](...args); } catch { /* ignore */ }
       }
       return fxReal;
     }).catch(err => {
@@ -151,7 +151,7 @@ const fx = new Proxy({}, {
 });
 function scheduleTreeLoad() {
   let kicked = false;
-  const kick = () => { if (kicked) return; kicked = true; ensureFx().catch(() => { }); };
+  const kick = () => { if (kicked) return; kicked = true; ensureFx().catch(() => { /* ignore */ }); };
   window.addEventListener('pointerdown', kick, { once: true, passive: true });
   window.addEventListener('keydown', kick, { once: true });
   window.addEventListener('touchstart', kick, { once: true, passive: true });
@@ -211,7 +211,7 @@ function readDraft() {
 function clearDraft() {
   clearTimeout(draftTimer);
   draftTimer = 0;
-  try { sessionStorage.removeItem(DRAFT_KEY); } catch { }
+  try { sessionStorage.removeItem(DRAFT_KEY); } catch { /* ignore */ }
 }
 function hasUnsavedWork() {
   if (state.mode !== 'compose' || state.remote || state.busy) return false;
@@ -269,7 +269,7 @@ function saveDraft() {
           toast('照片太大，草稿只保存了文字；刷新后需要重新选照片', true, 3200);
         }
       }
-    } catch { }
+    } catch { /* ignore */ }
   }
 }
 function scheduleDraftSave(delay = 180) {
@@ -325,11 +325,11 @@ function activeModal() {
 function syncModalInert() {
   const top = activeModal();
   [...app.children].forEach(el => {
-    if (el === toastEl || el.id === 'help') { try { el.inert = false; } catch { } return; }
+    if (el === toastEl || el.id === 'help') { try { el.inert = false; } catch { /* ignore */ } return; }
     try {
       if (modalPanels.has(el)) el.inert = !!top && el !== top;
       else el.inert = !!top;
-    } catch { }
+    } catch { /* ignore */ }
   });
 }
 function modalFocusables(panel) {
@@ -367,7 +367,7 @@ function openModal(panel, focusTarget, delay = 60, opts = {}) {
   if (focusTarget) {
     setTimeout(() => {
       const t = typeof focusTarget === 'string' ? $(focusTarget) : focusTarget;
-      try { if (t && !t.disabled && !t.hidden && !t.closest('[inert]')) t.focus({ preventScroll: true }); } catch { }
+      try { if (t && !t.disabled && !t.hidden && !t.closest('[inert]')) t.focus({ preventScroll: true }); } catch { /* ignore */ }
     }, delay);
   }
 }
@@ -386,7 +386,7 @@ function closeModal(panel, restore = false) {
   const back = entry && entry.returnFocus;
   if (restore && back && back.isConnected && typeof back.focus === 'function' &&
     back.getClientRects().length && !back.closest('[inert]')) {
-    try { back.focus({ preventScroll: true }); } catch { }
+    try { back.focus({ preventScroll: true }); } catch { /* ignore */ }
   }
 }
 sharePanel.addEventListener('keydown', e => trapTab(sharePanel, e));
@@ -456,10 +456,10 @@ function teardownTurnstile() {
   tsWidget = null;
   if (w !== null && window.turnstile) {
     // 延迟移除：避免在 Turnstile 自己的回调栈里拆节点
-    setTimeout(() => { try { window.turnstile.remove(w); } catch { } }, 0);
+    setTimeout(() => { try { window.turnstile.remove(w); } catch { /* ignore */ } }, 0);
   }
   setTimeout(() => {
-    try { if (tsWidget === null) turnstileSlot.textContent = ''; } catch { }
+    try { if (tsWidget === null) turnstileSlot.textContent = ''; } catch { /* ignore */ }
   }, 0);
 }
 function setVerifyError(msg) {
@@ -484,7 +484,7 @@ function setVerifySuccess() {
   verifyRetryBtn.hidden = true;
   verifyCancelBtn.hidden = true;
   // 按钮隐藏后焦点会掉到 body，Esc 就传不到面板上；把焦点落在对话框容器本身
-  try { verifyPanel.focus({ preventScroll: true }); } catch { }
+  try { verifyPanel.focus({ preventScroll: true }); } catch { /* ignore */ }
 }
 function cancelVerify() {
   if (verifyPanel.hidden) return;
@@ -568,7 +568,7 @@ verifyRetryBtn.addEventListener('click', () => {
   resetVerifyView();
   verifyDone = false;
   if (tsWidget !== null && window.turnstile) {
-    try { window.turnstile.reset(tsWidget); return; } catch { }
+    try { window.turnstile.reset(tsWidget); return; } catch { /* ignore */ }
   }
   renderVerifyWidget();
 });
@@ -718,7 +718,7 @@ async function decodeUploadImage(file, url) {
   if (typeof createImageBitmap === 'function') {
     try {
       return await createImageBitmap(file, { imageOrientation: 'from-image' });
-    } catch { }
+    } catch { /* ignore */ }
   }
   return loadImageUrl(url);
 }
@@ -795,7 +795,7 @@ function placeCaretEnd(el) {
     r.collapse(false);
     const sel = window.getSelection();
     sel.removeAllRanges(); sel.addRange(r);
-  } catch { }
+  } catch { /* ignore */ }
 }
 
 /* ---------- 写信 ---------- */
@@ -1090,7 +1090,7 @@ $('#fileInput').addEventListener('change', async e => {
       toast('照片尺寸太大了（' + guess.w + '×' + guess.h + '），先缩小或裁切一下再试', true, 3400);
       return;
     }
-  } catch { }
+  } catch { /* ignore */ }
   const url = URL.createObjectURL(f);
   let src = null;
   try {
@@ -1119,7 +1119,7 @@ $('#fileInput').addEventListener('change', async e => {
     paintAll();
     scheduleDraftSave();
     toast('照片已经变成像素画了');
-  } catch (err) {
+  } catch {
     toast('这张照片浏览器打不开，换一张或先转成 JPG / PNG 再试', true, 3200);
   } finally {
     if (src && typeof src.close === 'function') src.close();
@@ -1251,7 +1251,6 @@ async function commit() {
   fx.stopAmbient();
 
   const rect = $('#cardBox').getBoundingClientRect();
-  const scale = rect.width / 300;
   const shot = cardSnapshot();
 
   card.style.transition = 'none';
@@ -1260,13 +1259,16 @@ async function commit() {
   try {
     await fx.shred({ rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height }, source: shot, theme: byId(state.theme), seed: randomSeed() });
     await fx.grow({ theme: byId(state.theme), seed: randomSeed(), photo: state.photo ? state.photo.canvas : null, fromHeap: true });
-  } catch (err) {
+  } catch {
     recoverFromCommit();
     return;
   }
 
   // 树长成了：风会吹散一部分叶子（Fx 里自动开始）；分享面板先出来，卡片稍后落回枝头
+  // 动效结束时按当前状态收尾：提交期间 createSeq 已锁定，不会与返回修改/重写并发
+  /* eslint-disable-next-line require-atomic-updates -- 动效结束后按当前状态提交，面板关闭/重写会递增 createSeq */
   state.busy = false;
+  /* eslint-disable-next-line require-atomic-updates -- 同上，只有当前提交流程会走到这里 */
   state.phase = 'done';
   app.dataset.phase = 'done';
   showShare();
@@ -1415,7 +1417,7 @@ async function postJSON(url, body, ms = 8000) {
       signal: ac.signal,
     });
     let data = null;
-    try { data = await res.json(); } catch { }
+    try { data = await res.json(); } catch { /* ignore */ }
     const retryAfter = Number(res.headers.get('retry-after')) || 0;
     // 4xx 是用户输入/限流等正常业务响应（服务端另有分类计数），只在 5xx 时记为客户端可观测错误
     if (res.status >= 500) reportClientError('api_server_error');
@@ -1488,12 +1490,12 @@ function setPassExpanded(open, moveFocus = true) {
   passToggle.setAttribute('aria-expanded', String(open));
   if (open) {
     if (moveFocus) setTimeout(() => {
-      if (!passBox.hidden) { try { $('#sharePass').focus({ preventScroll: true }); } catch { } }
+      if (!passBox.hidden) { try { $('#sharePass').focus({ preventScroll: true }); } catch { /* ignore */ } }
     }, 30);
   } else {
     const ae = document.activeElement;
     if (moveFocus && (passEntry.contains(ae) || passBox.contains(ae))) {
-      try { passToggle.focus({ preventScroll: true }); } catch { }
+      try { passToggle.focus({ preventScroll: true }); } catch { /* ignore */ }
     }
   }
 }
@@ -1554,7 +1556,7 @@ function showLink(url, manage, locked, fallback) {
     reportClientError('long_link_fallback');
     toast('没能生成短链，已退回长链接；链接较长，发出后请确认完整', true, 3200);
   }
-  setTimeout(() => { try { $('#copyBtn').focus({ preventScroll: true }); } catch { } }, 40);
+  setTimeout(() => { try { $('#copyBtn').focus({ preventScroll: true }); } catch { /* ignore */ } }, 40);
 }
 
 async function generateLink(pass, token) {
@@ -1659,7 +1661,10 @@ async function startMakeLink() {
   const startSeq = ++createSeq;
   startPending = true;
   let key = '';
-  try { key = await loadConfig(); } finally { startPending = false; }
+  try { key = await loadConfig(); } finally {
+    // eslint-disable-next-line require-atomic-updates -- 等配置期间请求串行标记保持，结束后复位
+    startPending = false;
+  }
   // 等配置期间用户可能已返回修改/重写：序号或面板状态变了就不再继续
   if (startSeq !== createSeq || state.busy || !verifyPanel.hidden || state.mode !== 'compose' || shareOpts.hidden) return;
   shareNote.classList.remove('bad');
@@ -1772,7 +1777,7 @@ $('#manageBtn').addEventListener('click', async () => {
     if (box) {
       box.value = url;
       box.hidden = false;
-      try { box.focus({ preventScroll: false }); box.select(); } catch { }
+      try { box.focus({ preventScroll: false }); box.select(); } catch { /* ignore */ }
     }
     toast('复制失败，请在下面长按选中管理链接手动复制', true, 3200);
   }
@@ -1789,7 +1794,7 @@ function clearShareLinkDom() {
   if (manageHint) manageHint.hidden = true;
 }
 
-$('#shareUrl').addEventListener('focus', () => { try { $('#shareUrl').select(); } catch { } });
+$('#shareUrl').addEventListener('focus', () => { try { $('#shareUrl').select(); } catch { /* ignore */ } });
 
 /* 从分享面板回到编辑：保留照片、主题、姓名和正文，不重新播撕纸/长树动画 */
 function backToEdit() {
@@ -1912,7 +1917,7 @@ function resetCompose() {
   layout();
   window.scrollTo(0, 0);
   fx.ambient(byId(state.theme));
-  setTimeout(() => { try { $('#flipBtn').focus({ preventScroll: true }); } catch { } }, 30);
+  setTimeout(() => { try { $('#flipBtn').focus({ preventScroll: true }); } catch { /* ignore */ } }, 30);
 }
 $('#againBtn').addEventListener('click', resetCompose);
 $('#againBtn2').addEventListener('click', resetCompose);
@@ -1950,6 +1955,7 @@ const ERR_TEXT = {
   bad_max_views: '打开次数选项有问题，重新选一下',
   bad_request: '这封信的参数有点问题，刷新页面再试一次',
   internal: '服务暂时不可用，稍后再试',
+  preview_readonly: '这是预览环境，只读展示，不能生成、撤回或清理信件',
 };
 
 function showGone(kind) {
@@ -1974,7 +1980,7 @@ function showGone(kind) {
   box.hidden = false;
   setTimeout(() => {
     const act = box.querySelector('a.pill, button');
-    if (act) { try { act.focus({ preventScroll: true }); } catch { } }
+    if (act) { try { act.focus({ preventScroll: true }); } catch { /* ignore */ } }
   }, 40);
 }
 
@@ -2012,12 +2018,12 @@ async function bootShort(id) {
 
   if (!res.ok) {
     let err = {};
-    try { err = await res.json(); } catch { }
+    try { err = await res.json(); } catch { /* ignore */ }
     return showGone(err.error || 'missing');
   }
 
   let meta = {};
-  try { meta = JSON.parse(decodeURIComponent(res.headers.get('x-letter-meta') || '%7B%7D')); } catch { }
+  try { meta = JSON.parse(decodeURIComponent(res.headers.get('x-letter-meta') || '%7B%7D')); } catch { /* ignore */ }
   state.meta = meta;
   state.theme = themeOf(meta && meta.t).id;
   $('#aboutBtn').hidden = true;
@@ -2076,6 +2082,7 @@ async function unlock() {
     lockPanel.classList.add('shake');
     lockPass.select();
   } finally {
+    // eslint-disable-next-line require-atomic-updates -- unlocking 是解锁过程的单飞标记，finally 复位
     unlocking = false;
     btn.disabled = false;
     btn.textContent = '打开';
@@ -2168,8 +2175,10 @@ async function reportOpened() {
   try {
     const res = await fetchWithTimeout('/api/letters/' + id + '/opened', { method: 'POST', cache: 'no-store' }, 8000);
     // 5xx 说明这次可能没记上，允许之后"再长一次"时补报；429/410 不再重试
+    // eslint-disable-next-line require-atomic-updates -- 5xx 允许之后“再长一次”时补报打开次数
     if (res.status >= 500) openedReported = false;
   } catch {
+    // eslint-disable-next-line require-atomic-updates -- 网络失败同样允许补报
     openedReported = false;
   }
 }
@@ -2197,7 +2206,7 @@ function openLetter() {
   }
   const focusScrollable = () => {
     if (letter.classList.contains('is-scroll')) {
-      try { letter.focus({ preventScroll: true }); } catch { }
+      try { letter.focus({ preventScroll: true }); } catch { /* ignore */ }
     }
   };
   if (still()) { setFlipped(true); readDock.hidden = false; setTimeout(focusScrollable, 60); return; }
@@ -2227,7 +2236,7 @@ function visibleInDialog(el) {
 function focusIfVisible(el, fallback) {
   const target = visibleInDialog(el) ? el : (visibleInDialog(fallback) ? fallback : null);
   if (!target) return;
-  try { target.focus({ preventScroll: true }); } catch { }
+  try { target.focus({ preventScroll: true }); } catch { /* ignore */ }
 }
 /* 弹窗内 Tab 循环；只在弹窗打开、元素有布局时把焦点圈在弹窗里 */
 function trapDialogTab(dialog, e) {
@@ -2262,7 +2271,7 @@ function closeHelp() {
   // 先把焦点从弹窗里拿走再 close，避免浏览器对即将 display:none 的节点做焦点/布局查询时报错
   const active = document.activeElement;
   if (active && helpDialog.contains(active) && typeof active.blur === 'function') {
-    try { active.blur(); } catch { }
+    try { active.blur(); } catch { /* ignore */ }
   }
   if (helpDialog.open) helpDialog.close();
 }
@@ -2324,7 +2333,7 @@ function closeLeave() {
   leaveFocusTimer = 0;
   const active = document.activeElement;
   if (active && leaveDialog.contains(active) && typeof active.blur === 'function') {
-    try { active.blur(); } catch { }
+    try { active.blur(); } catch { /* ignore */ }
   }
   if (leaveDialog.open) leaveDialog.close();
 }
@@ -2544,7 +2553,7 @@ window.addEventListener('pointermove', e => {
       drag.active = true;
       drag.moved = true;
       cardBox.classList.add('dragging');
-      try { card.setPointerCapture(e.pointerId); } catch { }
+      try { card.setPointerCapture(e.pointerId); } catch { /* ignore */ }
       cancelTilt();
     }
     if (drag.active) {
@@ -2580,7 +2589,7 @@ function endDrag(e) {
   drag.rebound = true;
   drag.justDragged = true;
   setTimeout(() => { drag.justDragged = false; }, 80);
-  try { card.releasePointerCapture(e.pointerId); } catch { }
+  try { card.releasePointerCapture(e.pointerId); } catch { /* ignore */ }
   if (e.type === 'pointercancel') { drag.vx = 0; drag.vy = 0; drag.vrot = 0; }
   drag.vx = clamp(drag.vx, -1400, 1400);
   drag.vy = clamp(drag.vy, -1400, 1400);
@@ -2766,7 +2775,7 @@ function applyWordmarkQuote(raw) {
   if (title) title.classList.add('has-quote');
   fitWordmarkQuote();
   // 像素字体加载完宽度可能变化，再量一次；窗口尺寸变化由上面的 resize 处理
-  if (document.fonts && document.fonts.ready) document.fonts.ready.then(scheduleFitWordmarkQuote).catch(() => { });
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(scheduleFitWordmarkQuote).catch(() => { /* ignore */ });
   return true;
 }
 function applyFallbackQuote() {
@@ -2792,7 +2801,7 @@ function readCachedQuote() {
 function cacheQuote(text) {
   const clean = normalizeBody(text == null ? '' : text).replace(/\s+/g, ' ').trim().slice(0, 48);
   if (!clean) return;
-  try { sessionStorage.setItem(QUOTE_CACHE_KEY, JSON.stringify({ day: quoteDay(), q: clean })); } catch { }
+  try { sessionStorage.setItem(QUOTE_CACHE_KEY, JSON.stringify({ day: quoteDay(), q: clean })); } catch { /* ignore */ }
 }
 async function loadWordmarkQuote() {
   const box = document.getElementById('wordmarkQuote');
@@ -2802,7 +2811,7 @@ async function loadWordmarkQuote() {
   if (!(cached && applyWordmarkQuote(cached))) applyFallbackQuote();
   if (typeof fetch !== 'function') return;
   const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
-  const timer = ctrl ? setTimeout(() => { try { ctrl.abort(); } catch { } }, 6000) : 0;
+  const timer = ctrl ? setTimeout(() => { try { ctrl.abort(); } catch { /* ignore */ } }, 6000) : 0;
   try {
     const res = await fetch('https://v1.hitokoto.cn/?encode=json&charset=utf-8&max_length=32', {
       signal: ctrl ? ctrl.signal : undefined,
@@ -2829,7 +2838,7 @@ function markBooted() {
   document.documentElement.dataset.booted = '1';
   const box = document.getElementById('bootFail');
   if (box) box.hidden = true;
-  try { sessionStorage.removeItem('shuxin-boot-retry'); } catch { }
+  try { sessionStorage.removeItem('shuxin-boot-retry'); } catch { /* ignore */ }
 }
 
 const updateBar = document.getElementById('updateBar');
@@ -2842,10 +2851,12 @@ loadConfig();
 loadWordmarkQuote();
 
 (async function boot() {
-  // 二次打开走本地缓存，字体（几百 KB）不用再下一次；检测到新版本时显示刷新条
-  if ('serviceWorker' in navigator && location.protocol === 'https:') {
+  // 二次打开走本地缓存，字体（几百 KB）不用再下一次；检测到新版本时显示刷新条。
+  // localhost / 127.0.0.1 也是安全上下文，本地开发与浏览器测试同样启用 SW。
+  const swSecure = location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1';
+  if ('serviceWorker' in navigator && swSecure) {
     navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' }).then(reg => {
-      try { reg.update().catch(() => { }); } catch { }
+      try { reg.update().catch(() => { /* ignore */ }); } catch { /* ignore */ }
       const reveal = () => { const bar = document.getElementById('updateBar'); if (bar) bar.hidden = false; };
       if (reg.waiting && navigator.serviceWorker.controller) { reportClientError('sw_updated'); reveal(); }
       reg.addEventListener('updatefound', () => {
@@ -2887,7 +2898,7 @@ loadWordmarkQuote();
               if (state.mode === 'compose') paintAll();
               scheduleFitWordmarkQuote();
             }
-          }).catch(() => { });
+          }).catch(() => { /* ignore */ });
         }
       }
     } catch { reportClientError('font_failed'); }
@@ -2931,6 +2942,7 @@ loadWordmarkQuote();
       updateCounts();
     }
     setFlipped(false);
+    // eslint-disable-next-line require-atomic-updates -- 启动流程末尾统一进入编辑态，草稿恢复只影响内容
     app.dataset.phase = 'edit';
     if (restored === 'enc') {
       toast('已恢复封面和选项；加密信的正文不保存在本机，需要重新写', false, 3600);
@@ -2938,14 +2950,17 @@ loadWordmarkQuote();
       toast('已恢复上次未写完的草稿', false, 2400);
     }
     if (wantWrite) {
-      try { history.replaceState(null, '', location.pathname); } catch { }
+      try { history.replaceState(null, '', location.pathname); } catch { /* ignore */ }
       setTimeout(() => {
         if (state.mode === 'compose' && state.phase === 'edit' && !state.busy) toWriting(true);
       }, 140);
     }
     // 封面静下来的时候，背景里有几片叶子在慢慢往下飘
     fx.ambient(byId(state.theme));
-  } catch (err) {
+    // 草稿恢复与初始布局完成后再标记 ready，浏览器测试与外部脚本可据此等待稳定状态
+    // eslint-disable-next-line require-atomic-updates -- 启动尾部单次赋值，前面的 await 只影响草稿恢复
+    app.dataset.ready = '1';
+  } catch {
     // 任何意料之外的解析/渲染错误都不留白屏：已经显示过信件内容就退回“打不开”，否则显示启动兜底
     if (state.mode === 'read') showGone('bad_payload');
     else if (window.__showBootFail) window.__showBootFail('页面出了点问题，刷新再试一次。', true);

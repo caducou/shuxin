@@ -1,3 +1,7 @@
 node_modules/
 .wrangler/
 .dev.vars
+backup-*.json
+backup-*.json.gpg
+test-results/
+playwright-report/

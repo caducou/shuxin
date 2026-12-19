@@ -70,11 +70,31 @@ async function backup(file, prefixes, noAudit) {
   console.log(`备份完成：${file}（${items.length} 个 key）`);
 }
 
+function prefixStats(items) {
+  const groups = [
+    ['letter:', '信件正文'], ['meta:', '摘要'], ['admin:meta:', '后台记录'], ['admin:idx:', '列表索引'],
+    ['views:', '打开次数镜像'], ['audit:', '审计日志'], ['metric:', '指标计数'], ['rl:', '限流镜像'],
+  ];
+  const out = { other: 0 };
+  for (const it of items) {
+    const g = groups.find(([p]) => String(it.key || '').startsWith(p));
+    if (g) out[g[0]] = (out[g[0]] || 0) + 1; else out.other++;
+  }
+  return out;
+}
+
 async function restore(file, dryRun) {
   const doc = JSON.parse(readFileSync(file, 'utf8'));
   const items = Array.isArray(doc.items) ? doc.items : [];
+  const bad = items.find(it => !it || typeof it.key !== 'string' || !it.key || typeof it.value !== 'string');
+  if (bad) throw new Error('备份文件含无效条目（缺少 key/value），已中止');
   console.log(`准备恢复 ${items.length} 个 key 到命名空间 ${doc.namespace || ns}${dryRun ? '（dry-run）' : ''}`);
-  if (dryRun) return;
+  if (dryRun) {
+    const stats = prefixStats(items);
+    console.log('dry-run 核对：' + JSON.stringify(stats));
+    console.log('恢复前请确认：目标 namespace 隔离、备份不含旧版本残留 key、先演练读取短链与后台索引。');
+    return;
+  }
   for (let i = 0; i < items.length; i += 100) {
     const chunk = items.slice(i, i + 100).map(it => ({
       key: it.key,

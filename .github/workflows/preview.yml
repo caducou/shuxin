@@ -33,7 +33,8 @@ jobs:
         run: npm run check
 
       # 预览走 Cloudflare Workers 版本上传：不切生产流量，只生成一次性预览链接。
-      # 写操作会指向同一个 KV，预览环境仅用于界面/只读验证，不要用它压测或批量清理。
+      # 预览版本注入 PREVIEW_READONLY=1（Worker 对 *.workers.dev 也默认只读），
+      # 所有 /api 与 /admin/api 写请求返回 403 preview_readonly，不写生产 KV。
       - name: Upload preview version
         id: preview
         uses: cloudflare/wrangler-action@v3
@@ -41,4 +42,4 @@ jobs:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           wranglerVersion: "4.42.0"
-          command: versions upload --preview-alias pr-${{ github.event.pull_request.number || github.run_number }}
+          command: versions upload --preview-alias pr-${{ github.event.pull_request.number || github.run_number }} --var PREVIEW_READONLY:1

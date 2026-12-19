@@ -12,9 +12,15 @@
     "admin:hash": "node worker/hash-admin-password.mjs",
     "smoke": "node worker/smoke.mjs",
     "version:gate": "node worker/version-gate.mjs",
-    "backup": "node worker/backup.mjs"
+    "backup": "node worker/backup.mjs",
+    "lint": "eslint .",
+    "test:e2e": "playwright test",
+    "monitor": "node worker/monitor.mjs"
   },
   "devDependencies": {
+    "@axe-core/playwright": "4.14.1",
+    "@playwright/test": "1.64.1",
+    "eslint": "9.39.2",
     "wrangler": "4.42.0"
   },
   "type": "module"

@@ -19,10 +19,10 @@
   setTimeout(function () {
     if (document.documentElement.dataset.booted === '1') return;
     var n = 0;
-    try { n = Number(sessionStorage.getItem(RETRY)) || 0; } catch (e) { }
+    try { n = Number(sessionStorage.getItem(RETRY)) || 0; } catch { /* ignore */ }
     // 只自动重试一次：如果是代理或缓存坏了，换个请求往往就好了；再失败就把话说清楚
     if (n < 1) {
-      try { sessionStorage.setItem(RETRY, '1'); } catch (e) { }
+      try { sessionStorage.setItem(RETRY, '1'); } catch { /* ignore */ }
       show('第一次没下来，正在重新加载…');
       setTimeout(function () { location.reload(); }, 900);
     } else {

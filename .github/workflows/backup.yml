@@ -1,0 +1,68 @@
+name: KV backup
+
+on:
+  schedule:
+    # 每周日凌晨 03:17（UTC）自动备份生产 KV
+    - cron: '17 3 * * 0'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kv-backup
+  cancel-in-progress: false
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.BACKUP_CLOUDFLARE_API_TOKEN || secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      KV_NAMESPACE_ID: ${{ secrets.KV_NAMESPACE_ID || vars.KV_NAMESPACE_ID }}
+      BACKUP_PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22
+
+      - name: Check backup secrets
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ] || [ -z "$KV_NAMESPACE_ID" ] || [ -z "$BACKUP_PASSPHRASE" ]; then
+            echo "::error::缺少备份所需 Secrets：CLOUDFLARE_API_TOKEN（或 BACKUP_CLOUDFLARE_API_TOKEN）、CLOUDFLARE_ACCOUNT_ID、KV_NAMESPACE_ID、BACKUP_PASSPHRASE"
+            exit 1
+          fi
+
+      # 备份文件含信件正文与密文：生成后立即用 AES-256 对称加密，明文只留在 runner 临时目录并删除，
+      # 制品库只保存 .gpg 密文，且不提交进仓库（.gitignore 已忽略 backup-*.json*）。
+      - name: Backup KV and encrypt artifact
+        run: |
+          set -euo pipefail
+          file="backup-$(date -u +%Y%m%d-%H%M%S).json"
+          trap 'rm -f "$file"' EXIT
+          node worker/backup.mjs backup "$file"
+          count=$(node -e "const d=require('./'+process.argv[1]); console.log(d.count||0)" "$file")
+          gpg --batch --yes --pinentry-mode loopback --passphrase-fd 3 \
+            --symmetric --cipher-algo AES256 --s2k-digest-algo SHA512 \
+            --output "$file.gpg" "$file" 3<<<"$BACKUP_PASSPHRASE"
+          rm -f "$file"
+          echo "备份完成：$file.gpg（$count 个 key，已加密）"
+          {
+            echo "### KV 备份完成"
+            echo "- 时间：$(date -u +%FT%TZ)"
+            echo "- Key 数：$count"
+            echo "- 制品：$file.gpg（AES-256 加密，保留 30 天）"
+            echo "- 恢复前先用 \`node worker/backup.mjs restore <file.json> --dry-run\` 核对条数"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload encrypted backup artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: shuxin-kv-backup-${{ github.run_number }}
+          path: backup-*.json.gpg
+          retention-days: 30
+          if-no-files-found: error
