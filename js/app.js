@@ -1,5 +1,5 @@
-import { CARD, byId, paintCover, paintSwatch, paintPaper, pixelatePhoto } from './art.js?v=41';
-import { Fx, clamp, lerp } from './tree.js?v=41';
+import { CARD, byId, paintCover, paintSwatch, paintPaper, pixelatePhoto } from './art.js?v=42';
+import { Fx, clamp, lerp } from './tree.js?v=42';
 
 const $ = s => document.querySelector(s);
 const app = $('#app');
@@ -430,9 +430,16 @@ verifyRetryBtn.addEventListener('click', () => {
   renderVerifyWidget();
 });
 
-/* 姓名和前后端同一口径：去掉首尾空白，连续空白折叠成一个空格 */
+/* 姓名/正文和前后端同一口径：NFC 规范化、去掉零宽等不可见格式字符，再去首尾空白、折叠空白 */
+const INVISIBLE_FORMAT_RE = /[\p{Cf}\u034F\u180E\uFE00-\uFE0F\u{E0100}-\u{E01EF}]/gu;
+const BODY_CTRL_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g;
+function normalizeBody(v) {
+  return String(v == null ? '' : v).normalize('NFC')
+    .replace(INVISIBLE_FORMAT_RE, '')
+    .replace(BODY_CTRL_RE, '');
+}
 function normalizeName(v) {
-  return String(v || '').trim().replace(/\s+/g, ' ');
+  return normalizeBody(v).replace(/[\t\r\n]+/g, ' ').trim().replace(/\s+/g, ' ');
 }
 function b64encode(str) {
   const bytes = new TextEncoder().encode(str);
@@ -941,7 +948,7 @@ $('#flipBtn').addEventListener('click', () => {
 $('#breakBtn').addEventListener('click', () => {
   if (state.busy) return;
   if (state.mode === 'read') return;
-  if (!letterText()) {
+  if (!normalizeBody(letterText()).trim()) {
     toWriting();
     toast('先写几句话');
     return;
@@ -1093,6 +1100,7 @@ async function commit() {
 
 /* 动效中途出错时回到可继续编辑的状态，别把整页锁在“正在长树”里 */
 function recoverFromCommit() {
+  cancelCreateFlow();
   state.busy = false;
   state.phase = 'edit';
   app.dataset.phase = 'edit';
@@ -1114,6 +1122,7 @@ function recoverFromCommit() {
 }
 
 function showShare() {
+  createSeq++;
   sharePanel.hidden = false;
   shareOpts.hidden = false;
   shareLink.hidden = true;
@@ -1153,7 +1162,7 @@ function payloadData() {
     t: state.theme,
     to: normalizeName(toName.textContent),
     from: normalizeName(fromName.textContent),
-    m: letterText(),
+    m: normalizeBody(letterText()),
     p: state.photo ? encodePhoto(state.photo.canvas) : '',
   };
 }
@@ -1301,6 +1310,13 @@ $('#sharePass').addEventListener('input', () => {
   updatePassTrigger();
 });
 
+let createSeq = 0;
+let revokeSeq = 0;
+function cancelCreateFlow() {
+  createSeq++;
+  const mb = $('#makeLinkBtn');
+  if (mb) { mb.disabled = false; mb.textContent = '生成链接'; }
+}
 function showLink(url, manage, locked, fallback) {
   clearDraft();
   shareOpts.hidden = true;
@@ -1310,6 +1326,8 @@ function showLink(url, manage, locked, fallback) {
   shareUrl.value = url;
   const mbtn = $('#manageBtn');
   mbtn.hidden = !manage;
+  const manageHint = $('#manageHint');
+  if (manageHint) manageHint.hidden = !manage;
   if (manage) mbtn.dataset.url = manage; else delete mbtn.dataset.url;
   $('#revokeBtn').hidden = !(state.remote && state.remote.key);
   $('#revokeBtn').disabled = false;
@@ -1339,10 +1357,12 @@ function showLink(url, manage, locked, fallback) {
 }
 
 async function generateLink(pass, token) {
+  const seq = ++createSeq;
   const btn = $('#makeLinkBtn');
   btn.disabled = true;
   btn.textContent = pass ? '正在加密…' : '正在生成…';
   shareNote.classList.remove('bad');
+  const stale = () => seq !== createSeq || state.mode !== 'compose' || state.phase === 'read' || shareOpts.hidden || state.busy;
   try {
     let body;
     const extra = state.maxViews ? { maxViews: state.maxViews } : {};
@@ -1352,11 +1372,14 @@ async function generateLink(pass, token) {
         const e = new Error('no_crypto'); e.code = 'no_crypto'; throw e;
       }
       const sealed = await encryptPayload(JSON.stringify(payloadData()), pass);
+      if (stale()) return;
       body = { payload: JSON.stringify(sealed), enc: 1, expires: state.expires, theme: state.theme, ...extra };
     } else {
       body = { payload: JSON.stringify(payloadData()), enc: 0, expires: state.expires, theme: state.theme, ...extra };
     }
     const r = await postJSON('/api/letters', body);
+    // 请求返回时用户可能已经返回修改/重写/关闭面板：旧响应直接丢弃，不覆盖当前面板
+    if (stale()) return;
     if (!r.ok || !r.data || !r.data.id) {
       const code = (r.data && r.data.error) || 'failed';
       const e = new Error(code);
@@ -1368,6 +1391,7 @@ async function generateLink(pass, token) {
     state.remote = { id: r.data.id, key: r.data.key, manage: r.data.manage, locked: !!pass, maxViews: state.maxViews };
     showLink(r.data.url, r.data.manage, !!pass);
   } catch (err) {
+    if (seq !== createSeq || state.mode !== 'compose' || state.phase === 'read' || shareOpts.hidden) return;
     const status = err && err.status;
     const code = err && err.code;
     // 失败时把提示留在面板上（不是一闪而过的 toast），并保留草稿和「重试生成」按钮
@@ -1431,10 +1455,12 @@ async function startMakeLink() {
   if (state.busy || startPending || !verifyPanel.hidden) return;
   const btn = $('#makeLinkBtn');
   if (btn.disabled) return;
+  const startSeq = ++createSeq;
   startPending = true;
   let key = '';
   try { key = await loadConfig(); } finally { startPending = false; }
-  if (state.busy || !verifyPanel.hidden) return;
+  // 等配置期间用户可能已返回修改/重写：序号或面板状态变了就不再继续
+  if (startSeq !== createSeq || state.busy || !verifyPanel.hidden || state.mode !== 'compose' || shareOpts.hidden) return;
   shareNote.classList.remove('bad');
   updatePreLinkHint();
   if (passBox && !passBox.hidden) setPassExpanded(false, false);
@@ -1511,8 +1537,11 @@ $('#revokeBtn').addEventListener('click', async () => {
   if (!confirm('撤回后这个链接就打不开了，确定吗？')) return;
   const btn = $('#revokeBtn');
   btn.disabled = true;
+  const seq = ++revokeSeq;
   try {
     const res = await postJSON('/api/letters/' + r.id + '/revoke', { key: r.key });
+    // 期间若已重写/返回或切换了另一封信，迟到的撤回响应不再改当前面板
+    if (seq !== revokeSeq || state.remote !== r || shareLink.hidden) return;
     if (res.ok) {
       clearDraft();
       shareNote.textContent = '已撤回，这个链接现在打不开了';
@@ -1523,6 +1552,7 @@ $('#revokeBtn').addEventListener('click', async () => {
       toast('撤回没成功，稍后再试', true);
     }
   } catch {
+    if (seq !== revokeSeq || state.remote !== r) return;
     btn.disabled = false;
     toast('网络没接通，稍后再试', true);
   }
@@ -1543,6 +1573,8 @@ $('#shareUrl').addEventListener('focus', () => { try { $('#shareUrl').select(); 
 /* 从分享面板回到编辑：保留照片、主题、姓名和正文，不重新播撕纸/长树动画 */
 function backToEdit() {
   if (state.busy) return;
+  cancelCreateFlow();
+  revokeSeq++;
   if (state.remote && !shareLink.hidden) {
     if (!confirm('返回修改后，已经生成的链接仍然能打开旧内容，不会跟着更新。确定返回吗？')) return;
   }
@@ -1596,6 +1628,8 @@ $('#editBtn2').addEventListener('click', backToEdit);
 
 function resetCompose() {
   if (state.busy) return;
+  cancelCreateFlow();
+  revokeSeq++;
   clearDraft();
   clearTimeout(commit._hangTimer);
   clearTimeout(toWriting._focusTimer);
@@ -1859,7 +1893,7 @@ async function bootReader(data) {
   fromName.textContent = from;
   const sign = document.querySelector('.writing .sign');
   if (sign) sign.hidden = !from;
-  letter.value = data.m;
+  letter.value = normalizeBody(data.m);
   // 阅读端只读：避免点纸面滚动时弹出键盘或误改内容；只读不影响滚动和选中复制
   letter.readOnly = true;
   fitText({ read: true });
@@ -2269,7 +2303,7 @@ async function restoreDraft() {
   try {
     toName.textContent = typeof d.to === 'string' ? normalizeName(d.to).slice(0, MAX_NAME) : '';
     fromName.textContent = typeof d.from === 'string' ? normalizeName(d.from).slice(0, MAX_NAME) : '';
-    letter.value = typeof d.m === 'string' ? d.m.slice(0, MAX_BODY) : '';
+    letter.value = typeof d.m === 'string' ? normalizeBody(d.m).slice(0, MAX_BODY) : '';
     if (typeof d.photo === 'string' && /^data:image\/(png|jpeg|webp);base64,/.test(d.photo) && d.photo.length <= 600000) {
       try {
         const img = await loadImageUrl(d.photo);

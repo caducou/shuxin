@@ -12,7 +12,8 @@ const EXPIRES = { '1d': 86400, '7d': 604800, '30d': 2592000 };
 const THEMES = new Set(['leaves', 'petals', 'ginkgo', 'maple', 'snow', 'wave']);
 const MAX_PAYLOAD = 400000;      // UTF-8 字节数，约 400KB
 const MAX_VIEWS = 99;            // "最多打开 N 次"的上限
-const MAX_NAME = 14;             // 收件人 / 署名上限，与前端一致
+const MAX_NAME = 14;             // 收件人 / 署名上限，与前端一致（按 NFC 规范化并去除不可见字符后计数）
+const MAX_NAME_RAW = 64;         // 规范化前的原始名字上限，避免用组合字符/零宽字符放大请求
 const MAX_BODY = 300;            // 正文上限，与前端一致
 const MAX_PHOTO_BYTES = 160 * 1024; // 单张照片解码后的上限
 const PHOTO_W = 120;             // 前端像素画固定尺寸
@@ -56,6 +57,7 @@ const pendingCreates = new Map();
 // 把“只看一次”的信多算几次。跨 isolate 仍然是近似值。
 const pendingOpens = new Map();
 const MAX_SCAN_PAGES = 25; // 后台筛选每页最多扫描的索引段数
+const METRIC_TTL = 14 * 86400; // 接口异常分类计数保留 14 天（仅诊断，KV 读改写为近似值）
 
 /* ---------- 原子计数（Durable Object）----------
    COUNTERS 绑定存在时，创建限流与打开次数都交给 Durable Object：
@@ -131,6 +133,42 @@ export class Counters {
         return reply({ ok: true, used: rec.n });
       }
       return reply({ ok: true, used: rec ? Number(rec.n) || 0 : 0 });
+    }
+    if (url.pathname === '/id/reserve') {
+      // 由同一个 Durable Object 串行发号并记下已发放的 ID，跨 isolate 并发创建也不会撞号。
+      // 记录保留在 DO storage 中（成功发号即占位，写失败留下空号无害），避免回收后重发。
+      // 信件最长有效期 30 天 + 过期保留 30 天，已发号记录保留 90 天后每天顺带清理一批，
+      // 避免 DO storage 随累计发信量无限增长；清理失败不影响发号。
+      try {
+        const lastPrune = Number(await storage.get('idPruneAt')) || 0;
+        if (nowSec - lastPrune >= 86400) {
+          await storage.put('idPruneAt', nowSec);
+          if (typeof storage.list === 'function') {
+            const cutoff = nowSec - 90 * 86400;
+            for (let round = 0; round < 5; round++) {
+              const listed = await storage.list({ prefix: 'id:', limit: 200 });
+              let removed = 0;
+              if (listed && typeof listed[Symbol.iterator] === 'function') {
+                for (const [k, v] of listed) {
+                  if (Number(v) > 0 && Number(v) < cutoff) {
+                    await storage.delete(k);
+                    removed++;
+                  }
+                }
+              }
+              if (!removed) break;
+            }
+          }
+        }
+      } catch { }
+      for (let i = 0; i < 12; i++) {
+        const cand = randomId(8);
+        const key = 'id:' + cand;
+        if (await storage.get(key)) continue;
+        await storage.put(key, nowSec);
+        return reply({ ok: true, id: cand });
+      }
+      return reply({ ok: false, error: 'id_failed' }, 500);
     }
     if (url.pathname === '/value') {
       const base = Math.max(0, Math.floor(Number(body.base) || 0));
@@ -262,6 +300,27 @@ async function sha256hex(str) {
 
 async function hashShort(str) {
   return (await sha256hex(String(str == null ? '' : str))).slice(0, 32);
+}
+
+/* ---------- 接口异常分类计数（诊断用，近似） ----------
+   创建失败、限流、Turnstile 失败、照片格式拒绝、无效请求等按天写入
+   metric:err:<YYYY-MM-DD>:<类别.错误码>，保留 14 天，后台总览展示当日摘要。
+   KV 读改写不是原子的，只用于发现刷量/爬虫/兼容性异常，不作为计费或风控唯一依据。 */
+function bumpErrorMetric(env, ctx, code) {
+  if (!env || !env.LETTERS || typeof code !== 'string') return;
+  const safe = code.toLowerCase().replace(/[^a-z0-9_.-]/g, '_').slice(0, 64);
+  if (!safe) return;
+  const day = new Date().toISOString().slice(0, 10);
+  const key = 'metric:err:' + day + ':' + safe;
+  const task = (async () => {
+    try {
+      const n = Number(await env.LETTERS.get(key)) || 0;
+      await env.LETTERS.put(key, String(n + 1), { expirationTtl: METRIC_TTL });
+    } catch { }
+  })();
+  if (ctx && typeof ctx.waitUntil === 'function') {
+    try { ctx.waitUntil(task); } catch { }
+  }
 }
 
 function bufToB64u(bytes) {
@@ -532,7 +591,7 @@ async function validatePhoto(p) {
    普通信件要有非空正文，加密信件要有完整的密文信封，
    主题、字段长度、照片格式与尺寸也一并校验，别存进去一条打不开的记录。
    长度上限与前端一致：收件人/署名 14 字，正文 300 字，照片 120×160 像素画。 */
-async function validatePayload(payload, enc) {
+async function validatePayload(payload, enc, onPhotoReject) {
   let data;
   try { data = JSON.parse(payload); } catch { return 'bad_payload'; }
   if (!data || typeof data !== 'object' || Array.isArray(data)) return 'bad_payload';
@@ -560,13 +619,38 @@ async function validatePayload(payload, enc) {
     return null;
   }
 
-  if (typeof data.m !== 'string' || !data.m.trim()) return 'bad_payload';
-  if (data.m.length > MAX_BODY) return 'bad_payload';
+  // 正文先按 NFC + 去除不可见格式字符再计长度、再写入，避免零宽字符/组合字符占额度或放大长链接
+  if (typeof data.m !== 'string') return 'bad_payload';
+  const cleanBody = normalizeBody(data.m);
+  if (!cleanBody.trim()) return 'bad_payload';
+  if (cleanBody.length > MAX_BODY) return 'bad_payload';
   if (data.t !== undefined && (typeof data.t !== 'string' || !THEMES.has(data.t))) return 'bad_payload';
   if (data.to !== undefined && !validName(data.to)) return 'bad_payload';
   if (data.from !== undefined && !validName(data.from)) return 'bad_payload';
-  if (data.p && !(await validatePhoto(data.p))) return 'bad_payload';
+  if (data.p && !(await validatePhoto(data.p))) {
+    if (typeof onPhotoReject === 'function') { try { onPhotoReject(); } catch { } }
+    return 'bad_payload';
+  }
   return null;
+}
+
+/* Unicode 规范化与不可见字符过滤：
+   - 统一 NFC，避免组合字符/同形写法进入名字、筛选与后台展示；
+   - 去掉零宽、双向控制、变体选择符等不可见格式字符（\p{Cf}、FE00-FE0F 等），
+     防止伪装昵称、筛选混乱，也避免正文里的不可见字符放大大数据链接；
+   - 正文保留换行与制表符，名字额外拒绝换行/制表符等控制字符。 */
+const INVISIBLE_FORMAT_RE = /[\p{Cf}\u034F\u180E\uFE00-\uFE0F\u{E0100}-\u{E01EF}]/gu;
+const BODY_CTRL_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g;
+function normalizeBody(v) {
+  return String(v == null ? '' : v).normalize('NFC')
+    .replace(INVISIBLE_FORMAT_RE, '')
+    .replace(BODY_CTRL_RE, '');
+}
+function normalizeName(v) {
+  return normalizeBody(v).replace(/[\t\r\n]+/g, ' ').trim().replace(/\s+/g, ' ');
+}
+function normalizeSnippet(v) {
+  return normalizeBody(v).replace(/\s+/g, ' ').trim();
 }
 
 /* 通过校验后再按白名单重新序列化，把多余字段挡在 KV 之外 */
@@ -576,21 +660,21 @@ function canonicalPayload(payload, enc) {
   for (const k of (enc ? ENC_FIELDS : PLAIN_FIELDS)) {
     if (d[k] !== undefined) out[k] = d[k];
   }
-  // 收件人 / 署名在服务端也统一 trim 并折叠连续空白，绕过前端直写也保持同一口径
+  // 收件人 / 署名 / 正文在服务端也统一 NFC、去除不可见字符并折叠空白，绕过前端直写也保持同一口径
   if (!enc) {
     if (typeof out.to === 'string') out.to = normalizeName(out.to);
     if (typeof out.from === 'string') out.from = normalizeName(out.from);
+    if (typeof out.m === 'string') out.m = normalizeBody(out.m);
   }
   return JSON.stringify(out);
 }
 
-/* 收件人 / 署名只允许普通文本：不接收换行、制表符等控制字符 */
+/* 收件人 / 署名只允许普通文本：不接收换行、制表符等控制字符；
+   规范化后不超过 14 字，原始长度也不超过 64，防止不可见字符刷长度。 */
 function validName(v) {
-  return typeof v === 'string' && v.length <= MAX_NAME && !/[\u0000-\u001f\u007f]/.test(v);
-}
-
-function normalizeName(v) {
-  return String(v).trim().replace(/\s+/g, ' ');
+  if (typeof v !== 'string' || v.length > MAX_NAME_RAW) return false;
+  if (/[\u0000-\u001F\u007F-\u009F]/.test(v)) return false;
+  return normalizeName(v).length <= MAX_NAME;
 }
 
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -624,8 +708,8 @@ function indexMeta(rec) {
     m: rec.maxViews == null ? null : rec.maxViews,
     x: rec.locked ? 1 : 0,
     t: rec.theme || 'leaves',
-    to: rec.locked ? '' : (rec.to || ''),
-    f: rec.locked ? '' : (rec.from || ''),
+    to: rec.locked ? '' : normalizeName(rec.to || ''),
+    f: rec.locked ? '' : normalizeName(rec.from || ''),
     r: rec.revoked ? 1 : 0,
     risk: rec.risk || 'none',
     rv: rec.reviewedAt || 0,
@@ -633,7 +717,7 @@ function indexMeta(rec) {
     // 先用这里的同步值，旧索引没有 v 号时才回退读 views 键，减少逐封 KV 读取。
     v: Number(rec.viewCount) || 0,
     a: Number(rec.lastAccessAt) || 0,
-    s: rec.locked ? '' : (rec.snippet || ''),
+    s: rec.locked ? '' : normalizeSnippet(rec.snippet || ''),
   };
 }
 
@@ -647,9 +731,9 @@ function defaultAdminMeta(id, letterMeta, brief) {
     revoked: !!lm.r,
     locked,
     theme: lm.t || (brief && brief.t) || 'leaves',
-    to: locked ? '' : (lm.to || (brief && brief.to) || ''),
-    from: locked ? '' : (lm.f || (brief && brief.f) || ''),
-    snippet: locked ? '' : (lm.s || (brief && brief.s) || ''),
+    to: locked ? '' : normalizeName(lm.to || (brief && brief.to) || ''),
+    from: locked ? '' : normalizeName(lm.f || (brief && brief.f) || ''),
+    snippet: locked ? '' : normalizeSnippet(lm.s || (brief && brief.s) || ''),
     viewCount: 0,
     maxViews: lm.m == null ? null : lm.m,
     risk: 'none',
@@ -703,9 +787,9 @@ function normalizeAdminMeta(rec, id) {
     revoked: !!rec.revoked,
     locked: !!rec.locked,
     theme: typeof rec.theme === 'string' && rec.theme ? rec.theme : 'leaves',
-    to: rec.locked ? '' : (typeof rec.to === 'string' ? rec.to : ''),
-    from: rec.locked ? '' : (typeof rec.from === 'string' ? rec.from : ''),
-    snippet: rec.locked ? '' : (typeof rec.snippet === 'string' ? rec.snippet : ''),
+    to: rec.locked ? '' : normalizeName(typeof rec.to === 'string' ? rec.to : ''),
+    from: rec.locked ? '' : normalizeName(typeof rec.from === 'string' ? rec.from : ''),
+    snippet: rec.locked ? '' : normalizeSnippet(typeof rec.snippet === 'string' ? rec.snippet : ''),
     viewCount: Number(rec.viewCount) || 0,
     maxViews: rec.maxViews == null ? null : Number(rec.maxViews),
     risk: RISK_LEVELS.has(rec.risk) ? rec.risk : 'none',
@@ -731,6 +815,36 @@ function keepFor(rec) {
    admin:booted 兼容旧标记；admin:backfill 记录进度供前端显示“索引正在生成”。 */
 const BACKFILL_META_KEY = 'admin:backfill';
 const BACKFILL_LOCK_KEY = 'admin:backfill:lock';
+const BACKFILL_STATE_TTL = 7 * 86400;
+const ADMIN_META_KEYS = ['id', 'createdAt', 'expiresAt', 'revoked', 'locked', 'theme', 'to', 'from', 'snippet',
+  'viewCount', 'maxViews', 'risk', 'adminNote', 'flaggedAt', 'updatedAt', 'lastAccessAt',
+  'ipHash', 'userAgentHash', 'createdAtIso', 'reviewedAt'];
+const INDEX_META_KEYS = ['i', 'c', 'e', 'm', 'x', 't', 'to', 'f', 'r', 'risk', 'rv', 'v', 'a', 's'];
+
+function indexMetaComplete(m) {
+  return !!(m && typeof m === 'object' && INDEX_META_KEYS.every(k => Object.prototype.hasOwnProperty.call(m, k)));
+}
+function adminMetaComplete(rec) {
+  return !!(rec && typeof rec === 'object' && ADMIN_META_KEYS.every(k => Object.prototype.hasOwnProperty.call(rec, k)));
+}
+
+function backfillStatusFrom(booted, st) {
+  const row = st && typeof st === 'object' ? st : {};
+  const totalRaw = row.total;
+  const total = totalRaw != null && Number.isFinite(Number(totalRaw)) ? Math.max(0, Number(totalRaw)) : null;
+  const scanned = Math.max(0, Number(row.scanned) || 0);
+  const stage = booted ? 'done' : (typeof row.stage === 'string' && row.stage ? row.stage : 'queued');
+  return {
+    indexing: !booted,
+    done: !!booted,
+    stage,
+    scanned,
+    total,
+    remaining: total == null ? null : Math.max(0, total - scanned),
+    startedAt: Number(row.startedAt) || null,
+    updatedAt: Number(row.updatedAt) || null,
+  };
+}
 
 async function backfillStatus(env) {
   const booted = await env.LETTERS.get('admin:booted');
@@ -739,14 +853,17 @@ async function backfillStatus(env) {
     const raw = await env.LETTERS.get(BACKFILL_META_KEY);
     if (raw) st = JSON.parse(raw);
   } catch { }
-  return {
-    indexing: !booted,
-    done: !!booted,
-    scanned: (st && Number(st.scanned)) || 0,
-    updatedAt: (st && st.updatedAt) || null,
-  };
+  return backfillStatusFrom(booted, st);
 }
 
+async function saveBackfillState(env, st) {
+  st.updatedAt = Math.floor(Date.now() / 1000);
+  await env.LETTERS.put(BACKFILL_META_KEY, JSON.stringify(st), { expirationTtl: BACKFILL_STATE_TTL });
+}
+
+/* 旧信补建/校验后台索引：不在后台请求里同步跑，交给 ctx.waitUntil 分片跑，
+   先统计总数（阶段 counting，可续跑），再逐页补索引或修复缺字段记录（阶段 scanning），
+   单次超过时间预算就保存 cursor 与进度等下一次请求接着跑。 */
 async function runBackfill(env) {
   if (await env.LETTERS.get('admin:booted')) return 0;
   try {
@@ -761,49 +878,107 @@ async function runBackfill(env) {
     const raw = await env.LETTERS.get(BACKFILL_META_KEY);
     if (raw) state = JSON.parse(raw) || {};
   } catch { state = {}; }
-  let cursor = state.cursor || undefined;
-  let scanned = Number(state.scanned) || 0;
-  let finished = false;
+  state.startedAt = state.startedAt || now;
+  state.scanned = Math.max(0, Number(state.scanned) || 0);
+  state.repaired = Math.max(0, Number(state.repaired) || 0);
 
   try {
+    // 阶段一：统计所有形如 letter:<id> 的键，给“补建中 X / Y”提供分母（可断点续数）
+    if (state.total == null) {
+      state.stage = 'counting';
+      state.counted = Math.max(0, Number(state.counted) || 0);
+      await saveBackfillState(env, state);
+      while (true) {
+        const res = await env.LETTERS.list({ prefix: 'letter:', limit: 1000, cursor: state.countCursor || undefined });
+        const keys = (res && res.keys) || [];
+        for (const k of keys) {
+          const id = k.name.slice('letter:'.length);
+          if (/^[a-z0-9]{6,16}$/.test(id)) state.counted++;
+        }
+        const nextCursor = res && res.cursor;
+        if (!res || res.list_complete || !nextCursor) {
+          state.total = state.counted;
+          state.countCursor = null;
+          state.stage = 'scanning';
+          await saveBackfillState(env, state);
+          break;
+        }
+        state.countCursor = nextCursor;
+        await saveBackfillState(env, state);
+        if (Date.now() - startedMs > BACKFILL_BUDGET_MS) return 0;
+      }
+    }
+
+    // 阶段二：逐页补索引，并校验已有 admin:meta 字段完整性和索引 metadata 完整性
+    state.stage = 'scanning';
+    let cursor = state.cursor || undefined;
+    let finished = false;
     while (true) {
       const res = await env.LETTERS.list({ prefix: 'letter:', limit: 100, cursor });
       const keys = (res && res.keys) || [];
       for (const k of keys) {
         const id = k.name.slice('letter:'.length);
         if (!/^[a-z0-9]{6,16}$/.test(id)) continue;
-        if (await env.LETTERS.get('admin:meta:' + id)) continue;
-        const rec = await getAdminMeta(env, id, k.metadata || null);
-        if (!rec) continue;
-        rec.viewCount = Number(await env.LETTERS.get('views:' + id)) || 0;
-        await saveAdminMeta(env, id, rec, keepFor(rec));
-        scanned++;
+        state.scanned++;
+        const existingRaw = await env.LETTERS.get('admin:meta:' + id);
+        let rawObj = null, existing = null;
+        if (existingRaw) {
+          try {
+            rawObj = JSON.parse(existingRaw);
+            if (rawObj && typeof rawObj === 'object') existing = normalizeAdminMeta(rawObj, id);
+          } catch { }
+        }
+        if (existing) {
+          // 核对索引 metadata 是否缺少字段；旧记录字段不全时用规范化后的默认值重建
+          let idxOk = false;
+          try {
+            const ig = await env.LETTERS.getWithMetadata(indexKey(existing.createdAt, id));
+            const im = ig && ig.metadata;
+            idxOk = !!(im && indexMetaComplete(im) && im.i === id);
+          } catch { }
+          if (!rawObj || !adminMetaComplete(rawObj) || !idxOk) {
+            existing.viewCount = Number(await env.LETTERS.get('views:' + id)) || existing.viewCount || 0;
+            await saveAdminMeta(env, id, existing, keepFor(existing));
+            state.repaired++;
+          }
+        } else {
+          const rec = await getAdminMeta(env, id, k.metadata || null);
+          if (!rec) continue;
+          rec.viewCount = Number(await env.LETTERS.get('views:' + id)) || 0;
+          await saveAdminMeta(env, id, rec, keepFor(rec));
+        }
       }
       const nextCursor = res && res.cursor;
-      if (!res || res.list_complete || !nextCursor) { finished = true; cursor = null; break; }
+      if (!res || res.list_complete || !nextCursor) {
+        finished = true;
+        state.cursor = null;
+        state.stage = 'done';
+        break;
+      }
+      state.cursor = nextCursor;
+      await saveBackfillState(env, state);
+      if (Date.now() - startedMs > BACKFILL_BUDGET_MS) {
+        state.stage = 'paused';
+        await saveBackfillState(env, state);
+        break;
+      }
       cursor = nextCursor;
-      if (Date.now() - startedMs > BACKFILL_BUDGET_MS) break;
     }
-    const stamp = Math.floor(Date.now() / 1000);
-    const saved = {
-      cursor: cursor || null,
-      scanned,
-      done: finished,
-      startedAt: state.startedAt || now,
-      updatedAt: stamp,
-    };
     if (finished) {
+      if (state.total != null) state.scanned = Math.min(state.scanned, state.total);
+      state.done = true;
+      state.stage = 'done';
       await Promise.all([
         env.LETTERS.put('admin:booted', '1'),
-        env.LETTERS.put(BACKFILL_META_KEY, JSON.stringify(saved), { expirationTtl: 7 * 86400 }),
+        saveBackfillState(env, state),
       ]);
     } else {
-      await env.LETTERS.put(BACKFILL_META_KEY, JSON.stringify(saved), { expirationTtl: 7 * 86400 });
+      await saveBackfillState(env, state);
     }
   } finally {
     try { await env.LETTERS.delete(BACKFILL_LOCK_KEY); } catch { }
   }
-  return scanned;
+  return state.scanned;
 }
 
 async function ensureAdminBoot(env, ctx) {
@@ -819,8 +994,10 @@ async function startAdminBackfill(env, ctx) {
   const now = Math.floor(Date.now() / 1000);
   await env.LETTERS.delete('admin:booted');
   await env.LETTERS.put(BACKFILL_META_KEY, JSON.stringify({
-    cursor: null, scanned: 0, done: false, startedAt: now, updatedAt: now,
-  }), { expirationTtl: 7 * 86400 });
+    cursor: null, scanCursor: null, countCursor: null,
+    scanned: 0, counted: 0, repaired: 0, total: null,
+    stage: 'queued', done: false, startedAt: now, updatedAt: now,
+  }), { expirationTtl: BACKFILL_STATE_TTL });
   if (ctx && typeof ctx.waitUntil === 'function') {
     ctx.waitUntil(runBackfill(env).catch(() => 0));
   }
@@ -835,39 +1012,64 @@ async function syncAdminRevoked(env, id, letterMeta, keepExp) {
   await saveAdminMeta(env, id, next, { expiration: keepExp });
 }
 
+/* 分配 8 位信件 ID：优先由 Durable Object 单例串行发号（跨 isolate 严格不重号），
+   没有 DO 绑定时退回 KV 预检 + 多次重试（极端并发下仍可能被覆盖，配置 DO 后消除）。 */
+async function allocateLetterId(env) {
+  if (countersAvailable(env)) {
+    try {
+      const r = await counterCall(env, 'ids', '/id/reserve', {});
+      if (r && r.ok && typeof r.id === 'string' && /^[a-z0-9]{8}$/.test(r.id)) return r.id;
+    } catch { }
+  }
+  for (let i = 0; i < 12; i++) {
+    const cand = randomId(8);
+    if (!(await env.LETTERS.get('letter:' + cand))) return cand;
+  }
+  return '';
+}
+
 /* ---------- 创建 ---------- */
 async function createLetter(req, env, ctx) {
+  // 所有创建失败都按分类计数（诊断用，写入失败不影响正常响应）
+  const fail = (code, status = 400, extra = {}) => {
+    bumpErrorMetric(env, ctx, 'create.' + code);
+    return json({ error: code }, status, extra);
+  };
   // 声明的请求体已经超过上限时不必解析 JSON，直接按过大处理
   const bodyLimit = MAX_PAYLOAD + 16384;
   const declared = Number(req.headers.get('content-length'));
-  if (Number.isFinite(declared) && declared > bodyLimit) return json({ error: 'too_large' }, 413);
+  if (Number.isFinite(declared) && declared > bodyLimit) return fail('too_large', 413);
   const capped = await readJsonCapped(req, bodyLimit);
-  if (capped.tooLarge) return json({ error: 'too_large' }, 413);
+  if (capped.tooLarge) return fail('too_large', 413);
   const body = capped.body;
-  if (!body || typeof body.payload !== 'string' || !body.payload) return json({ error: 'bad_request' }, 400);
+  if (!body || typeof body.payload !== 'string' || !body.payload) return fail('bad_request', 400);
 
   // 先按字符数挡一次（UTF-8 的字节数只会更多），再按真实字节数算
-  if (body.payload.length > MAX_PAYLOAD) return json({ error: 'too_large' }, 413);
-  if (new TextEncoder().encode(body.payload).length > MAX_PAYLOAD) return json({ error: 'too_large' }, 413);
+  if (body.payload.length > MAX_PAYLOAD) return fail('too_large', 413);
+  if (new TextEncoder().encode(body.payload).length > MAX_PAYLOAD) return fail('too_large', 413);
 
   const enc = body.enc ? 1 : 0;
-  const bad = await validatePayload(body.payload, enc);
-  if (bad) return json({ error: bad }, 400);
+  let photoRejected = false;
+  const bad = await validatePayload(body.payload, enc, () => {
+    photoRejected = true;
+    bumpErrorMetric(env, ctx, 'create.photo_rejected');
+  });
+  if (bad) return photoRejected ? json({ error: bad }, 400) : fail(bad, 400);
   const cleanPayload = canonicalPayload(body.payload, enc);
 
   // 有效期只认白名单：不认识的值（包括已下线的 never）直接拒绝
   const expKey = body.expires === undefined ? '30d' : body.expires;
   if (typeof expKey !== 'string' || !Object.prototype.hasOwnProperty.call(EXPIRES, expKey)) {
-    return json({ error: 'bad_expires' }, 400);
+    return fail('bad_expires', 400);
   }
 
   const theme = body.theme === undefined ? 'leaves' : body.theme;
-  if (typeof theme !== 'string' || !THEMES.has(theme)) return json({ error: 'bad_theme' }, 400);
+  if (typeof theme !== 'string' || !THEMES.has(theme)) return fail('bad_theme', 400);
 
   let maxViews = null;
   if (body.maxViews !== undefined && body.maxViews !== null && body.maxViews !== 0) {
     const n = Number(body.maxViews);
-    if (!Number.isInteger(n) || n < 1 || n > MAX_VIEWS) return json({ error: 'bad_max_views' }, 400);
+    if (!Number.isInteger(n) || n < 1 || n > MAX_VIEWS) return fail('bad_max_views', 400);
     maxViews = n;
   }
 
@@ -881,10 +1083,10 @@ async function createLetter(req, env, ctx) {
   // 只读预检：明显超限的请求直接 429，省一次人机验证往返
   const usedBefore = Number(await env.LETTERS.get(bucket)) || 0;
   if (!countersAvailable(env) && usedBefore + (pendingCreates.get(ip) || 0) >= limit) {
-    return json({ error: 'rate_limited' }, 429, { 'retry-after': hourRetry() });
+    return fail('rate_limited', 429, { 'retry-after': hourRetry() });
   }
   if (countersAvailable(env) && usedBefore >= limit) {
-    return json({ error: 'rate_limited' }, 429, { 'retry-after': hourRetry() });
+    return fail('rate_limited', 429, { 'retry-after': hourRetry() });
   }
   // 人机验证：配置了 Turnstile 时必须先通过 siteverify，失败不占用创建额度。
   if (turnstileSettings(env)) {
@@ -894,9 +1096,9 @@ async function createLetter(req, env, ctx) {
     const turnstile = await verifyTurnstile(env, tsToken, ip);
     if (!turnstile.ok) {
       if (turnstile.error === 'turnstile_unavailable') {
-        return json({ error: 'turnstile_unavailable' }, 503, { 'retry-after': '5' });
+        return fail('turnstile_unavailable', 503, { 'retry-after': '5' });
       }
-      return json({ error: turnstile.error }, 403);
+      return fail(turnstile.error, 403);
     }
   }
   // 通过人机验证后才占用创建额度。配置了 COUNTERS 时交给 Durable Object 原子占位；
@@ -909,7 +1111,7 @@ async function createLetter(req, env, ctx) {
     try {
       const r = await counterCall(env, 'create:' + ip, '/create/reserve', { hour, limit });
       if (!r.ok) {
-        return json({ error: 'rate_limited' }, 429, { 'retry-after': String(r.retryAfter || Math.max(1, (hour + 1) * 3600 - Math.floor(Date.now() / 1000))) });
+        return fail('rate_limited', 429, { 'retry-after': String(r.retryAfter || Math.max(1, (hour + 1) * 3600 - Math.floor(Date.now() / 1000))) });
       }
       counterReserved = true;
       try { await env.LETTERS.put(bucket, String(Number(r.used) || 1), { expirationTtl: 3600 * 2 }); } catch { }
@@ -920,7 +1122,7 @@ async function createLetter(req, env, ctx) {
     const used = Number(await env.LETTERS.get(bucket)) || 0;
     const pending = pendingCreates.get(ip) || 0;
     if (used + pending >= limit) {
-      return json({ error: 'rate_limited' }, 429, { 'retry-after': hourRetry() });
+      return fail('rate_limited', 429, { 'retry-after': hourRetry() });
     }
     pendingCreates.set(ip, pending + 1);
     pendingSlot = true;
@@ -949,20 +1151,16 @@ async function createLetter(req, env, ctx) {
       const d = JSON.parse(cleanPayload);
       to = String(d.to || '').slice(0, 16);
       from = String(d.from || '').slice(0, 16);
-      snippet = String(d.m || '').replace(/\s+/g, ' ').slice(0, 48);
+      snippet = normalizeSnippet(d.m || '').slice(0, 48);
       meta.to = to;
       meta.f = from;
       meta.s = snippet;
     } catch { }
   }
 
-  // 8 位随机 ID 碰撞概率极低，写入前还是探一下，撞了就重试
-  let id = '';
-  for (let i = 0; i < 5; i++) {
-    const cand = randomId(8);
-    if (!(await env.LETTERS.get('letter:' + cand))) { id = cand; break; }
-  }
-  if (!id) return json({ error: 'internal' }, 500);
+  // 8 位随机 ID：配置 Durable Object 时由单例串行发号并记录已发放 ID，跨 isolate 也不撞号
+  const id = await allocateLetterId(env);
+  if (!id) return fail('internal', 500);
   const value = await gzip(cleanPayload);
   const keep = expiresAt ? { expiration: expiresAt + KEEP_AFTER_EXPIRY } : {};
   const brief = { c: now, e: expiresAt, x: enc, t: theme, to: meta.to, f: meta.f, s: meta.s, m: maxViews };
@@ -1078,12 +1276,13 @@ async function mirrorOpen(env, id, meta, next, now) {
    配置了 COUNTERS 时由 view:<id> Durable Object 串行计数，
    跨 isolate 并发也不会多记，“只看一次”以它为准；
    没有 DO 绑定时退回 KV 读改写 + isolate 内 pendingOpens 占位（近似值）。 */
-async function openLetter(id, req, env) {
+async function openLetter(id, req, env, ctx) {
   const ip = req.headers.get('cf-connecting-ip') || 'local';
   const sec = Math.floor(Date.now() / 1000);
   const bucket = 'rl:open:' + ip + ':' + Math.floor(sec / OPEN_WINDOW);
   const hits = Number(await env.LETTERS.get(bucket)) || 0;
   if (hits >= OPEN_LIMIT) {
+    bumpErrorMetric(env, ctx, 'open.rate_limited');
     return json({ error: 'rate_limited' }, 429, { 'retry-after': String(OPEN_WINDOW - (sec % OPEN_WINDOW)) });
   }
   await env.LETTERS.put(bucket, String(hits + 1), { expirationTtl: OPEN_WINDOW * 2 });
@@ -1332,7 +1531,7 @@ async function audit(env, entry) {
   return false;
 }
 
-async function adminLogin(req, env) {
+async function adminLogin(req, env, ctx) {
   const body = await readJson(req);
   const password = body && typeof body.password === 'string' ? body.password : '';
   const ip = req.headers.get('cf-connecting-ip') || 'local';
@@ -1348,6 +1547,7 @@ async function adminLogin(req, env) {
 
   if (rec && Number(rec.n) >= ADMIN_FAIL_LIMIT && now < Number(rec.until || 0)) {
     await audit(env, { action: 'admin_login_failed', result: 'rate_limited', detail: ipHash.slice(0, 8) });
+    bumpErrorMetric(env, ctx, 'admin_login.rate_limited');
     const wait = Math.max(1, Number(rec.until) - now);
     return adminJson(
       { error: 'rate_limited', retryAfter: wait },
@@ -1361,6 +1561,7 @@ async function adminLogin(req, env) {
   if (!v.configured) return adminJson({ error: 'admin_disabled' }, 503);
 
   if (!v.ok) {
+    bumpErrorMetric(env, ctx, 'admin_login.failed');
     const n = (rec ? Number(rec.n) || 0 : 0) + 1;
     const until = now + ADMIN_FAIL_WINDOW;
     await env.LETTERS.put(failKey, JSON.stringify({ n, until }), { expirationTtl: ADMIN_FAIL_WINDOW });
@@ -1438,10 +1639,10 @@ function parseAdminFilter(sp) {
     ? '1'
     : (['0', 'no', 'false', 'unreviewed'].includes(revRaw) ? '0' : '');
   return {
-    q: (sp.get('q') || '').trim().toLowerCase().slice(0, 64),
-    to: (sp.get('to') || '').trim().toLowerCase().slice(0, 32),
-    from: (sp.get('from') || '').trim().toLowerCase().slice(0, 32),
-    theme: (sp.get('theme') || '').trim().slice(0, 24),
+    q: normalizeBody(sp.get('q') || '').trim().toLowerCase().slice(0, 64),
+    to: normalizeName(sp.get('to') || '').toLowerCase().slice(0, 32),
+    from: normalizeName(sp.get('from') || '').toLowerCase().slice(0, 32),
+    theme: normalizeBody(sp.get('theme') || '').trim().slice(0, 24),
     enc: String(enc || '').slice(0, 4),
     status: (sp.get('status') || '').trim().slice(0, 24),
     risk: (sp.get('risk') || '').trim().slice(0, 24),
@@ -1483,10 +1684,10 @@ async function adminEntryMatches(env, id, m, f, now) {
   if (f.theme && m.t !== f.theme) return false;
   if (f.enc !== '' && String(m.x || 0) !== f.enc) return false;
   if (f.risk && (m.risk || 'none') !== f.risk) return false;
-  if (f.to && !String(m.to || '').toLowerCase().includes(f.to)) return false;
-  if (f.from && !String(m.f || '').toLowerCase().includes(f.from)) return false;
+  if (f.to && !normalizeName(m.to || '').toLowerCase().includes(f.to)) return false;
+  if (f.from && !normalizeName(m.f || '').toLowerCase().includes(f.from)) return false;
   if (f.q) {
-    const hay = [id, m.to, m.f, m.s].join(' ').toLowerCase();
+    const hay = [id, normalizeName(m.to || ''), normalizeName(m.f || ''), normalizeSnippet(m.s || '')].join(' ').toLowerCase();
     if (!hay.includes(f.q)) return false;
   }
   if (f.reviewed !== '' || f.reviewedSince || f.reviewedUntil) {
@@ -1568,7 +1769,7 @@ async function adminListLetters(env, url, ctx) {
     return publicRow(rec, views);
   }));
 
-  return adminJson({ items, nextCursor, indexing, scannedPages: pages });
+  return adminJson({ items, nextCursor, indexing, scannedPages: pages, backfill: await backfillStatus(env) });
 }
 
 /* ---------- 导出（JSON / CSV） ----------
@@ -1708,12 +1909,26 @@ async function adminExport(env, url, nonce) {
   if (!exportAudited) return adminJson({ error: 'audit_failed' }, 500);
 
   const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+  const exportedAt = new Date().toISOString();
+  const exportMetaHeaders = {
+    'x-export-count': String(rows.length),
+    'x-export-truncated': truncated ? '1' : '0',
+    'x-export-limit': String(EXPORT_MAX),
+  };
   if (format === 'json') {
-    const body = JSON.stringify({ exportedAt: new Date().toISOString(), count: rows.length, truncated, items: rows }, null, 2);
+    const body = JSON.stringify({
+      exportedAt,
+      count: rows.length,
+      truncated,
+      limit: EXPORT_MAX,
+      filters: filterDesc || null,
+      items: rows,
+    }, null, 2);
     return new Response(body, {
       status: 200,
       headers: {
         ...ADMIN_HEADERS,
+        ...exportMetaHeaders,
         'content-type': 'application/json; charset=utf-8',
         'content-disposition': 'attachment; filename="shuxin-letters-' + stamp + '.json"',
       },
@@ -1721,12 +1936,22 @@ async function adminExport(env, url, nonce) {
   }
   const cols = ['id', 'createdAt', 'expiresAt', 'status', 'encrypted', 'theme', 'to', 'from', 'snippet',
     'viewCount', 'maxViews', 'risk', 'adminNote', 'flaggedAt', 'reviewedAt', 'lastAccessAt', 'updatedAt', 'revoked'];
-  const lines = [cols.join(',')];
+  // CSV 文件内写入导出时间、筛选条件、是否截断与实际条数，单独打开文件也能知道是否只有前 1000 条
+  const csvFilter = String(filterDesc || '无').replace(/[\r\n]+/g, ' ').slice(0, 500);
+  const lines = [
+    '# 见信如树导出',
+    '# 导出时间：' + exportedAt,
+    '# 筛选条件：' + csvFilter,
+    '# 是否截断：' + (truncated ? '是（已达上限 ' + EXPORT_MAX + ' 条，仅导出前 ' + rows.length + ' 条）' : '否'),
+    '# 实际条数：' + rows.length,
+    cols.join(','),
+  ];
   for (const row of rows) lines.push(cols.map(c => csvCell(row[c])).join(','));
   return new Response('\ufeff' + lines.join('\r\n') + '\r\n', {
     status: 200,
     headers: {
       ...ADMIN_HEADERS,
+      ...exportMetaHeaders,
       'content-type': 'text/csv; charset=utf-8',
       'content-disposition': 'attachment; filename="shuxin-letters-' + stamp + '.csv"',
     },
@@ -1771,7 +1996,7 @@ async function adminGetLetter(id, env) {
   try {
     const text = await gunzipText(got.value);
     payload = JSON.parse(text);
-    if (payload && typeof payload.m === 'string') body = payload.m;
+    if (payload && typeof payload.m === 'string') body = normalizeBody(payload.m);
   } catch { payload = null; }
 
   const hasPhoto = !!(payload && typeof payload.p === 'string' && payload.p);
@@ -1779,8 +2004,8 @@ async function adminGetLetter(id, env) {
     ...detail,
     encrypted: false,
     body,
-    to: payload && typeof payload.to === 'string' ? payload.to : row.to,
-    from: payload && typeof payload.from === 'string' ? payload.from : row.from,
+    to: payload && typeof payload.to === 'string' ? normalizeName(payload.to) : row.to,
+    from: payload && typeof payload.from === 'string' ? normalizeName(payload.from) : row.from,
     hasPhoto,
     // 照片不放进详情 JSON，避免大 base64 把详情接口和页面拖重；前端按需请求独立接口
     photoUrl: hasPhoto ? '/admin/api/letters/' + id + '/photo' : null,
@@ -2195,6 +2420,7 @@ async function adminStats(env, ctx) {
   let pages = 0;
   let total = 0, plain = 0, encrypted = 0, revoked = 0, expired = 0, highRisk = 0, latestCreated = 0;
   let reviewed = 0, unreviewed = 0, encryptedUnreviewed = 0, purgeable = 0;
+  let complete = false;
   const nowSec = Math.floor(Date.now() / 1000);
   while (pages < 50) {
     const res = await env.LETTERS.list({ prefix: 'admin:idx:', limit: 1000, cursor: cursorIn });
@@ -2216,11 +2442,32 @@ async function adminStats(env, ctx) {
       }
       if (Number(m.c) > latestCreated) latestCreated = Number(m.c);
     }
-    if (!res || res.list_complete) break;
+    if (!res || res.list_complete || !res.cursor) { complete = true; break; }
     cursorIn = res.cursor;
-    if (!cursorIn) break;
+    if (!cursorIn) { complete = true; break; }
   }
+  // 50 页（约 5 万条）还没扫完时总数/分类计数偏少，明确标 truncated，后台页面提示
+  const truncated = !complete;
   const last = Number(await env.LETTERS.get('admin:lastAccess')) || null;
+
+  // 当日接口异常分类计数（近似，只用于诊断）
+  const errorsDate = new Date().toISOString().slice(0, 10);
+  const errors = {};
+  try {
+    let ec;
+    for (let ep = 0; ep < 5; ep++) {
+      const r = await env.LETTERS.list({ prefix: 'metric:err:' + errorsDate + ':', limit: 1000, cursor: ec });
+      const ks = (r && r.keys) || [];
+      for (const k of ks) {
+        const code = k.name.slice(('metric:err:' + errorsDate + ':').length);
+        const n = Number(await env.LETTERS.get(k.name)) || 0;
+        if (code && n > 0) errors[code] = n;
+      }
+      if (!r || r.list_complete || !r.cursor) break;
+      ec = r.cursor;
+    }
+  } catch { }
+
   return adminJson({
     total,
     plain,
@@ -2234,6 +2481,11 @@ async function adminStats(env, ctx) {
     latestCreated: latestCreated || null,
     latestAccessed: last,
     purgeable,
+    truncated,
+    scannedPages: pages,
+    backfill: await backfillStatus(env),
+    errors,
+    errorsDate,
     viewsApproximate: !countersAvailable(env),
     counters: countersAvailable(env),
     indexing,
@@ -2244,13 +2496,24 @@ async function handleAdminApi(req, env, url, ctx) {
   const p = url.pathname;
   let m;
 
-  if (p === '/admin/api/login' && req.method === 'POST') return adminLogin(req, env);
+  if (p === '/admin/api/login' && req.method === 'POST') return adminLogin(req, env, ctx);
 
   const authed = await isAdmin(req, env);
-  if (!authed) return adminJson({ error: 'unauthorized' }, 401);
+  if (!authed) {
+    bumpErrorMetric(env, ctx, 'admin.unauthorized');
+    return adminJson({ error: 'unauthorized' }, 401);
+  }
 
   if (p === '/admin/api/session' && req.method === 'GET') {
-    return adminJson({ ok: true, sessionTtl: ADMIN_SESSION_TTL });
+    const nowSec = Math.floor(Date.now() / 1000);
+    const obj = decodeSessionPayload(getCookie(req, ADMIN_COOKIE));
+    const expiresAt = obj && typeof obj.e === 'number' && obj.e > 0 ? obj.e : nowSec + ADMIN_SESSION_TTL;
+    return adminJson({
+      ok: true,
+      sessionTtl: ADMIN_SESSION_TTL,
+      expiresAt,
+      remainingSec: Math.max(0, expiresAt - nowSec),
+    });
   }
   if (p === '/admin/api/logout' && req.method === 'POST') {
     try { await revokeSession(env, getCookie(req, ADMIN_COOKIE)); } catch { }
@@ -2409,7 +2672,7 @@ function managePage(id) {
   <button class="ghost" id="back">回到首页</button>
   <p class="msg" id="msg" role="status"></p>
 </div>
-<script src="/js/manage.js?v=41"></script>
+<script src="/js/manage.js?v=42"></script>
 </body></html>`;
   return new Response(html, {
     headers: {
@@ -2446,6 +2709,7 @@ export default {
         return await handleAdminApi(req, env, url, ctx);
       } catch {
         // 不泄露栈信息、KV key 结构或内部细节
+        bumpErrorMetric(env, ctx, 'admin.internal');
         return adminJson({ error: 'internal' }, 500);
       }
     }
@@ -2504,7 +2768,7 @@ export default {
     m = p.match(/^\/api\/letters\/([a-z0-9]{6,16})\/opened\/?$/);
     if (m) {
       if (req.method !== 'POST') return allowOnly('POST');
-      return openLetter(m[1], req, env);
+      return openLetter(m[1], req, env, ctx);
     }
 
     m = p.match(/^\/api\/letters\/([a-z0-9]{6,16})\/revoke\/?$/);

@@ -103,6 +103,9 @@ export function adminPage(nonce) {
   .panel-head h2{margin:0}
   .idx-note{margin:0 0 10px;padding:8px 10px;border-radius:8px;background:#fdf6e6;color:#7a5a14;font-size:12px}
   .stats-note{margin:-6px 0 16px;font-size:11px;line-height:1.65;color:rgba(35,38,43,.6)}
+  .stats-warn{margin:-6px 0 16px;padding:8px 10px;border-radius:8px;background:#fdf1e0;color:#7a4d0c;font-size:12px;line-height:1.6}
+  .session-warn{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:0 0 12px;padding:10px 12px;border-radius:10px;background:#fff4e5;border:1px solid rgba(180,120,20,.25);color:#7a4d0c;font-size:12px;line-height:1.6}
+  .batch-scope{font-size:11px;color:rgba(35,38,43,.5);white-space:nowrap}
   .filters{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px 10px}
   .filters label{display:flex;flex-direction:column;gap:4px;font-size:11px;color:rgba(35,38,43,.58)}
   .filters input,.filters select,.panel textarea,.panel select{height:34px;padding:0 8px;border:1px solid rgba(35,38,43,.16);border-radius:8px;background:#fafbfc;min-width:0}
@@ -164,8 +167,14 @@ export function adminPage(nonce) {
   <button id="logout" type="button">退出登录</button>
 </header>
 <main>
+  <div class="session-warn" id="sessionWarn" role="status" hidden>
+    <span id="sessionWarnText">登录即将到期，请先保存正在填写的内容。</span>
+    <button class="btn ghost sm" id="reloginBtn" type="button">现在重新登录</button>
+  </div>
   <section class="stats" id="stats" aria-label="总览"></section>
-  <p class="stats-note">信件数量按列表索引统计；打开次数由阅读端显示后上报，配置 Durable Object 时为<b>原子计数</b>（回退 KV 环境仍为近似值）。后台列表读取计数镜像，极端情况下可能短暂滞后，仅用于“只看一次”等次数限制，不作为精确审计依据。</p>
+  <p class="stats-note">信件数量按列表索引统计；打开次数由阅读端显示后上报，配置 Durable Object 时为<b>原子计数</b>（回退 KV 环境仍为近似值）。后台列表读取计数镜像，极端情况下可能短暂滞后，仅用于“只看一次”等次数限制，不作为精确审计依据。统计每次最多扫描 50 页（约 5 万条），超出会提示“未覆盖全部信件”。</p>
+  <p class="stats-warn" id="statsWarn" role="status" hidden></p>
+  <p class="stats-note" id="errorMetrics" aria-live="polite">今日接口异常计数（近似）：加载中…</p>
 
   <section class="panel" aria-label="筛选">
     <h2>筛选与搜索</h2>
@@ -250,7 +259,8 @@ export function adminPage(nonce) {
     </div>
     <p class="idx-note" id="idxNotice" hidden>旧信索引正在后台生成，列表可能暂时不完整；完成后会自动刷新。</p>
     <div class="batch-bar" id="batchBar">
-      <span class="muted" id="selInfo">已选 0 封</span>
+      <span class="muted" id="selInfo">已选 0 封（当前页）</span>
+      <span class="batch-scope" id="batchScope">批量操作仅作用当前页已勾选的信件</span>
       <span class="sel-ids" id="selIds" hidden></span>
       <button class="btn ghost sm" id="selClear" type="button" hidden>清空选择</button>
       <select id="batchAction" aria-label="批量操作">
@@ -384,23 +394,25 @@ export function adminPage(nonce) {
   };
   var state = { stack: [null], nextCursor: null, detail: null, detailId: null, detailSeq: 0, listSeq: 0, auditSeq: 0, statsSeq: 0, indexing: false, idxTimer: 0, selected: new Set(), pageItems: [] };
 
-  function api(path, opts){
+  function apiOnce(path, opts){
+    var o = {};
     opts = opts || {};
-    opts.credentials = 'same-origin';
-    if (opts.body !== undefined && typeof opts.body !== 'string') {
-      opts.headers = { 'content-type': 'application/json' };
-      opts.body = JSON.stringify(opts.body);
+    Object.keys(opts).forEach(function(k){ o[k] = opts[k]; });
+    o.credentials = 'same-origin';
+    if (o.body !== undefined && typeof o.body !== 'string') {
+      o.headers = { 'content-type': 'application/json' };
+      o.body = JSON.stringify(o.body);
     }
     var ac = typeof AbortController === 'function' ? new AbortController() : null;
     var timer = 0;
     if (ac) {
-      opts.signal = ac.signal;
+      o.signal = ac.signal;
       timer = setTimeout(function(){ ac.abort(); }, 20000);
     }
     function done(){ clearTimeout(timer); }
-    return fetch(path, opts).then(function(r){
+    return fetch(path, o).then(function(r){
       return r.json().catch(function(){ return {}; }).then(function(d){
-        if (r.status === 401) { location.reload(); throw new Error('登录已失效'); }
+        if (r.status === 401) { savePendingNote(); location.reload(); throw new Error('登录已失效'); }
         if (!r.ok) {
           var code = d && d.error ? d.error : '请求失败';
           var e = new Error(code);
@@ -422,6 +434,24 @@ export function adminPage(nonce) {
       throw ne;
     }).then(function(d){ done(); return d; }, function(e){ done(); throw e; });
   }
+  /* GET 列表/统计/审计/详情在网络失败、超时或 5xx 时自动短退避重试一次；
+     写操作与导出不自动重试，避免重复提交或重复写审计。 */
+  function api(path, opts, noRetry){
+    opts = opts || {};
+    var method = String(opts.method || 'GET').toUpperCase();
+    var allowRetry = method === 'GET' && !noRetry && String(path).indexOf('/admin/api/export') !== 0;
+    function attempt(n){
+      return apiOnce(path, opts).catch(function(e){
+        if (!allowRetry || n >= 1) throw e;
+        var retriable = e && (e.code === 'timeout' || e.code === 'network' || (e.status >= 500 && e.status < 600));
+        if (!retriable) throw e;
+        return new Promise(function(resolve){
+          setTimeout(function(){ resolve(attempt(n + 1)); }, 600);
+        });
+      });
+    }
+    return attempt(0);
+  }
   function errLabel(e){
     if (!e) return '请求失败';
     if (e.code === 'rate_limited') return '操作太频繁，请 ' + (e.retryAfter ? e.retryAfter + ' 秒后' : '稍后') + '再试';
@@ -442,11 +472,25 @@ export function adminPage(nonce) {
     n.className = 'msg' + (isErr ? ' err' : '');
   }
 
-  function setIndexing(flag){
+  function setIndexing(flag, info){
     var was = state.indexing;
     state.indexing = !!flag;
     var notice = $('#idxNotice');
-    if (notice) notice.hidden = !flag;
+    if (notice) {
+      notice.hidden = !flag;
+      if (flag) {
+        var b = info || {};
+        var total = b.total != null && isFinite(Number(b.total)) ? Number(b.total) : null;
+        var scanned = isFinite(Number(b.scanned)) ? Number(b.scanned) : 0;
+        if (b.stage === 'counting' || total == null) {
+          notice.textContent = '旧信索引正在后台补建：正在统计旧信总数…列表可能暂时不完整；完成后会自动刷新。';
+        } else if (b.stage === 'paused') {
+          notice.textContent = '旧信索引正在后台补建：已处理 ' + scanned + ' / ' + total + ' 封（等待下一次后台刷新继续）；完成后会自动刷新。';
+        } else {
+          notice.textContent = '旧信索引正在后台补建：已处理 ' + scanned + ' / ' + total + ' 封；完成后会自动刷新。';
+        }
+      }
+    }
     clearTimeout(state.idxTimer);
     if (flag) {
       state.idxTimer = setTimeout(function(){
@@ -482,7 +526,22 @@ export function adminPage(nonce) {
     var seq = ++state.statsSeq;
     return api('/admin/api/stats').then(function(d){
       if (seq !== state.statsSeq) return;
-      setIndexing(d.indexing);
+      setIndexing(d.indexing, d.backfill);
+      var sw = $('#statsWarn');
+      if (sw) {
+        sw.hidden = !d.truncated;
+        sw.textContent = d.truncated
+          ? '统计未覆盖全部信件：本次只扫描了前 ' + (d.scannedPages || 50) + ' 页索引（上限约 5 万条），总数、未加密/已加密、风险与审核等数字可能偏少；规模更大时需改用独立计数器或迁移 D1。'
+          : '';
+      }
+      var em = $('#errorMetrics');
+      if (em) {
+        var errs = d.errors || {};
+        var keys = Object.keys(errs).sort();
+        em.textContent = keys.length
+          ? '今日接口异常计数（近似，' + (d.errorsDate || '') + '）：' + keys.map(function(k){ return k + ' ×' + errs[k]; }).join('，')
+          : '今日接口异常计数（近似' + (d.errorsDate ? '，' + d.errorsDate : '') + '）：暂无记录';
+      }
       var box = $('#stats');
       box.textContent = '';
       var cards = [
@@ -558,7 +617,7 @@ export function adminPage(nonce) {
     var seq = ++state.listSeq;
     return api('/admin/api/letters?' + p.toString()).then(function(d){
       if (seq !== state.listSeq) return;
-      setIndexing(d.indexing);
+      setIndexing(d.indexing, d.backfill);
       state.nextCursor = d.nextCursor || null;
       var items = d.items || [];
       // 只保留当前页上的勾选，避免自动刷新或翻页后隐藏的旧 ID 被带入批量操作
@@ -579,7 +638,7 @@ export function adminPage(nonce) {
   function updateSelInfo(){
     var ids = Array.from(state.selected);
     var n = ids.length;
-    $('#selInfo').textContent = '已选 ' + n + ' 封';
+    $('#selInfo').textContent = '已选 ' + n + ' 封（当前页）';
     var idsEl = $('#selIds');
     idsEl.hidden = n === 0;
     idsEl.textContent = n ? selectedIdText(ids) : '';
@@ -763,6 +822,7 @@ export function adminPage(nonce) {
       } else {
         box.appendChild(el('div', 'muted', '随信照片：无'));
       }
+      box.appendChild(el('div', 'muted', '照片仅按文件头与结构校验（PNG 解压核验 IDAT、JPEG/WebP 分段检查），服务端不做完整图像解码或重采样，展示效果取决于浏览器解码。'));
     }
     $('#riskSel').value = d.risk || 'none';
     $('#noteInput').value = '';
@@ -853,7 +913,7 @@ export function adminPage(nonce) {
     api('/admin/api/letters/' + encodeURIComponent(id) + '/note', {
       method: 'POST', body: { note: newNote, mode: 'append' }
     }).then(function(){ return refreshAfterChange(); })
-      .then(function(){ say('detailMsg', '备注已追加，原备注已保留。'); })
+      .then(function(){ clearPendingNote(); say('detailMsg', '备注已追加，原备注已保留。'); })
       .catch(function(e){ say('detailMsg', '保存失败：' + errLabel(e), true); })
       .then(function(){ setNoteBusy(false); });
   });
@@ -869,7 +929,7 @@ export function adminPage(nonce) {
     api('/admin/api/letters/' + encodeURIComponent(id) + '/note', {
       method: 'POST', body: { note: newNote, mode: 'replace' }
     }).then(function(){ return refreshAfterChange(); })
-      .then(function(){ say('detailMsg', newNote ? '备注已覆盖。' : '备注已清空。'); })
+      .then(function(){ clearPendingNote(); say('detailMsg', newNote ? '备注已覆盖。' : '备注已清空。'); })
       .catch(function(e){ say('detailMsg', '保存失败：' + errLabel(e), true); })
       .then(function(){ setNoteBusy(false); });
   });
@@ -1005,39 +1065,66 @@ export function adminPage(nonce) {
     }).then(function(){ $('#batchApply').disabled = false; });
   });
 
-  function exportData(format){
+  var exporting = false;
+  function setExporting(on){
+    exporting = !!on;
+    ['#exportJson', '#exportCsv'].forEach(function(sel){
+      var b = $(sel);
+      if (b) b.disabled = !!on;
+    });
+  }
+  async function exportData(format){
+    if (exporting) return;
     var p = queryParams();
     p.set('format', format);
+    setExporting(true);
     say('batchMsg', '正在导出…');
-    fetch('/admin/api/export?' + p.toString(), { credentials: 'same-origin' }).then(function(r){
-      if (r.status === 401) { location.reload(); throw new Error('登录已失效'); }
+    var ac = typeof AbortController === 'function' ? new AbortController() : null;
+    var timer = ac ? setTimeout(function(){ ac.abort(); }, 20000) : 0;
+    var blobUrl = '';
+    try {
+      var opts = { credentials: 'same-origin' };
+      if (ac) opts.signal = ac.signal;
+      var r = await fetch('/admin/api/export?' + p.toString(), opts);
+      if (r.status === 401) { savePendingNote(); location.reload(); throw new Error('登录已失效'); }
       if (!r.ok) {
-        return r.json().catch(function(){ return {}; }).then(function(d){
-          if (d && d.error === 'rate_limited') {
-            var e = new Error('导出太频繁，请 ' + (d.retryAfter || 30) + ' 秒后再试');
-            e.code = 'rate_limited';
-            throw e;
-          }
-          var err = new Error(d.error || '导出失败');
-          err.code = d && d.error;
-          throw err;
-        });
+        var d = {};
+        try { d = await r.json(); } catch (e) { d = {}; }
+        if (d && d.error === 'rate_limited') {
+          var re = new Error('导出太频繁，请 ' + (d.retryAfter || 30) + ' 秒后再试');
+          re.code = 'rate_limited';
+          throw re;
+        }
+        var err = new Error(d.error || '导出失败');
+        err.code = d && d.error;
+        throw err;
       }
       var name = 'shuxin-letters.' + format;
       var mm = /filename="([^"]+)"/.exec(r.headers.get('content-disposition') || '');
       if (mm) name = mm[1];
-      return r.blob().then(function(blob){
-        var url = URL.createObjectURL(blob);
-        var a = document.createElement('a');
-        a.href = url;
-        a.download = name;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        setTimeout(function(){ URL.revokeObjectURL(url); }, 2000);
-        say('batchMsg', '已按当前筛选条件导出 ' + format.toUpperCase());
-      });
-    }).catch(function(e){ say('batchMsg', '导出失败：' + (e.code === 'rate_limited' ? e.message : errLabel(e)), true); });
+      var count = r.headers.get('x-export-count');
+      var truncated = r.headers.get('x-export-truncated') === '1';
+      var blob = await r.blob();
+      blobUrl = URL.createObjectURL(blob);
+      var a = document.createElement('a');
+      a.href = blobUrl;
+      a.download = name;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      say('batchMsg', '已按当前筛选条件导出 ' + (count ? count + ' 条' : format.toUpperCase()) +
+        (truncated ? '（已达上限，仅导出前 ' + (count || '1000') + ' 条，文件头已注明截断）' : ''));
+    } catch (e) {
+      var msg = (e && e.code === 'rate_limited') ? e.message
+        : (e && e.name === 'AbortError') ? '导出超时（20 秒），请检查网络后重试'
+        : (e && e.code === 'timeout') ? '导出超时（20 秒），请检查网络后重试'
+        : errLabel(e);
+      say('batchMsg', '导出失败：' + msg, true);
+    } finally {
+      if (timer) clearTimeout(timer);
+      if (blobUrl) setTimeout(function(){ URL.revokeObjectURL(blobUrl); }, 2000);
+      setExporting(false);
+    }
   }
   $('#exportJson').addEventListener('click', function(){ exportData('json'); });
   $('#exportCsv').addEventListener('click', function(){ exportData('csv'); });
@@ -1110,14 +1197,84 @@ export function adminPage(nonce) {
   });
 
   $('#logout').addEventListener('click', function(){
+    clearPendingNote();
     api('/admin/api/logout', { method: 'POST', body: {} })
       .then(function(){ location.reload(); })
       .catch(function(){ location.reload(); });
   });
 
+  /* ---------- 会话到期提醒与重新登录前备注保护 ---------- */
+  var lastSessionRemaining = null;
+  function clearPendingNote(){
+    try { sessionStorage.removeItem('shuxin-admin-pending-v1'); } catch (e) { }
+  }
+  function savePendingNote(){
+    try {
+      var input = $('#noteInput');
+      var val = input && input.value ? String(input.value) : '';
+      if (!val.trim() || !state.detailId || !state.detail) return;
+      sessionStorage.setItem('shuxin-admin-pending-v1', JSON.stringify({
+        detailId: state.detailId, note: val.slice(0, 1000), savedAt: Date.now()
+      }));
+    } catch (e) { }
+  }
+  function updateSessionWarn(remainingSec){
+    var rem = Number(remainingSec);
+    if (!isFinite(rem)) { lastSessionRemaining = null; $('#sessionWarn').hidden = true; return; }
+    lastSessionRemaining = rem;
+    var box = $('#sessionWarn');
+    if (rem > 0 && rem <= 300) {
+      box.hidden = false;
+      var mins = Math.max(1, Math.ceil(rem / 60));
+      var input = $('#noteInput');
+      var dirty = input && input.value.trim() && !$('#detail').hidden;
+      $('#sessionWarnText').textContent = '登录将在约 ' + mins + ' 分钟后到期。' +
+        (dirty ? '备注输入框里有未保存内容，请先点保存，或点“现在重新登录”保存备注后再继续。' : '请先保存正在填写的内容；到期后需要重新登录。');
+    } else {
+      box.hidden = true;
+    }
+  }
+  function pollSession(){
+    api('/admin/api/session').then(function(d){
+      if (!d) return;
+      var rem = d.remainingSec != null ? Number(d.remainingSec) : (d.expiresAt ? Number(d.expiresAt) - Math.floor(Date.now() / 1000) : NaN);
+      updateSessionWarn(rem);
+    }).catch(function(){ });
+  }
+  $('#reloginBtn').addEventListener('click', function(){
+    savePendingNote();
+    api('/admin/api/logout', { method: 'POST', body: {} }).then(function(){ location.reload(); }).catch(function(){ location.reload(); });
+  });
+  $('#noteInput').addEventListener('input', function(){
+    if (lastSessionRemaining != null) updateSessionWarn(lastSessionRemaining);
+  });
+  function restorePendingNote(){
+    var raw = null;
+    try { raw = sessionStorage.getItem('shuxin-admin-pending-v1'); } catch (e) { return; }
+    if (!raw) return;
+    var p = null;
+    try { p = JSON.parse(raw); } catch (e) { p = null; }
+    if (!p || typeof p.detailId !== 'string' || !/^[a-z0-9]{6,16}$/.test(p.detailId)) {
+      try { sessionStorage.removeItem('shuxin-admin-pending-v1'); } catch (e) { }
+      return;
+    }
+    setTimeout(function(){
+      openDetail(p.detailId).then(function(){
+        if (state.detailId === p.detailId && !$('#noteInput').value.trim()) {
+          $('#noteInput').value = typeof p.note === 'string' ? p.note.slice(0, 1000) : '';
+          say('detailMsg', '已恢复重新登录前未保存的备注，请确认后再保存。');
+        }
+        clearPendingNote();
+      }).catch(function(){ });
+    }, 350);
+  }
+
   loadStats();
   loadList(null);
   loadAudit('', '');
+  pollSession();
+  setInterval(pollSession, 30000);
+  restorePendingNote();
 })();
 </script></body></html>`;
 }

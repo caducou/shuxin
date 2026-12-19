@@ -230,6 +230,62 @@ ok(read('privacy.html').includes('sessionStorage') && read('privacy.html').inclu
 ok(tests.includes('DO 并发打开严格只有一次成功') && tests.includes('DO 并发创建严格不超过每小时上限') && tests.includes('PNG 校验和被篡改应 400') && tests.includes('robots.txt 规则完整'),
   'worker/test.mjs 缺少第七轮原子计数/照片/robots 用例');
 
+
+// 第八轮：统计截断提示、DO 发号、CSV 导出元信息、输入规范化、前端竞态保护、会话提醒、异常分类指标、补建进度
+ok(worker.includes('bumpErrorMetric') && worker.includes("url.pathname === '/id/reserve'") && worker.includes('function allocateLetterId'),
+  'Worker 缺少异常分类指标或 Durable Object 发号');
+ok(worker.includes('MAX_NAME_RAW') && worker.includes('function normalizeBody') && worker.includes('INVISIBLE_FORMAT_RE') &&
+  worker.includes('normalizeAdminMeta') && worker.includes('normalizeSnippet'), 'Worker 缺少 Unicode NFC/不可见字符规范化');
+ok(worker.includes('truncated') && worker.includes('scannedPages: pages') && worker.includes('统计未覆盖全部信件') === false,
+  'Worker 总览统计缺少扫描截断标记');
+ok(worker.includes("'x-export-count'") && worker.includes("'x-export-truncated'") &&
+  worker.includes('# 是否截断：') && worker.includes('# 实际条数：') && worker.includes('filters: filterDesc || null'),
+  'Worker 导出缺少截断元信息或响应头');
+ok(worker.includes('remainingSec') && worker.includes('decodeSessionPayload'), '会话接口缺少剩余时间');
+ok(worker.includes('ADMIN_META_KEYS') && worker.includes('INDEX_META_KEYS') && worker.includes('indexMetaComplete') &&
+  worker.includes('adminMetaComplete') && worker.includes('state.repaired'), '补建缺少 metadata 字段完整性校验与修复计数');
+ok(worker.includes('function backfillStatusFrom') && worker.includes("stage = 'counting'") && worker.includes("stage = 'paused'"),
+  '补建缺少阶段与进度状态');
+ok(/function validName[\s\S]*?v\.length > MAX_NAME_RAW/.test(worker), '名字校验缺少原始长度上限');
+ok(worker.includes('open.rate_limited') && worker.includes('admin_login.failed') && worker.includes('create.photo_rejected') &&
+  worker.includes("fail('rate_limited'") && worker.includes('admin.unauthorized'), '异常分类指标覆盖不全');
+const adminSrc = read('worker/admin-page.js');
+ok(adminSrc.includes('id="statsWarn"') && adminSrc.includes('统计未覆盖全部信件') &&
+  adminSrc.includes('id="errorMetrics"') && adminSrc.includes('今日接口异常计数'), '后台缺少统计截断警告或异常指标展示');
+ok(adminSrc.includes('id="sessionWarn"') && adminSrc.includes('pollSession') && adminSrc.includes('30000') &&
+  adminSrc.includes('shuxin-admin-pending-v1') && adminSrc.includes('restorePendingNote'),
+  '后台缺少会话到期提醒与备注暂存恢复');
+ok(adminSrc.includes('function apiOnce') && adminSrc.includes('allowRetry') && adminSrc.includes('e.status >= 500') &&
+  adminSrc.includes('600'), '后台 GET 请求缺少短退避自动重试');
+ok(adminSrc.includes('id="batchScope"') && adminSrc.includes('批量操作仅作用当前页已勾选的信件') &&
+  adminSrc.includes('（当前页）'), '后台批量操作缺少仅当前页范围提示');
+ok(adminSrc.includes('x-export-truncated') && adminSrc.includes("AbortController") &&
+  adminSrc.includes('URL.revokeObjectURL') && adminSrc.includes('导出超时（20 秒）'),
+  '后台导出缺少超时中止、截断提示或 Blob 释放');
+ok(adminSrc.includes('照片仅按文件头与结构校验') && adminSrc.includes('不做完整图像解码或重采样'),
+  '后台详情缺少照片服务端校验边界说明');
+const privacy8 = read('privacy.html');
+ok(privacy8.includes('照片校验边界') && privacy8.includes('不做完整图像解码') &&
+  privacy8.includes('接口异常计数') && privacy8.includes('保留 14 天') &&
+  privacy8.includes('管理链接和密钥只在生成时出现一次') && privacy8.includes('导出时间'),
+  '隐私说明缺少照片校验边界/异常计数/导出截断/管理链接丢失说明');
+ok(html.includes('id="manageHint"') && html.includes('管理链接和密钥需要单独保存，丢失后无法重新获取，也无法自助撤回'),
+  '分享成功页缺少管理链接丢失提示');
+ok(app.includes('INVISIBLE_FORMAT_RE') && app.includes('function normalizeBody') &&
+  app.includes('letter.value = normalizeBody(data.m)'), '前端缺少与服务端一致的 Unicode 规范化');
+ok(app.includes('let createSeq = 0') && app.includes('let revokeSeq = 0') &&
+  app.includes('function cancelCreateFlow') && app.includes('if (stale()) return;') &&
+  app.includes('seq !== revokeSeq'), '主站缺少创建/撤回请求序号与旧响应丢弃');
+ok(app.includes('manageHint.hidden = !manage'), '分享成功页缺少管理链接提示显示控制');
+const css8 = read('style.css');
+ok(/"PingFang SC"/.test(css8) && /"Microsoft YaHei"/.test(css8) && /system-ui/.test(css8) &&
+  /\.manage-hint\{/.test(css8), '像素字体缺少系统字体兜底或管理提示样式');
+ok(tests.includes('DO 并发发号不应撞号') && tests.includes('超过 50 页扫描上限时统计应标记 truncated') &&
+  tests.includes('CSV 文件头应写导出时间') && tests.includes('创建失败应记录分类指标') &&
+  tests.includes('会话接口应返回 expiresAt 与 remainingSec') && tests.includes('补建应修复 admin:meta 缺失字段') &&
+  tests.includes('收件人应去除零宽字符') && tests.includes('主站创建/撤回缺少请求序号与旧响应丢弃'),
+  'worker/test.mjs 缺少第八轮用例');
+
 if (fails.length) {
   console.error('自检失败：');
   for (const f of fails) console.error(' - ' + f);

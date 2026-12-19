@@ -1851,6 +1851,323 @@ async function testRound7CountersDraftPwa() {
     '分享密码入口应为右下角极淡小字，展开区在面板内展开且不遮挡生成按钮');
 }
 
+
+async function testRound8ConsistencyAndResilience() {
+  // 1) Unicode 规范化：NFC、去零宽/双向控制/变体选择符，正文先规范化再计数
+  const envU = await adminEnv();
+  const uni = await create(envU, {
+    to: '小\u200b满',
+    from: '阿\u202e树\u200d',
+    m: '你\u200b好\ufe0f，e\u0301 世界',
+  });
+  await eq(uni.res.status, 200, '含零宽/组合字符的信件应可创建');
+  const { cookie: uniCookie } = await loginAdmin(envU);
+  const uniDetailRes = await call(envU, '/admin/api/letters/' + uni.data.id, { headers: adminHeaders(uniCookie) });
+  const uniDetail = await uniDetailRes.json();
+  await eq(uniDetail.to, '小满', '收件人应去除零宽字符');
+  await eq(uniDetail.from, '阿树', '署名应去除零宽与双向控制符');
+  await eq(uniDetail.body, '你好，é 世界', '正文应 NFC 规范化并去除不可见格式字符');
+  const uniList = await (await call(envU, '/admin/api/letters?to=' + encodeURIComponent('小\u200b满'), {
+    headers: adminHeaders(uniCookie),
+  })).json();
+  ok((uniList.items || []).some(x => x.id === uni.data.id), '后台筛选也应使用同一份规范化结果');
+
+  // 规范化后再计长度：300 字正文 + 40 个零宽字符仍可保存，但存储后只有 300 字
+  const bodyOk = await create(envU, { m: '字'.repeat(300) + '\u200b'.repeat(40) });
+  await eq(bodyOk.res.status, 200, '正文应先规范化再按 300 字计长度');
+  const bodyStored = await envU.LETTERS.get('letter:' + bodyOk.data.id);
+  const bodyObj = JSON.parse(gunzipSync(Buffer.from(new Uint8Array(bodyStored))).toString('utf8'));
+  await eq(bodyObj.m.length, 300, '存储的正文应已去除不可见字符');
+  const bodyLong = await create(envU, { m: '字'.repeat(301) + '\u200b'.repeat(10) });
+  await eq(bodyLong.res.status, 400, '规范化后正文超过 300 字仍应 400');
+  // 原始名字超过 64 字符（即使规范化后很短）拒绝，避免不可见字符刷长度
+  const rawName = await call(envU, '/api/letters', {
+    method: 'POST',
+    body: {
+      payload: JSON.stringify({ v: 1, t: 'leaves', to: '名'.repeat(4) + '\u200b'.repeat(61), from: '阿树', m: '正文', p: '' }),
+      enc: 0, expires: '30d', theme: 'leaves',
+    },
+  });
+  await eq(rawName.status, 400, '原始名字超过 64 字符应 400');
+  // 非字符串正文不能被 normalizeBody 转成字符串混过去
+  const numBody = await call(envU, '/api/letters', {
+    method: 'POST',
+    body: {
+      payload: JSON.stringify({ v: 1, t: 'leaves', to: '小满', from: '阿树', m: 12345, p: '' }),
+      enc: 0, expires: '30d', theme: 'leaves',
+    },
+  });
+  await eq(numBody.status, 400, '非字符串正文应 400');
+  // 组合字符名字按 NFC 后计数/存储
+  const nfcName = await create(envU, { to: 'e\u0301', from: 'x' });
+  await eq(nfcName.res.status, 200, '组合字符名字应可创建');
+  const nfcDetail = await (await call(envU, '/admin/api/letters/' + nfcName.data.id, {
+    headers: adminHeaders(uniCookie),
+  })).json();
+  await eq(nfcDetail.to, 'é', '组合字符名字应统一为 NFC');
+
+  // 2) 照片头/结构校验边界披露与静态资源兜底、序号保护
+  const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  const appSrc = readFileSync(new URL('../js/app.js', import.meta.url), 'utf8');
+  const css = readFileSync(new URL('../style.css', import.meta.url), 'utf8');
+  const privacy = readFileSync(new URL('../privacy.html', import.meta.url), 'utf8');
+  const adminSrc = readFileSync(new URL('./admin-page.js', import.meta.url), 'utf8');
+  ok(html.includes('id="manageHint"') && html.includes('丢失后无法重新获取') &&
+    appSrc.includes('manageHint.hidden = !manage'), '分享成功页应提示管理链接/密钥丢失后无法重新获取');
+  ok(css.includes('"PingFang SC"') && css.includes('"Microsoft YaHei"') && css.includes('system-ui') &&
+    css.includes('sans-serif'), '像素字体应补系统字体兜底');
+  ok(appSrc.includes('INVISIBLE_FORMAT_RE') && appSrc.includes('function normalizeBody') &&
+    appSrc.includes('letter.value = normalizeBody(data.m)'), '前端缺少与服务端一致的 Unicode 规范化');
+  ok(appSrc.includes('let createSeq = 0') && appSrc.includes('let revokeSeq = 0') &&
+    appSrc.includes('function cancelCreateFlow') && appSrc.includes('if (stale()) return;') &&
+    appSrc.includes('seq !== revokeSeq'), '主站创建/撤回缺少请求序号与旧响应丢弃');
+  ok(privacy.includes('照片校验边界') && privacy.includes('不做完整图像解码') &&
+    privacy.includes('接口异常计数') && privacy.includes('管理链接和密钥只在生成时出现一次'),
+    '隐私页缺少照片校验边界、异常计数或管理链接丢失说明');
+  ok(adminSrc.includes('照片仅按文件头与结构校验') && adminSrc.includes('不做完整图像解码或重采样'),
+    '后台详情缺少照片校验边界提示');
+
+  // 3) 异常分类指标：创建失败/限流/Turnstile/照片拒绝/未授权
+  const envErr = await adminEnv({ RATE_LIMIT: '1' });
+  const badPayload = await call(envErr, '/api/letters', {
+    method: 'POST', body: { payload: 'not-json', enc: 0, expires: '30d', theme: 'leaves' },
+  });
+  await eq(badPayload.status, 400, '坏 payload 应 400');
+  const badPhoto = await create(envErr, { p: PHOTO1 });
+  await eq(badPhoto.res.status, 400, '1×1 照片应被拒绝');
+  const firstOk = await create(envErr, { m: '第一封。' });
+  await eq(firstOk.res.status, 200, '限流 1 的第一封应成功');
+  const overLimit = await create(envErr, { m: '第二封。' });
+  await eq(overLimit.res.status, 429, '超过每小时限流应 429');
+  const unauth = await call(envErr, '/admin/api/stats');
+  await eq(unauth.status, 401, '未登录访问统计应 401');
+  const today = new Date().toISOString().slice(0, 10);
+  ok(Number(await envErr.LETTERS.get('metric:err:' + today + ':create.bad_payload')) === 1,
+    '创建失败应记录分类指标');
+  ok(Number(await envErr.LETTERS.get('metric:err:' + today + ':create.photo_rejected')) === 1,
+    '照片格式拒绝应记录分类指标');
+  ok(Number(await envErr.LETTERS.get('metric:err:' + today + ':create.rate_limited')) === 1,
+    '创建限流应记录分类指标');
+  ok(Number(await envErr.LETTERS.get('metric:err:' + today + ':admin.unauthorized')) === 1,
+    '后台未授权应记录分类指标');
+  const { cookie: errCookie } = await loginAdmin(envErr);
+  const errStats = await (await call(envErr, '/admin/api/stats', { headers: adminHeaders(errCookie) })).json();
+  ok(errStats.errors && errStats.errors['create.bad_payload'] === 1 &&
+    errStats.errors['create.photo_rejected'] === 1 &&
+    errStats.errors['create.rate_limited'] === 1 &&
+    errStats.errors['admin.unauthorized'] === 1, '总览统计应返回当日异常分类计数', JSON.stringify(errStats.errors));
+  await eq(errStats.errorsDate, today, '总览统计应返回异常计数日期');
+  await eq(errStats.truncated, false, '未超扫描上限时统计 truncated=false');
+
+  // Turnstile 失败计数
+  const envTs = await adminEnv({ TURNSTILE_SITE_KEY: 'k-test', TURNSTILE_SECRET: 's-test' });
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async url => {
+    if (String(url).includes('/siteverify')) {
+      return new Response(JSON.stringify({ success: false }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    throw new Error('unexpected fetch');
+  };
+  try {
+    const tsBad = await call(envTs, '/api/letters', {
+      method: 'POST',
+      body: { payload: letterPayload(), enc: 0, expires: '30d', theme: 'leaves', turnstileToken: 'bad' },
+    });
+    await eq(tsBad.status, 403, 'Turnstile 失败应 403');
+  } finally { globalThis.fetch = realFetch; }
+  ok(Number(await envTs.LETTERS.get('metric:err:' + today + ':create.turnstile_failed')) === 1,
+    'Turnstile 失败应记录分类指标');
+
+  // 4) 总览统计扫描 50 页后仍未完时返回 truncated 与 scannedPages
+  const envT = await adminEnv();
+  const { cookie: tCookie } = await loginAdmin(envT);
+  const origList = envT.LETTERS.list.bind(envT.LETTERS);
+  let fakePages = 0;
+  envT.LETTERS.list = async (opts = {}) => {
+    if (opts.prefix === 'admin:idx:') {
+      fakePages++;
+      return {
+        keys: [{
+          name: 'admin:idx:1700000000:fake' + fakePages,
+          metadata: { i: 'fake' + String(fakePages).padStart(4, '0'), c: 1700000000, e: 0, m: null, x: 0, t: 'leaves', to: '', f: '', r: 0, risk: 'none', rv: 0, v: 0, a: 0, s: '' },
+        }],
+        list_complete: false,
+        cursor: 'page' + fakePages,
+      };
+    }
+    return origList(opts);
+  };
+  const truncStatsRes = await call(envT, '/admin/api/stats', { headers: adminHeaders(tCookie) });
+  const truncStats = await truncStatsRes.json();
+  await eq(truncStats.truncated, true, '超过 50 页扫描上限时统计应标记 truncated');
+  await eq(truncStats.scannedPages, 50, '统计应返回实际扫描页数 50');
+  await eq(truncStats.total, 50, '截断前应统计已扫描到的记录');
+  envT.LETTERS.list = origList;
+  const adminHtmlRes = await call(envT, '/admin', { headers: adminHeaders(tCookie) });
+  const adminHtml = await adminHtmlRes.text();
+  ok(adminHtml.includes('id="statsWarn"') && adminHtml.includes('统计未覆盖全部信件') &&
+    adminHtml.includes('id="batchScope"') && adminHtml.includes('批量操作仅作用当前页已勾选的信件'),
+    '后台页面缺统计截断警告或批量当前页说明');
+
+  // 5) Durable Object 发号：并发创建不重复，且记录已发放 ID
+  const fakeIds = new FakeCounters();
+  const envId = makeEnv({ RATE_LIMIT: '100', COUNTERS: fakeIds });
+  const idMade = await Promise.all([1, 2, 3, 4].map(i => create(envId, { m: '并发发号 ' + i })));
+  const idVals = idMade.map(x => x.data && x.data.id);
+  ok(idVals.every(x => /^[a-z0-9]{8}$/.test(x)), 'DO 发号应返回 8 位 ID', JSON.stringify(idVals));
+  await eq(new Set(idVals).size, 4, 'DO 并发发号不应撞号');
+  const idStore = fakeIds.stores.get('ids');
+  ok(idStore && idVals.every(x => idStore.has('id:' + x)), 'DO 应记录已发放的 ID');
+  const nowSec = Math.floor(Date.now() / 1000);
+  const kvMap = new Map([['id:recent01', nowSec], ['id:old00002', nowSec - 100 * 86400]]);
+  const counterObj = new Counters({
+    storage: {
+      async get(k) { return kvMap.get(k); },
+      async put(k, v) { kvMap.set(k, v); },
+      async delete(k) { kvMap.delete(k); },
+      async list({ prefix = '', limit = 1000 } = {}) {
+        const out = new Map();
+        for (const [k, v] of kvMap) if (k.startsWith(prefix) && out.size < limit) out.set(k, v);
+        return out;
+      },
+    },
+  }, {});
+  const reserveRes = await counterObj.fetch(new Request('https://counters.test/id/reserve', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}',
+  }));
+  const reserveData = await reserveRes.json();
+  ok(reserveData.ok && /^[a-z0-9]{8}$/.test(reserveData.id), 'Counters /id/reserve 应返回 8 位 ID');
+  ok(!kvMap.has('id:old00002'), 'DO 应清理超过 90 天的发号记录');
+  ok(kvMap.has('id:recent01') && kvMap.has('id:' + reserveData.id), 'DO 不应误删近期发号记录');
+
+  // 6) 导出 JSON/CSV 带筛选条件、截断状态、条数与响应头
+  const envE = await adminEnv();
+  const e1 = await create(envE, { to: '小满', from: '阿树', m: '第一封信。' });
+  const e2 = await create(envE, { to: '别人', from: '路人', m: '另一封信。' });
+  await eq(e1.res.status, 200, '导出样例信 1 创建成功');
+  await eq(e2.res.status, 200, '导出样例信 2 创建成功');
+  const { cookie: eCookie } = await loginAdmin(envE);
+  const expJsonRes = await call(envE, '/admin/api/export?format=json&q=' + encodeURIComponent('小满'), {
+    headers: adminHeaders(eCookie),
+  });
+  await eq(expJsonRes.status, 200, 'JSON 导出应 200');
+  const expJson = await expJsonRes.json();
+  ok(typeof expJson.exportedAt === 'string' && expJson.count === 1 && expJson.truncated === false &&
+    expJson.limit === 1000 && expJson.filters === 'q=小满' &&
+    Array.isArray(expJson.items) && expJson.items.length === 1 && expJson.items[0].to === '小满',
+    'JSON 导出应带时间、条数、截断、上限、筛选条件与元数据', JSON.stringify({ c: expJson.count, f: expJson.filters }));
+  await eq(expJsonRes.headers.get('x-export-count'), '1', 'JSON 导出响应头条数');
+  await eq(expJsonRes.headers.get('x-export-truncated'), '0', 'JSON 导出响应头未截断');
+  const expCsvRes = await call(envE, '/admin/api/export?format=csv', { headers: adminHeaders(eCookie) });
+  await eq(expCsvRes.status, 200, 'CSV 导出应 200');
+  const csvBytes = new Uint8Array(await expCsvRes.clone().arrayBuffer());
+  ok(csvBytes[0] === 0xEF && csvBytes[1] === 0xBB && csvBytes[2] === 0xBF, 'CSV 应以 UTF-8 BOM 开头');
+  const csvText = await expCsvRes.text();
+  ok(csvText.startsWith('# 见信如树导出'), 'CSV 应以导出标题开头');
+  ok(csvText.includes('# 导出时间：') && csvText.includes('# 筛选条件：无') &&
+    csvText.includes('# 是否截断：否') && csvText.includes('# 实际条数：2'),
+    'CSV 文件头应写导出时间、筛选条件、截断状态与实际条数');
+  await eq(expCsvRes.headers.get('x-export-count'), '2', 'CSV 导出响应头条数');
+  await eq(expCsvRes.headers.get('x-export-limit'), '1000', 'CSV 导出响应头上限');
+  // 构造 1001 条索引模拟超过导出上限，确认 CSV 明确写截断
+  let exportListCalls = 0;
+  envE.LETTERS.list = async (opts = {}) => {
+    if (opts.prefix === 'admin:idx:') {
+      exportListCalls++;
+      const keys = [];
+      for (let i = 1; i <= 1001; i++) {
+        const id = 's' + String(i).padStart(7, '0');
+        keys.push({
+          name: 'admin:idx:1700000000:' + id,
+          metadata: { i: id, c: 1700000000, e: 0, m: null, x: 0, t: 'leaves', to: '甲', f: '乙', r: 0, risk: 'none', rv: 0, v: 0, a: 0, s: '摘要' },
+        });
+      }
+      return { keys, list_complete: true };
+    }
+    return origList(opts);
+  };
+  const truncCsvRes = await call(envE, '/admin/api/export?format=csv', { headers: adminHeaders(eCookie) });
+  await eq(truncCsvRes.status, 200, '超过上限时 CSV 导出仍应 200 并截断');
+  const truncCsv = await truncCsvRes.text();
+  await eq(truncCsvRes.headers.get('x-export-count'), '1000', '截断导出响应头条数应为上限 1000');
+  await eq(truncCsvRes.headers.get('x-export-truncated'), '1', '截断导出响应头应标 1');
+  ok(truncCsv.includes('# 是否截断：是（已达上限 1000 条，仅导出前 1000 条）') &&
+    truncCsv.includes('# 实际条数：1000'), '截断 CSV 文件头应明确标注截断与实际条数');
+  ok(exportListCalls === 1, '截断导出应在上限处停止扫描');
+  envE.LETTERS.list = origList;
+
+  // 7) 后台会话剩余时间接口与页面脚本
+  const sessRes = await call(envE, '/admin/api/session', { headers: adminHeaders(eCookie) });
+  const sess = await sessRes.json();
+  const nowS = Math.floor(Date.now() / 1000);
+  ok(sess.ok === true && sess.sessionTtl === 3600 && sess.expiresAt > nowS &&
+    sess.remainingSec > 3000 && sess.remainingSec <= 3600, '会话接口应返回 expiresAt 与 remainingSec');
+  ok(adminHtml.includes('id="sessionWarn"') && adminHtml.includes('id="reloginBtn"') &&
+    adminHtml.includes('pollSession') && adminHtml.includes('setInterval(pollSession, 30000)') &&
+    adminHtml.includes('300') && adminHtml.includes('shuxin-admin-pending-v1') &&
+    adminHtml.includes('savePendingNote') && adminHtml.includes('restorePendingNote'),
+    '后台页面缺会话到期提醒/备注暂存恢复');
+  ok(adminHtml.includes('function apiOnce') && adminHtml.includes('allowRetry') &&
+    adminHtml.includes('e.status >= 500') && adminHtml.includes('600'),
+    '后台 GET 请求缺少一次短退避重试');
+  ok(adminHtml.includes('exporting') && adminHtml.includes('AbortController') &&
+    adminHtml.includes('x-export-truncated') && adminHtml.includes("'导出超时（20 秒）") &&
+    adminHtml.includes('URL.revokeObjectURL'), '后台导出缺少超时中止、截断提示或 Blob 释放');
+  ok(adminHtml.includes('已选 ') && adminHtml.includes('（当前页）') &&
+    adminHtml.includes('批量操作仅作用当前页已勾选的信件'), '后台批量栏缺少仅当前页提示');
+
+  // 8) 补建进度与字段完整性修复
+  const envB = await adminEnv();
+  const bLetter = await create(envB, { to: '补建', from: '测试', m: '旧信补建。' });
+  const bId = bLetter.data.id;
+  const { cookie: bCookie } = await loginAdmin(envB);
+  const nowB = Math.floor(Date.now() / 1000);
+  await envB.LETTERS.put('admin:backfill', JSON.stringify({
+    stage: 'scanning', scanned: 4, total: 10, cursor: 'c1', startedAt: nowB, updatedAt: nowB,
+  }));
+  const prog = await (await call(envB, '/admin/api/backfill', { headers: adminHeaders(bCookie) })).json();
+  ok(prog.indexing === true && prog.done === false && prog.stage === 'scanning' &&
+    prog.scanned === 4 && prog.total === 10 && prog.remaining === 6,
+    '补建状态应返回阶段与 X/Y 进度', JSON.stringify(prog));
+  const rawMetaB = JSON.parse(await envB.LETTERS.get('admin:meta:' + bId));
+  delete rawMetaB.risk;
+  delete rawMetaB.snippet;
+  delete rawMetaB.updatedAt;
+  await envB.LETTERS.put('admin:meta:' + bId, JSON.stringify(rawMetaB));
+  const idxKeysB = (await envB.LETTERS.list({ prefix: 'admin:idx:' })).keys;
+  const idxKeyB = idxKeysB.find(k => k.metadata && k.metadata.i === bId).name;
+  const brokenIdx = { ...idxKeysB.find(k => k.metadata && k.metadata.i === bId).metadata };
+  delete brokenIdx.s;
+  delete brokenIdx.a;
+  delete brokenIdx.v;
+  await envB.LETTERS.put(idxKeyB, '', { metadata: brokenIdx });
+  const backfillStart = await call(envB, '/admin/api/backfill', { method: 'POST', headers: adminHeaders(bCookie), body: {} });
+  await eq(backfillStart.status, 200, '启动补建应 200');
+  const fixedMetaB = JSON.parse(await envB.LETTERS.get('admin:meta:' + bId));
+  ok(['id', 'createdAt', 'expiresAt', 'revoked', 'locked', 'theme', 'to', 'from', 'snippet',
+    'viewCount', 'maxViews', 'risk', 'adminNote', 'flaggedAt', 'updatedAt', 'lastAccessAt',
+    'ipHash', 'userAgentHash', 'createdAtIso', 'reviewedAt'].every(k => Object.prototype.hasOwnProperty.call(fixedMetaB, k)),
+  '补建应修复 admin:meta 缺失字段', JSON.stringify(Object.keys(fixedMetaB)));
+  const fixedIdxB = (await envB.LETTERS.list({ prefix: 'admin:idx:' })).keys
+    .find(k => k.metadata && k.metadata.i === bId).metadata;
+  ok(['i', 'c', 'e', 'm', 'x', 't', 'to', 'f', 'r', 'risk', 'rv', 'v', 'a', 's']
+    .every(k => Object.prototype.hasOwnProperty.call(fixedIdxB, k)),
+  '补建应修复索引 metadata 缺失字段', JSON.stringify(Object.keys(fixedIdxB)));
+  const doneProg = await (await call(envB, '/admin/api/backfill', { headers: adminHeaders(bCookie) })).json();
+  await eq(doneProg.done, true, '补建完成后 done=true');
+  await eq(doneProg.indexing, false, '补建完成后 indexing=false');
+  await eq(doneProg.stage, 'done', '补建完成后 stage=done');
+  await eq(doneProg.scanned, 1, '补建完成后已处理数 1');
+  await eq(doneProg.total, 1, '补建完成后总数 1');
+  await eq(doneProg.remaining, 0, '补建完成后剩余 0');
+  const backfillStore = JSON.parse(await envB.LETTERS.get('admin:backfill'));
+  ok(Number(backfillStore.repaired) >= 1, '补建应记录修复计数');
+  const listBRes = await call(envB, '/admin/api/letters?limit=10', { headers: adminHeaders(bCookie) });
+  const listB = await listBRes.json();
+  ok(listB.backfill && listB.backfill.done === true && listB.backfill.total === 1,
+    '后台列表应带补建进度信息');
+}
+
 /* ---------- 跑 ---------- */
 const suites = [
   ['有效期白名单', testExpires],
@@ -1878,6 +2195,7 @@ const suites = [
   ['第四轮：Turnstile 人机验证（配置/校验/失败不计额/CSP）', testRound4Turnstile],
   ['第五轮：索引计数同步/缺键筛选/过期残片/表单与语义', testRound5IndexAndSemantics],
   ['第七轮：Durable Object 原子计数/照片结构/robots/草稿与 PWA', testRound7CountersDraftPwa],
+  ['第八轮：数据一致性/Unicode/导出/会话/错误指标/补建进度', testRound8ConsistencyAndResilience],
 ];
 
 for (const [name, fn] of suites) {
