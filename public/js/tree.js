@@ -198,6 +198,10 @@ export class Fx {
     this.onGrowDone = null;
     this._slast = 0;
     this._lastDraw = 0;
+    this.idlePaused = false;
+    this.lastInteract = 0;
+    this.frameCost = 0;
+    this.lowPower = false;
     /* 全局风：base 是轻摆基线，gust() 让 current 快速升到峰值、保持、再慢慢落回基线 */
     this.wind = { base: .18, current: .18, peak: 1, mode: 'calm', t: 0, from: .18, phase: 0 };
     this.visible = !document.hidden;
@@ -217,8 +221,31 @@ export class Fx {
       else this.wake();
     });
 
+    // 阅读页长时间挂着别一直满帧画：用户轻触/按键时唤醒 6 秒的风吹叶动
+    if (typeof document.addEventListener === 'function') {
+      document.addEventListener('pointerdown', () => this.poke(), { passive: true });
+      document.addEventListener('keydown', () => this.poke());
+    }
     this.resize();
     this.loop = this.loop.bind(this);
+  }
+
+  /* 交互时唤醒已经静置暂停的树；只对长成的树生效 */
+  poke() {
+    if (this.mode !== 'tree' || !this.scene || !this.scene.grownAt) return;
+    this.lastInteract = performance.now();
+    this.idlePaused = false;
+    this.wake();
+  }
+
+  /* 跳过生长动画：把时间拨到长完，下一帧由循环收尾并 resolve grow() */
+  skipGrow() {
+    const sc = this.scene;
+    if (this.mode !== 'tree' || !sc || sc.grownAt) return;
+    this.t0 = performance.now() - ((sc.growDur || 2.5) * 1000 + 120);
+    this.lastInteract = performance.now();
+    this.idlePaused = false;
+    this.wake();
   }
 
   /* 只有真的有事要画时才转起来 */
@@ -232,6 +259,7 @@ export class Fx {
 
   wake() {
     if (!this.visible || !this.hasWork()) { this.stop(); return; }
+    this.idlePaused = false;
     this.start();
   }
 
@@ -1021,6 +1049,9 @@ export class Fx {
   /* 起风：当前强度从轻摆基线升上来，保持一下，再慢慢落回 */
   gust(strength = 1) {
     const w = this.wind;
+    this.lastInteract = performance.now();
+    this.idlePaused = false;
+    if (this.mode === 'tree' && this.scene && this.scene.grownAt) this.wake();
     w.peak = Math.max(w.current, Math.min(1, strength));
     w.mode = 'rise';
     w.t = 0;
@@ -1081,9 +1112,14 @@ export class Fx {
     // 起风、吹叶的那两秒保持 60fps，不然飞叶会一顿一顿的
     const sc = this.scene;
     const blowing = (sc && sc.blownAt && now - sc.blownAt < 2800) || this.wind.mode !== 'calm';
-    const slow = this.mode === 'ambient' || (this.mode === 'tree' && sc && sc.grownAt && !blowing);
+    const grownIdle = this.mode === 'tree' && sc && sc.grownAt && !blowing;
+    const slow = this.mode === 'ambient' || grownIdle;
     if (slow) {
-      if (now - this._lastDraw < 31) return;
+      // 树长完后降帧并自适应：单帧绘制成本高时进一步降到约 9fps，避免每帧上万次 fillRect 烧电
+      const interval = this.mode === 'ambient'
+        ? (this.lowPower ? 120 : 70)
+        : (this.lowPower ? 110 : 50);
+      if (now - this._lastDraw < interval) return;
     }
     this._lastDraw = now;
 
@@ -1091,9 +1127,21 @@ export class Fx {
     ctx.clearRect(0, 0, this.w, this.h);
     if (this.fctx) this.fctx.clearRect(0, 0, this.w, this.h);
 
+    const drawStart = performance.now();
     if (this.mode === 'ambient') this.drawAmbient(now, ctx, dt);
     else if (this.mode === 'shred') this.drawShred(now, ctx);
     else if (this.mode === 'tree') this.drawTree(now, ctx);
+
+    // 自适应降级：按真实绘制耗时平滑判断，慢设备自动降帧；交互很少时 6 秒后彻底停帧
+    const cost = performance.now() - drawStart;
+    this.frameCost = this.frameCost ? this.frameCost * .82 + cost * .18 : cost;
+    if (this.frameCost > 9) this.lowPower = true;
+    else if (this.frameCost < 4) this.lowPower = false;
+    if (grownIdle && now - Math.max(sc.grownAt || 0, this.lastInteract || 0) > 6000) {
+      this.idlePaused = true;
+      if (this.raf) cancelAnimationFrame(this.raf);
+      this.raf = 0;
+    }
   }
 
   drawTree(now, ctx) {

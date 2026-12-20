@@ -1,9 +1,9 @@
-import { CARD, byId, paintCover, paintSwatch, paintPaper, pixelatePhoto } from './art.js?v=54';
-import { t } from './i18n.js?v=54';
-import { toast, pop, setStagger, replay } from './ui.js?v=54';
-import { createTelemetry } from './telemetry.js?v=54';
-import { createTurnstileVerifier } from './turnstile.js?v=54';
-import { makeQrSvg } from './qr.js?v=54';
+import { CARD, byId, paintCover, paintSwatch, paintPaper, pixelatePhoto } from './art.js?v=55';
+import { t } from './i18n.js?v=55';
+import { toast, pop, setStagger, replay } from './ui.js?v=55';
+import { createTelemetry } from './telemetry.js?v=55';
+import { createTurnstileVerifier } from './turnstile.js?v=55';
+import { makeQrSvg } from './qr.js?v=55';
 
 const $ = s => document.querySelector(s);
 const app = $('#app');
@@ -48,6 +48,14 @@ const viewsHint = $('#viewsHint');
 const linkSummary = $('#linkSummary');
 const readWait = $('#readWait');
 const flipHint = $('#flipHint');
+const flipLabel = $('#flipLabel');
+const shareClose = $('#shareClose');
+const reopenShare = $('#reopenShare');
+const skipGrow = $('#skipGrow');
+const readWaitText = $('#readWaitText');
+const manageBox = $('#manageBox');
+const qrSave = $('#qrSave');
+const breakBtn = $('#breakBtn');
 
 /* ---------- 客户端错误聚合与遥测（实现见 telemetry.js） ---------- */
 const { reportClientError } = createTelemetry({ toast });
@@ -63,7 +71,7 @@ const fxQueue = [];
 function ensureFx() {
   if (fxReal) return Promise.resolve(fxReal);
   if (!fxLoading) {
-    fxLoading = import('./tree.js?v=54').then(mod => {
+    fxLoading = import('./tree.js?v=55').then(mod => {
       fxReal = new mod.Fx($('#fx'), $('#fx2'));
       const q = fxQueue.splice(0);
       for (const [name, args] of q) {
@@ -125,6 +133,7 @@ const state = {
   expires: '30d',      // 短链有效期
   maxViews: 0,         // 0 = 不限次数，其余为允许打开的次数（1 / 3 / 5）
   remote: null,        // { id, key, manage, locked }
+  revoked: false,      // 当前已生成的链接是否已撤回
   sealed: null,        // 加密信件的密文包
   meta: null,
 };
@@ -493,6 +502,7 @@ function setFlipped(v) {
   }
   card.style.setProperty('--flip', v ? '180deg' : '0deg');
   $('#flipBtn').setAttribute('aria-label', v ? '翻回正面' : '翻过来写信');
+  if (flipLabel) flipLabel.textContent = v ? '翻回正面' : '翻面写信';
   const editable = v && state.mode !== 'read';
   toName.setAttribute('contenteditable', editable ? 'true' : 'false');
   fromName.setAttribute('contenteditable', editable ? 'true' : 'false');
@@ -510,7 +520,9 @@ function toWriting(focus = true) {
   dock.classList.add('gone');
   under.style.opacity = '0';
   under.style.pointerEvents = 'none';
+  under.style.visibility = 'hidden';
   doneBtn.hidden = false;
+  syncBreakVisibility();
   resetDrag();
   syncCardA11y();
   setFlipped(true);
@@ -536,7 +548,9 @@ function toFront() {
   dock.classList.remove('gone');
   under.style.opacity = '';
   under.style.pointerEvents = '';
+  under.style.visibility = '';
   doneBtn.hidden = true;
+  syncBreakVisibility();
   syncCardA11y();
   layout();
   fx.ambient(byId(state.theme));
@@ -591,6 +605,12 @@ function updateCounts() {
   setCounter(toCount, charCount(toName.textContent || ''), MAX_NAME);
   setCounter(fromCount, charCount(fromName.textContent || ''), MAX_NAME);
   setCounter(letterCount, charCount(letter.value), MAX_BODY);
+  syncBreakVisibility();
+}
+/* 「撕开」只在已经写下正文、退回封面准备寄出时出现：空封面上不再摆最醒目的主按钮 */
+function syncBreakVisibility() {
+  if (!breakBtn) return;
+  breakBtn.hidden = !(state.phase === 'edit' && !!normalizeBody(letter.value).trim());
 }
 function fitText(opts) {
   const readMode = !!(opts && opts.read);
@@ -1110,9 +1130,11 @@ card.addEventListener('keydown', e => {
 });
 function syncCardA11y() {
   if (state.mode === 'read') {
+    // 打开后卡片里就是整封信，必须去掉 role=button，否则读屏会把正文当成按钮标签读不到
+    if (state.opened) { clearCardA11y(); return; }
     card.setAttribute('tabindex', '0');
     card.setAttribute('role', 'button');
-    card.setAttribute('aria-label', !state.opened ? '打开这封信' : (state.flipped ? '翻回封面' : '查看信的内容'));
+    card.setAttribute('aria-label', '打开这封信');
     return;
   }
   // 写信前也把卡片做成可聚焦按钮：Tab 能到，Enter / 空格翻开写信
@@ -1193,9 +1215,12 @@ async function commit() {
   dock.classList.add('gone');
   under.style.opacity = '0';
   under.style.pointerEvents = 'none';
+  under.style.visibility = 'hidden';
   closeModal(sharePanel, false);
   hint.hidden = true;
   doneBtn.hidden = true;
+  if (shareClose) shareClose.hidden = true;
+  if (reopenShare) reopenShare.hidden = true;
   fx.stopAmbient();
 
   const rect = $('#cardBox').getBoundingClientRect();
@@ -1206,8 +1231,11 @@ async function commit() {
   // 卡片落进碎纸机、碎成像素、堆成小丘、从丘里长成树
   try {
     await fx.shred({ rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height }, source: shot, theme: byId(state.theme), seed: randomSeed() });
+    setGrowSkip(true);
     await fx.grow({ theme: byId(state.theme), seed: randomSeed(), photo: state.photo ? state.photo.canvas : null, fromHeap: true });
+    setGrowSkip(false);
   } catch {
+    setGrowSkip(false);
     recoverFromCommit();
     return;
   }
@@ -1250,6 +1278,8 @@ function recoverFromCommit() {
   dock.classList.remove('gone');
   under.style.opacity = '';
   under.style.pointerEvents = '';
+  under.style.visibility = '';
+  syncBreakVisibility();
   fx.clear();
   resetDrag();
   setFlipped(false);
@@ -1275,13 +1305,20 @@ function shareSummaryText(fallback) {
 }
 function showShare() {
   createSeq++;
+  state.revoked = false;
+  sharePanel.classList.remove('revoked');
   sharePanel.hidden = false;
   shareOpts.hidden = false;
   shareLink.hidden = true;
   shareUrl.value = '';
   if (linkSummary) { linkSummary.hidden = true; linkSummary.textContent = ''; }
+  if (shareClose) shareClose.hidden = true;
+  if (reopenShare) reopenShare.hidden = true;
+  if (manageBox) manageBox.hidden = true;
   $('#copyBtn').disabled = false;
+  $('#qrBtn').disabled = false;
   $('#revokeBtn').disabled = false;
+  $('#revokeBtn').hidden = true;
   $('#makeLinkBtn').disabled = false;
   $('#makeLinkBtn').textContent = '生成链接';
   shareNote.classList.remove('bad');
@@ -1497,10 +1534,18 @@ function cancelCreateFlow() {
   const mb = $('#makeLinkBtn');
   if (mb) { mb.disabled = false; mb.textContent = '生成链接'; }
 }
+function copyLabel() {
+  if (navigator.share && matchMedia('(pointer:coarse)').matches) return t('share.share_btn');
+  return '复制链接';
+}
 function showLink(url, manage, locked, fallback) {
   clearDraft();
+  state.revoked = false;
+  sharePanel.classList.remove('revoked');
   shareOpts.hidden = true;
   shareLink.hidden = false;
+  if (shareClose) shareClose.hidden = false;
+  if (reopenShare) reopenShare.hidden = true;
   setStagger(':scope > *', shareLink);
   replay(shareLink);
   shareUrl.value = url;
@@ -1514,6 +1559,7 @@ function showLink(url, manage, locked, fallback) {
   if (qrBox) qrBox.hidden = true;
   const mbtn = $('#manageBtn');
   mbtn.hidden = !manage;
+  if (manageBox) manageBox.hidden = !manage;
   const manageHint = $('#manageHint');
   if (manageHint) manageHint.hidden = !manage;
   if (manage) mbtn.dataset.url = manage; else delete mbtn.dataset.url;
@@ -1521,8 +1567,10 @@ function showLink(url, manage, locked, fallback) {
   if (manageUrl) { manageUrl.value = manage || ''; manageUrl.hidden = true; }
   $('#revokeBtn').hidden = !(state.remote && state.remote.key);
   $('#revokeBtn').disabled = false;
+  $('#revokeBtn').textContent = '撤回';
+  if (qrBtn) qrBtn.disabled = false;
   $('#copyBtn').disabled = false;
-  $('#copyBtn').textContent = '复制链接';
+  $('#copyBtn').textContent = copyLabel();
   shareNote.classList.remove('bad');
   shareNote.textContent = fallback
     ? (state.maxViews ? t('share.note.fallback_once') : t('share.note.fallback'))
@@ -1595,8 +1643,12 @@ async function generateLink(pass, token) {
       btn.textContent = label;
     };
     if (code === 'turnstile_required' || code === 'turnstile_failed') {
+      if (!verifier.isConfigLoaded()) {
+        // 配置没取到时反复提交只会死循环：明确提示，并把按钮变成“重试获取配置”
+        failInline(t('gen.fail.turnstile_config'), t('gen.retry_config'));
+        return;
+      }
       failInline(t('gen.fail.turnstile'), t('gen.reverify'));
-      if (!verifier.isConfigLoaded()) verifier.loadConfig();
       return;
     }
     if (code === 'turnstile_unavailable') {
@@ -1666,6 +1718,14 @@ async function startMakeLink() {
   }
   // 等配置期间用户可能已返回修改/重写：序号或面板状态变了就不再继续
   if (startSeq !== createSeq || state.busy || !verifyPanel.hidden || state.mode !== 'compose' || shareOpts.hidden) return;
+  if (key === null) {
+    // 配置接口失败：停留在这一步，不带着空 token 去撞服务端形成死循环
+    shareNote.classList.add('bad');
+    shareNote.textContent = t('gen.fail.turnstile_config');
+    btn.disabled = false;
+    btn.textContent = t('gen.retry_config');
+    return;
+  }
   shareNote.classList.remove('bad');
   updatePreLinkHint();
   if (passBox && !passBox.hidden) setPassExpanded(false, false);
@@ -1776,8 +1836,20 @@ $('#revokeBtn').addEventListener('click', async () => {
     if (seq !== revokeSeq || state.remote !== r || shareLink.hidden) return;
     if (res.ok) {
       clearDraft();
-      shareNote.textContent = '已撤回，这个链接现在打不开了';
+      state.revoked = true;
+      shareUrl.value = '';
+      if (linkSummary) { linkSummary.hidden = false; linkSummary.textContent = t('share.summary.revoked'); }
+      shareNote.textContent = t('share.revoked_note');
       $('#copyBtn').disabled = true;
+      const qrBtn = $('#qrBtn');
+      if (qrBtn) { qrBtn.disabled = true; qrBtn.setAttribute('aria-expanded', 'false'); }
+      const qrBox = $('#shareQr');
+      if (qrBox) qrBox.hidden = true;
+      const rbtn = $('#revokeBtn');
+      rbtn.disabled = true;
+      rbtn.textContent = '已撤回';
+      linkMeta.hidden = true;
+      linkMeta.textContent = '';
       toast('已撤回');
     } else {
       btn.disabled = false;
@@ -1819,6 +1891,7 @@ function clearShareLinkDom() {
   if (manageUrl) { manageUrl.value = ''; manageUrl.hidden = true; }
   const manageHint = $('#manageHint');
   if (manageHint) manageHint.hidden = true;
+  if (manageBox) manageBox.hidden = true;
 }
 
 $('#shareUrl').addEventListener('focus', () => { try { $('#shareUrl').select(); } catch { /* ignore */ } });
@@ -1828,7 +1901,7 @@ function backToEdit() {
   if (state.busy) return;
   cancelCreateFlow();
   revokeSeq++;
-  if (state.remote && !shareLink.hidden) {
+  if (state.remote && !shareLink.hidden && !state.revoked) {
     if (!confirm('返回修改后，已经生成的链接仍然能打开旧内容，不会跟着更新。确定返回吗？')) return;
   }
   state.busy = true;
@@ -1848,6 +1921,10 @@ function backToEdit() {
   if (linkSummary) { linkSummary.hidden = true; linkSummary.textContent = ''; }
   readDock.hidden = true;
   if (flipHint) flipHint.hidden = true;
+  if (shareClose) shareClose.hidden = true;
+  if (reopenShare) reopenShare.hidden = true;
+  if (skipGrow) skipGrow.hidden = true;
+  state.revoked = false;
   setReadWait(false);
   cardBox.classList.remove('drop-ok');
   fx.clear();
@@ -1873,7 +1950,9 @@ function backToEdit() {
   dock.classList.remove('gone');
   under.style.opacity = '';
   under.style.pointerEvents = '';
+  under.style.visibility = '';
   doneBtn.hidden = true;
+  syncBreakVisibility();
   letter.classList.remove('is-scroll');
   letter.readOnly = false;
   updateCounts();
@@ -1904,12 +1983,17 @@ function resetCompose() {
   clearOwnPhoto();
   state.theme = 'leaves';
   state.remote = null;
+  state.revoked = false;
   state.sealed = null;
   paintAll();
   closeModal(sharePanel, false);
   sharePanel.classList.remove('revoked');
   shareOpts.hidden = false;
   shareLink.hidden = true;
+  if (shareClose) shareClose.hidden = true;
+  if (reopenShare) reopenShare.hidden = true;
+  if (skipGrow) skipGrow.hidden = true;
+  if (manageBox) manageBox.hidden = true;
   clearShareLinkDom();
   linkMeta.hidden = true;
   linkMeta.textContent = '';
@@ -1952,17 +2036,65 @@ function resetCompose() {
   dock.classList.remove('gone');
   under.style.opacity = '';
   under.style.pointerEvents = '';
+  under.style.visibility = '';
+  syncBreakVisibility();
   layout();
   window.scrollTo(0, 0);
   fx.ambient(byId(state.theme));
   setTimeout(() => { try { $('#flipBtn').focus({ preventScroll: true }); } catch { /* ignore */ } }, 30);
 }
-$('#againBtn').addEventListener('click', resetCompose);
-$('#againBtn2').addEventListener('click', resetCompose);
+function confirmAgain() {
+  if (state.busy) return false;
+  const hasWork = !!(letter.value.trim() || normalizeName(toName.textContent || '') || normalizeName(fromName.textContent || '') ||
+    state.photo || state.remote || readDraft());
+  if (hasWork && !confirm(t('again.confirm'))) return false;
+  return true;
+}
+$('#againBtn').addEventListener('click', () => { if (confirmAgain()) resetCompose(); });
+$('#againBtn2').addEventListener('click', () => { if (confirmAgain()) resetCompose(); });
+if (shareClose) shareClose.addEventListener('click', () => {
+  if (state.phase !== 'done') return;
+  closeModal(sharePanel, false);
+  if (reopenShare) reopenShare.hidden = false;
+  toast('已收起面板；点「分享链接」可以随时回来', false, 2600);
+});
+if (reopenShare) reopenShare.addEventListener('click', () => {
+  if (state.phase !== 'done') return;
+  sharePanel.hidden = false;
+  reopenShare.hidden = true;
+  openModal(sharePanel, '#copyBtn');
+});
+if (skipGrow) skipGrow.addEventListener('click', () => {
+  try { if (fx.scene && typeof fx.skipGrow === 'function' && !fx.scene.grownAt) fx.skipGrow(); } catch { /* ignore */ }
+  skipGrow.hidden = true;
+});
+function setGrowSkip(on) {
+  if (!skipGrow) return;
+  skipGrow.hidden = !(on && !still());
+}
+if (qrSave) qrSave.addEventListener('click', () => {
+  const svg = $('#shareQrBox svg');
+  if (!svg) return;
+  try {
+    const src = new window.XMLSerializer().serializeToString(svg);
+    const url = URL.createObjectURL(new Blob([src], { type: 'image/svg+xml' }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'shuxin-qr-' + ((state.remote && state.remote.id) || 'letter') + '.svg';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => { try { URL.revokeObjectURL(url); } catch { /* ignore */ } }, 1500);
+    toast('二维码已保存');
+  } catch {
+    toast('保存二维码失败，请长按或截图保存', true);
+  }
+});
 
 /* ---------- 阅读端 ---------- */
 function setReadWait(on) {
   if (readWait) readWait.hidden = !on;
+  if (on && readWaitText) readWaitText.textContent = '树正在长出来，稍等一下…';
   if (on && flipHint) flipHint.hidden = true;
 }
 function readPayload() {
@@ -2013,6 +2145,9 @@ function showGone(kind) {
   readDock.hidden = true;
   hint.hidden = true;
   if (flipHint) flipHint.hidden = true;
+  if (skipGrow) skipGrow.hidden = true;
+  if (shareClose) shareClose.hidden = true;
+  if (reopenShare) reopenShare.hidden = true;
   setReadWait(false);
   cardBox.classList.remove('drop-ok');
   closeModal(sharePanel, false);
@@ -2057,12 +2192,21 @@ async function bootShort(id) {
   hint.hidden = true;
   if (flipHint) flipHint.hidden = true;
   setReadWait(true);
+  if (readWaitText) readWaitText.textContent = '正在打开这封信，稍等一下…';
+  const slow1 = setTimeout(() => {
+    if (readWait && !readWait.hidden && readWaitText) readWaitText.textContent = t('read.wait_slow');
+  }, 3000);
+  const slow2 = setTimeout(() => {
+    if (readWait && !readWait.hidden && readWaitText) readWaitText.textContent = t('read.wait_very_slow');
+  }, 8000);
   closeModal(sharePanel, false);
 
   let res;
   // 网络一直不回应时别让页面空转：12 秒后按离线提示，用户刷新即可重试
   try { res = await fetchWithTimeout('/api/letters/' + id, { cache: 'no-store' }, 12000); }
-  catch { return showGone('offline'); }
+  catch { clearTimeout(slow1); clearTimeout(slow2); return showGone('offline'); }
+  clearTimeout(slow1);
+  clearTimeout(slow2);
 
   if (!res.ok) {
     let err = {};
@@ -2120,16 +2264,27 @@ async function unlock() {
   btn.disabled = true;
   btn.textContent = '正在打开…';
   try {
-    const data = JSON.parse(await decryptPayload(state.sealed, pass));
+    let data;
+    try {
+      data = JSON.parse(await decryptPayload(state.sealed, pass));
+    } catch {
+      // 只有解密/解析密文失败才提示密码不对
+      reportClientError('unlock_failed');
+      lockErr.hidden = false;
+      lockPanel.classList.remove('shake');
+      void lockPanel.offsetWidth;
+      lockPanel.classList.add('shake');
+      lockPass.select();
+      return;
+    }
+    // 解密成功后关掉锁面板；后面渲染/树动画出错不能再误报“密码不对”，而是给出可操作的错误页
     closeModal(lockPanel, false);
-    await bootReader(data);
-  } catch {
-    reportClientError('unlock_failed');
-    lockErr.hidden = false;
-    lockPanel.classList.remove('shake');
-    void lockPanel.offsetWidth;
-    lockPanel.classList.add('shake');
-    lockPass.select();
+    try {
+      await bootReader(data);
+    } catch {
+      reportClientError('unlock_render_failed');
+      showGone('internal');
+    }
   } finally {
     // eslint-disable-next-line require-atomic-updates -- unlocking 是解锁过程的单飞标记，finally 复位
     unlocking = false;
@@ -2177,7 +2332,9 @@ async function bootReader(data) {
   const replyBtn = $('#replyBtn');
   if (replyBtn) {
     replyBtn.hidden = !from;
-    replyBtn.href = from ? './?write=1&to=' + encodeURIComponent(from) : './';
+    replyBtn.href = from
+      ? './?write=1&to=' + encodeURIComponent(from) + '&theme=' + encodeURIComponent(state.theme)
+      : './';
   }
   const sign = document.querySelector('.writing .sign');
   if (sign) sign.hidden = !from;
@@ -2207,7 +2364,12 @@ async function growReader() {
   const bx = landscape ? window.innerWidth * .32 : window.innerWidth / 2;
   // 每次打开/再长一次都用新的种子，树形在受控范围内随机变化
   setReadWait(true);
-  await fx.grow({ theme: th, seed: randomSeed(), baseX: bx, baseY: window.innerHeight * .93, photo: state.photo ? state.photo.canvas : null });
+  setGrowSkip(true);
+  try {
+    await fx.grow({ theme: th, seed: randomSeed(), baseX: bx, baseY: window.innerHeight * .93, photo: state.photo ? state.photo.canvas : null });
+  } finally {
+    setGrowSkip(false);
+  }
   resetDrag();
   cancelTilt();
   card.classList.remove('gone');
@@ -2995,18 +3157,41 @@ loadWordmarkQuote();
     if (res.kind === 'ok') { await bootReader(res.data); return; }
     if (res.kind === 'bad') { showBroken(); return; }
 
-    // PWA 快捷方式「写一封」：/?write=1 直接翻到写信面；/?write=1&to=xxx 为“回一封”预填收件人
+    // PWA 快捷方式「写一封」：/?write=1 直接翻到写信面；/?write=1&to=xxx&theme=yyy 为“回一封”预填收件人与主题
     const params = new URLSearchParams(location.search);
     const wantWrite = params.get('write') === '1';
     const replyToRaw = normalizeName(params.get('to') || '');
     const replyTo = Array.from(replyToRaw).slice(0, MAX_NAME).join('');
+    const replyThemeRaw = params.get('theme') || '';
+    const replyTheme = replyThemeRaw ? themeOf(replyThemeRaw).id : '';
     const restored = await restoreDraft();
-    if (replyTo && !restored) {
-      toName.textContent = replyTo;
-      syncNameEmpty(toName);
-      updateCounts();
-      scheduleDraftSave();
+    let replyDraftConflict = '';
+    if (replyTo) {
+      if (restored === 'plain') {
+        const cur = normalizeName(toName.textContent || '');
+        if (!cur) {
+          toName.textContent = replyTo;
+          syncNameEmpty(toName);
+          updateCounts();
+          scheduleDraftSave();
+        } else if (cur !== replyTo) {
+          replyDraftConflict = cur;
+        }
+      } else if (!normalizeName(toName.textContent || '')) {
+        toName.textContent = replyTo;
+        syncNameEmpty(toName);
+        updateCounts();
+        scheduleDraftSave();
+      }
     }
+    // 回一封延续原信的主题；本地已有普通草稿时以草稿里的封面为准
+    if (replyTheme && replyThemeRaw && restored !== 'plain' && state.theme !== replyTheme) {
+      state.theme = replyTheme;
+      paintAll();
+    }
+    const replyNotice = replyTo
+      ? t('reply.note') + (replyDraftConflict ? ' ' + t('reply.draft_kept', { name: replyDraftConflict, to: replyTo }) : '')
+      : '';
     letter.readOnly = false;
     if (!restored) {
       letter.value = '';
@@ -3017,9 +3202,10 @@ loadWordmarkQuote();
     setFlipped(false);
     // eslint-disable-next-line require-atomic-updates -- 启动流程末尾统一进入编辑态，草稿恢复只影响内容
     app.dataset.phase = 'edit';
+    syncBreakVisibility();
     if (restored === 'enc') {
       toast('已恢复封面和选项；加密信的正文不保存在本机，需要重新写', false, 3600);
-    } else if (restored === 'plain') {
+    } else if (restored === 'plain' && !replyTo) {
       toast('已恢复上次未写完的草稿', false, 2400);
     }
     if (wantWrite || replyTo) {
@@ -3027,6 +3213,11 @@ loadWordmarkQuote();
       setTimeout(() => {
         if (state.mode === 'compose' && state.phase === 'edit' && !state.busy) toWriting(true);
       }, 140);
+      if (replyNotice) {
+        setTimeout(() => { if (state.mode === 'compose') toast(replyNotice, false, 5200); }, 520);
+      }
+    } else if (restored === 'plain' && replyNotice) {
+      setTimeout(() => { if (state.mode === 'compose') toast(replyNotice, false, 5200); }, 520);
     }
     // 封面静下来的时候，背景里有几片叶子在慢慢往下飘
     fx.ambient(byId(state.theme));

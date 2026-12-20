@@ -14,7 +14,11 @@ jobs:
     runs-on: ubuntu-latest
     env:
       MONITOR_URL: https://caducous.indevs.in
-      MONITOR_ADMIN_PASSWORD: ${{ secrets.MONITOR_ADMIN_PASSWORD || secrets.ADMIN_PASSWORD }}
+      # 优先使用只读健康令牌（Worker Secret MONITOR_TOKEN）；无令牌时用专用 viewer 账号，
+      # 不再回退真管理员 ADMIN_PASSWORD。
+      MONITOR_TOKEN: ${{ secrets.MONITOR_TOKEN }}
+      MONITOR_ADMIN_USERNAME: ${{ secrets.MONITOR_ADMIN_USERNAME }}
+      MONITOR_ADMIN_PASSWORD: ${{ secrets.MONITOR_ADMIN_PASSWORD }}
     steps:
       - name: Checkout
         uses: actions/checkout@v5

@@ -28,7 +28,7 @@ const EXPORT_MAX = 1000;         // 一次最多导出多少封
 const ADMIN_EXPORT_COOLDOWN = 30; // 同一后台会话两次导出最短间隔（秒）
 const ADMIN_BATCH_COOLDOWN = 5;   // 同一后台会话两次批量操作最短间隔（秒）
 const HSTS = 'max-age=31536000; includeSubDomains';
-const APP_VERSION = '54'; // 与 public/index.html 的 ?v= 保持一致，/api/health 与发版冒烟用
+const APP_VERSION = '55'; // 与 public/index.html 的 ?v= 保持一致，/api/health 与发版冒烟用
 
 // 启动脚本已移到 js/boot.js，公开页不再需要 script-src 'unsafe-inline'
 const PUBLIC_CSP =
@@ -236,6 +236,28 @@ export class Counters {
       const next = views + 1;
       await storage.put('views', { v: next });
       return reply({ ok: true, views: next, maxViews: max });
+    }
+    if (url.pathname === '/login/begin') {
+      // 管理员登录失败计数：每次尝试先在对象内串行占位，跨 isolate 并发也不会同时读到旧次数。
+      // 成功登录后调用 /login/reset 清零；同一锁定窗口只标一次 first，避免审计被刷爆。
+      const limit = Math.max(1, Math.floor(Number(body.limit) || 5));
+      const windowSec = Math.max(60, Math.floor(Number(body.window) || 900));
+      let rec = await storage.get('login');
+      if (!rec || nowSec >= Number(rec.until || 0)) rec = { n: 0, until: 0, logged: false };
+      if (Number(rec.n) >= limit) {
+        const first = !rec.logged;
+        if (first) { rec.logged = true; await storage.put('login', rec); }
+        return reply({ limited: true, wait: Math.max(1, Number(rec.until) - nowSec), n: Number(rec.n), first });
+      }
+      rec.n = Number(rec.n || 0) + 1;
+      rec.until = nowSec + windowSec;
+      rec.logged = false;
+      await storage.put('login', rec);
+      return reply({ limited: false, n: rec.n, limit });
+    }
+    if (url.pathname === '/login/reset') {
+      try { await storage.delete('login'); } catch { /* ignore */ }
+      return reply({ ok: true });
     }
     return reply({ ok: false, error: 'not_found' }, 404);
   }
@@ -1366,18 +1388,22 @@ async function createLetter(req, env, ctx) {
   let pendingSlot = false;
   let fallbackCount = 0;
   let created = false;
-  if (countersAvailable(env)) {
+  const hasCounters = countersAvailable(env);
+  if (hasCounters) {
+    let r;
     try {
-      const r = await counterCall(env, 'create:' + ip, '/create/reserve', { hour, limit });
-      if (!r.ok) {
-        return fail('rate_limited', 429, { 'retry-after': String(r.retryAfter || Math.max(1, (hour + 1) * 3600 - Math.floor(Date.now() / 1000))) });
-      }
-      counterReserved = true;
-      try { await env.LETTERS.put(bucket, String(Number(r.used) || 1), { expirationTtl: 3600 * 2 }); } catch { /* ignore */ }
-    } catch { counterReserved = false; }
-  }
-  if (!counterReserved) {
-    // 重新读一次额度后同步占位：从这里到 pendingCreates.set 之间不能有 await
+      r = await counterCall(env, 'create:' + ip, '/create/reserve', { hour, limit });
+    } catch {
+      // Durable Object 异常时失败关闭，不再退回 KV/本地占位导致可能多放行
+      return fail('internal', 503);
+    }
+    if (!r.ok) {
+      return fail('rate_limited', 429, { 'retry-after': String(r.retryAfter || Math.max(1, (hour + 1) * 3600 - Math.floor(Date.now() / 1000))) });
+    }
+    counterReserved = true;
+    try { await env.LETTERS.put(bucket, String(Number(r.used) || 1), { expirationTtl: 3600 * 2 }); } catch { /* ignore */ }
+  } else {
+    // 未绑定 DO 的本地/旧部署：重新读一次额度后同步占位：到这里到 pendingCreates.set 之间不能有 await
     const used = Number(await env.LETTERS.get(bucket)) || 0;
     const pending = pendingCreates.get(ip) || 0;
     if (used + pending >= limit) {
@@ -1551,14 +1577,16 @@ async function consumeView(env, id, meta, now) {
         base: storedViews,
         max: meta.m == null ? null : Number(meta.m),
       });
-    } catch { r = null; }
-    if (r) {
-      if (r.limit) return { limit: true, views: Number(r.views) || 0 };
-      if (!r.ok) return { ok: false };
-      const next = Math.max(0, Number(r.views) || 0);
-      await mirrorOpen(env, id, meta, next, now);
-      return { ok: true, views: next };
+    } catch {
+      // 配置了原子计数却调不通时失败关闭（503），不再退回 KV 近似多放行一次
+      return { ok: false };
     }
+    if (!r) return { ok: false };
+    if (r.limit) return { limit: true, views: Number(r.views) || 0 };
+    if (!r.ok) return { ok: false };
+    const next = Math.max(0, Number(r.views) || 0);
+    await mirrorOpen(env, id, meta, next, now);
+    return { ok: true, views: next };
   }
   const pending = pendingOpens.get(id) || 0;
   const views = storedViews + pending;
@@ -1640,17 +1668,22 @@ async function openLetter(id, req, env, ctx) {
     let r = null;
     try {
       r = await counterCall(env, 'view:' + id, '/open', { base: storedViews, max: meta.m == null ? null : Number(meta.m) });
-    } catch { r = null; }
-    if (r) {
-      if (r.limit) {
-        bumpErrorMetric(env, ctx, 'open.limit');
-        return json({ error: 'limit' }, 410);
-      }
-      if (!r.ok) return json({ error: 'internal' }, 503);
-      const next = Math.max(0, Number(r.views) || 0);
-      await mirrorOpen(env, id, meta, next, now);
-      return json({ views: next, maxViews: meta.m });
+    } catch {
+      bumpErrorMetric(env, ctx, 'open.internal');
+      return json({ error: 'internal' }, 503);
     }
+    if (!r) {
+      bumpErrorMetric(env, ctx, 'open.internal');
+      return json({ error: 'internal' }, 503);
+    }
+    if (r.limit) {
+      bumpErrorMetric(env, ctx, 'open.limit');
+      return json({ error: 'limit' }, 410);
+    }
+    if (!r.ok) return json({ error: 'internal' }, 503);
+    const next = Math.max(0, Number(r.views) || 0);
+    await mirrorOpen(env, id, meta, next, now);
+    return json({ views: next, maxViews: meta.m });
   }
 
   // 未配置 DO 或 DO 异常的兜底：isolate 内占位收紧并发窗口，跨 isolate 仍为近似值
@@ -1832,15 +1865,28 @@ async function adminAuthConfigured(env) {
   return !!(res && res.keys && res.keys.length);
 }
 
+/* 用户不存在 / 用户名非法时也跑一次同成本的 PBKDF2，避免通过响应时间枚举账号 */
+async function dummyAdminVerify(env, password) {
+  const parsed = validAdminPasswordHash(env && env.ADMIN_PASSWORD_HASH);
+  const iters = parsed ? parsed.iterations : 100000;
+  const hash = 'pbkdf2-sha256$' + iters + '$' + 'AAAAAAAAAAAAAAAAAAAAAA' + '$' + 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+  await verifyAdminHash(hash, password).catch(() => {});
+}
+
 /* 统一认证入口：username 为空时走原有 env 单管理员；填写时查 KV 多管理员，
-   不存在时仍做一次无意义耗时校验附近的工作，避免通过响应时间枚举用户名。 */
+   不存在或格式不合法时仍跑一次等量 PBKDF2，避免通过响应时间枚举用户名。 */
 async function authenticateAdmin(env, username, password) {
   const name = String(username || '').trim().toLowerCase();
   if (!name) {
     const v = await verifyAdminPassword(env, password);
+    if (!v.configured) {
+      // 纯 KV 多管理员场景下空用户名也跑一次等价耗时，避免与存在账号的耗时不同
+      if ((await adminAuthConfigured(env))) await dummyAdminVerify(env, password);
+    }
     return { ...v, user: 'admin', role: 'admin', kv: false };
   }
   if (!ADMIN_USERNAME_RE.test(name)) {
+    await dummyAdminVerify(env, password);
     return { configured: await adminAuthConfigured(env), ok: false };
   }
   const acct = await adminAccount(env, name);
@@ -1852,13 +1898,19 @@ async function authenticateAdmin(env, username, password) {
     const v = await verifyAdminPassword(env, password);
     return { ...v, user: 'admin', role: 'admin', kv: false };
   }
+  await dummyAdminVerify(env, password);
   return { configured: await adminAuthConfigured(env), ok: false };
 }
 
+function adminSessionSecret(env) {
+  const raw = env && env.ADMIN_SESSION_SECRET;
+  return typeof raw === 'string' ? raw.trim() : '';
+}
+
 async function sessionKey(env) {
-  const secret = (env.ADMIN_SESSION_SECRET && String(env.ADMIN_SESSION_SECRET)) ||
-    (env.ADMIN_PASSWORD_HASH && String(env.ADMIN_PASSWORD_HASH));
-  // 未配置管理员凭证时返回 null：宁可直接拒绝验签，也不能用公开的默认密钥伪造会话
+  // 会话签名必须使用独立的 ADMIN_SESSION_SECRET，不再回退到 ADMIN_PASSWORD_HASH：
+  // 纯 KV 多管理员没有 env 哈希时会拿不到密钥，宁可 503 也不能用密码哈希兼职或被伪造。
+  const secret = adminSessionSecret(env);
   if (!secret) return null;
   return crypto.subtle.importKey(
     'raw',
@@ -2013,6 +2065,95 @@ async function audit(env, entry) {
   return !!(await auditWrite(env, entry));
 }
 
+const adminLoginChains = new Map();
+
+async function adminLoginAttempt(req, env, ctx, body, username, password, ipHash) {
+  const failKey = 'admin:fail:' + ipHash;
+  const now = Math.floor(Date.now() / 1000);
+
+  if (!(await adminAuthConfigured(env))) {
+    return adminJson({ error: 'admin_disabled' }, 503);
+  }
+  if (!adminSessionSecret(env)) {
+    return adminJson({ error: 'admin_unconfigured', message: '后台未配置 ADMIN_SESSION_SECRET，已拒绝登录' }, 503);
+  }
+
+  const limitedReply = async wait => {
+    bumpErrorMetric(env, ctx, 'admin_login.rate_limited');
+    return adminJson({ error: 'rate_limited', retryAfter: Math.max(1, wait) }, 429, { 'retry-after': String(Math.max(1, wait)) });
+  };
+
+  let attempt = null;
+  const useDo = countersAvailable(env);
+  if (useDo) {
+    // 配置了 Durable Object 时由 login:<ipHash> 对象串行发放尝试额度，跨 isolate 并发也不能绕过
+    try {
+      attempt = await counterCall(env, 'login:' + ipHash, '/login/begin', { limit: ADMIN_FAIL_LIMIT, window: ADMIN_FAIL_WINDOW });
+    } catch {
+      bumpErrorMetric(env, ctx, 'admin_login.internal');
+      return adminJson({ error: 'internal' }, 503);
+    }
+    if (attempt && attempt.limited) {
+      // 同一锁定窗口只写一条审计，避免被持续尝试刷爆审计日志
+      if (attempt.first) {
+        await audit(env, { action: 'admin_login_failed', result: 'rate_limited', detail: ipHash.slice(0, 8), actor: username || 'admin' });
+      }
+      return limitedReply(attempt.wait || ADMIN_FAIL_WINDOW);
+    }
+  } else {
+    // 没有 DO 的本地/旧部署：KV 计数 + isolate 内按 IP 串行，至少挡住同实例并发；
+    // 每次尝试都先占用一次计数，成功后清零。
+    let rec = null;
+    try {
+      const raw = await env.LETTERS.get(failKey);
+      if (raw) rec = JSON.parse(raw);
+    } catch { /* ignore */ }
+    if (now >= Number(rec && rec.until || 0)) rec = null;
+    if (rec && Number(rec.n) >= ADMIN_FAIL_LIMIT) {
+      if (!rec.logged) {
+        rec.logged = true;
+        try { await env.LETTERS.put(failKey, JSON.stringify(rec), { expirationTtl: ADMIN_FAIL_WINDOW }); } catch { /* ignore */ }
+        await audit(env, { action: 'admin_login_failed', result: 'rate_limited', detail: ipHash.slice(0, 8), actor: username || 'admin' });
+      }
+      return limitedReply(Math.max(1, Number(rec.until) - now));
+    }
+    const n = (rec ? Number(rec.n) || 0 : 0) + 1;
+    const next = { n, until: now + ADMIN_FAIL_WINDOW, logged: false };
+    try { await env.LETTERS.put(failKey, JSON.stringify(next), { expirationTtl: ADMIN_FAIL_WINDOW }); } catch { /* ignore */ }
+    attempt = { limited: false, n, limit: ADMIN_FAIL_LIMIT, fallback: next };
+  }
+
+  const v = await authenticateAdmin(env, username, password);
+  if (!v.configured) return adminJson({ error: 'admin_disabled' }, 503);
+
+  if (!v.ok) {
+    bumpErrorMetric(env, ctx, 'admin_login.failed');
+    const n = Number(attempt && attempt.n) || 1;
+    // 只在首次失败与达到锁定阈值时写审计，防止批量撞库把审计日志写爆
+    if (n === 1 || n >= ADMIN_FAIL_LIMIT) {
+      await audit(env, { action: 'admin_login_failed', result: 'denied', detail: ipHash.slice(0, 8), actor: username || 'admin' });
+    }
+    return adminJson({ error: 'bad_credentials' }, 401);
+  }
+
+  if (useDo) {
+    try { await counterCall(env, 'login:' + ipHash, '/login/reset', {}); } catch { /* ignore */ }
+  } else {
+    try { await env.LETTERS.delete(failKey); } catch { /* ignore */ }
+  }
+  const exp = now + ADMIN_SESSION_TTL;
+  let token;
+  try {
+    token = await signSession(env, exp, v.user, v.role, !!v.kv);
+  } catch {
+    return adminJson({ error: 'admin_unconfigured' }, 503);
+  }
+  await audit(env, { action: 'admin_login_success', result: 'ok', actor: v.user });
+  return adminJson({ ok: true, expiresAt: exp, user: v.user, role: v.role, roleName: ADMIN_ROLE_NAMES[v.role] || v.role }, 200, {
+    'set-cookie': adminCookie(token, ADMIN_SESSION_TTL, req),
+  });
+}
+
 async function adminLogin(req, env, ctx) {
   const parsed = await readBody(req, 4096);
   if (parsed.tooLarge) return adminJson({ error: 'too_large' }, 413);
@@ -2021,49 +2162,15 @@ async function adminLogin(req, env, ctx) {
   const username = body && typeof body.username === 'string' ? body.username.trim().slice(0, 64) : '';
   const ip = req.headers.get('cf-connecting-ip') || 'local';
   const ipHash = await purposeHash(env, 'admin-ip', ip);
-  const failKey = 'admin:fail:' + ipHash;
-  const now = Math.floor(Date.now() / 1000);
-
-  let rec = null;
-  try {
-    const raw = await env.LETTERS.get(failKey);
-    if (raw) rec = JSON.parse(raw);
-  } catch { /* ignore */ }
-
-  if (rec && Number(rec.n) >= ADMIN_FAIL_LIMIT && now < Number(rec.until || 0)) {
-    await audit(env, { action: 'admin_login_failed', result: 'rate_limited', detail: ipHash.slice(0, 8), actor: username || 'admin' });
-    bumpErrorMetric(env, ctx, 'admin_login.rate_limited');
-    const wait = Math.max(1, Number(rec.until) - now);
-    return adminJson(
-      { error: 'rate_limited', retryAfter: wait },
-      429,
-      { 'retry-after': String(wait) }
-    );
-  }
-  if (now >= Number(rec && rec.until || 0)) rec = null;
-
-  const v = await authenticateAdmin(env, username, password);
-  if (!v.configured) return adminJson({ error: 'admin_disabled' }, 503);
-
-  if (!v.ok) {
-    bumpErrorMetric(env, ctx, 'admin_login.failed');
-    const n = (rec ? Number(rec.n) || 0 : 0) + 1;
-    const until = now + ADMIN_FAIL_WINDOW;
-    await env.LETTERS.put(failKey, JSON.stringify({ n, until }), { expirationTtl: ADMIN_FAIL_WINDOW });
-    await audit(env, { action: 'admin_login_failed', result: 'denied', detail: ipHash.slice(0, 8), actor: username || 'admin' });
-    return adminJson({ error: 'bad_credentials' }, 401);
-  }
-
-  if (rec) { try { await env.LETTERS.delete(failKey); } catch { /* ignore */ } }
-  const exp = now + ADMIN_SESSION_TTL;
-  const token = await signSession(env, exp, v.user, v.role, !!v.kv);
-  await audit(env, { action: 'admin_login_success', result: 'ok', actor: v.user });
-  return adminJson({ ok: true, expiresAt: exp, user: v.user, role: v.role, roleName: ADMIN_ROLE_NAMES[v.role] || v.role }, 200, {
-    'set-cookie': adminCookie(token, ADMIN_SESSION_TTL, req),
-  });
+  // 同一 IP 的登录尝试在 isolate 内排队，缩小 KV 回退路径上的并发窗口；DO 路径另有原子计数
+  const prev = adminLoginChains.get(ipHash) || Promise.resolve();
+  const run = prev.then(() => adminLoginAttempt(req, env, ctx, body, username, password, ipHash));
+  const tail = run.then(() => { }, () => { });
+  adminLoginChains.set(ipHash, tail);
+  tail.then(() => { if (adminLoginChains.get(ipHash) === tail) adminLoginChains.delete(ipHash); });
+  return run;
 }
 
-/* ---------- 多管理员管理（仅 admin 角色可调用） ---------- */
 async function adminListAdmins(env) {
   return adminJson({
     items: await listAdminAccounts(env),
@@ -2301,8 +2408,8 @@ async function adminEntryMatches(env, id, m, f, now) {
   return true;
 }
 
-async function adminListLetters(env, url, ctx) {
-  const indexing = await ensureAdminBoot(env, ctx);
+async function adminListLetters(env, url, ctx, readonly = false) {
+  const indexing = readonly ? await backfillStatus(env) : await ensureAdminBoot(env, ctx);
   const sp = url.searchParams;
   const limitRaw = Number(sp.get('limit'));
   const limit = Math.min(100, Math.max(1, Number.isFinite(limitRaw) && limitRaw > 0 ? Math.floor(limitRaw) : 20));
@@ -2373,7 +2480,7 @@ function csvCell(v) {
 }
 
 /* 导出审计带上生效的筛选条件；条件太长放不进 detail 时写哈希并另存一条条件记录 */
-async function auditExport(env, format, count, truncated, filterDesc) {
+async function auditExport(env, format, count, truncated, filterDesc, readonly = false) {
   const base = 'format=' + format + ' count=' + count + (truncated ? ' truncated=1' : '');
   let detail;
   if (!filterDesc) {
@@ -2384,22 +2491,25 @@ async function auditExport(env, format, count, truncated, filterDesc) {
       detail = full;
     } else {
       const hash = (await sha256hex(filterDesc)).slice(0, 16);
-      try {
-        await env.LETTERS.put('exportfilter:' + hash, filterDesc, { expirationTtl: ADMIN_AUDIT_TTL });
-      } catch {
-        return false;
+      if (!readonly) {
+        try {
+          await env.LETTERS.put('exportfilter:' + hash, filterDesc, { expirationTtl: ADMIN_AUDIT_TTL });
+        } catch {
+          return false;
+        }
       }
       detail = base + ' filter_hash=' + hash + ' filters_len=' + filterDesc.length;
     }
   }
+  if (readonly) return true;
   return audit(env, { action: 'data_exported', result: 'ok', detail });
 }
 
-async function adminExport(env, url, nonce, actor = 'admin') {
+async function adminExport(env, url, nonce, actor = 'admin', readonly = false) {
   const sp = url.searchParams;
   const format = (sp.get('format') || 'json').toLowerCase();
   if (format !== 'json' && format !== 'csv') {
-    await audit(env, { actor, 
+    if (!readonly) await audit(env, { actor, 
       action: 'data_exported',
       result: 'rejected',
       detail: ('bad_format=' + format.slice(0, 24)).slice(0, AUDIT_DETAIL_MAX),
@@ -2411,7 +2521,7 @@ async function adminExport(env, url, nonce, actor = 'admin') {
   const now = Math.floor(Date.now() / 1000);
 
   // 同一会话导出冷却：避免会话泄露后短时间反复拉取元数据
-  const wait = await adminCooldown(
+  const wait = readonly ? 0 : await adminCooldown(
     env, 'export', nonce || 'anon',
     adminCooldownSec(env, 'ADMIN_EXPORT_COOLDOWN', ADMIN_EXPORT_COOLDOWN)
   );
@@ -2477,7 +2587,7 @@ async function adminExport(env, url, nonce, actor = 'admin') {
     };
   });
 
-  const exportAudited = await auditExport(env, format, rows.length, truncated, filterDesc);
+  const exportAudited = await auditExport(env, format, rows.length, truncated, filterDesc, readonly);
   if (!exportAudited) return adminJson({ error: 'audit_failed' }, 500);
 
   const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
@@ -2530,7 +2640,7 @@ async function adminExport(env, url, nonce, actor = 'admin') {
   });
 }
 
-async function adminGetLetter(id, env, actor = 'admin') {
+async function adminGetLetter(id, env, actor = 'admin', readonly = false) {
   const got = await env.LETTERS.getWithMetadata('letter:' + id, 'arrayBuffer');
   if (!got.value || !got.metadata) return adminJson({ error: 'not_found' }, 404);
   const rec = (await getAdminMeta(env, id, got.metadata)) || defaultAdminMeta(id, got.metadata, null);
@@ -2539,7 +2649,7 @@ async function adminGetLetter(id, env, actor = 'admin') {
   const views = await currentViews(env, id, kvViews);
   const row = publicRow(rec, views);
 
-  await audit(env, { actor,  letterId: id, action: 'letter_viewed', result: 'ok' });
+  if (!readonly) await audit(env, { actor,  letterId: id, action: 'letter_viewed', result: 'ok' });
 
   const detail = {
     ...row,
@@ -3247,10 +3357,13 @@ async function adminHealth(env) {
   return adminJson(health);
 }
 
-async function adminStats(env, ctx) {
-  const indexing = await ensureAdminBoot(env, ctx);
+async function adminStats(env, ctx, readonly = false) {
+  // 预览只读环境不跑补索引/清理重试（GET 不能产生副作用）；正常后台保持原行为
+  const indexing = readonly ? await backfillStatus(env) : await ensureAdminBoot(env, ctx);
   let purgeQueue = { retried: 0, pending: 0 };
-  try { purgeQueue = await retryPendingPurges(env, 5); } catch { /* ignore */ }
+  if (!readonly) {
+    try { purgeQueue = await retryPendingPurges(env, 5); } catch { /* ignore */ }
+  }
   let cursorIn;
   let pages = 0;
   let total = 0, plain = 0, encrypted = 0, revoked = 0, expired = 0, highRisk = 0, latestCreated = 0;
@@ -3324,18 +3437,20 @@ async function adminStats(env, ctx) {
     errorsDate,
     clientDate: errorsDate,
   });
-  // 保存轻量快照给 /admin/api/health 使用，避免每次健康探测都重扫 50 页索引
-  try {
-    await env.LETTERS.put(HEALTH_SNAPSHOT_KEY, JSON.stringify({
-      at: nowSec,
-      indexMetaMaxBytes: maxIndexMetaBytes,
-      indexMetaMaxId,
-      truncated,
-      scannedPages: pages,
-      pendingPurges: purgeQueue.pending,
-      total,
-    }), { expirationTtl: HEALTH_SNAPSHOT_TTL });
-  } catch { /* ignore */ }
+  // 保存轻量快照给 /admin/api/health 使用，避免每次健康探测都重扫 50 页索引；预览只读不写
+  if (!readonly) {
+    try {
+      await env.LETTERS.put(HEALTH_SNAPSHOT_KEY, JSON.stringify({
+        at: nowSec,
+        indexMetaMaxBytes: maxIndexMetaBytes,
+        indexMetaMaxId,
+        truncated,
+        scannedPages: pages,
+        pendingPurges: purgeQueue.pending,
+        total,
+      }), { expirationTtl: HEALTH_SNAPSHOT_TTL });
+    } catch { /* ignore */ }
+  }
 
   return adminJson({
     total,
@@ -3369,11 +3484,51 @@ async function adminStats(env, ctx) {
   });
 }
 
+function adminOriginAllowed(req, url) {
+  // 后台写接口只接受同源浏览器请求：Origin 存在时必须与当前站点一致；Sec-Fetch-Site 明确跨站则拒绝
+  const origin = req.headers.get('origin');
+  if (origin && origin !== url.origin) return false;
+  const site = (req.headers.get('sec-fetch-site') || '').toLowerCase();
+  if (site && site !== 'same-origin' && site !== 'none') return false;
+  return true;
+}
+
+/* 监控只读令牌：给定时监控用的最小权限凭证，只允许 GET /admin/api/health，
+   不再让每分钟巡检脚本保管、反复提交真管理员密码；未配置或过短（<16）时不启用。 */
+async function monitorTokenAllowed(req, env) {
+  const expected = env && typeof env.MONITOR_TOKEN === 'string' ? env.MONITOR_TOKEN.trim() : '';
+  if (expected.length < 16) return false;
+  const auth = req.headers.get('authorization') || '';
+  const token = auth.toLowerCase().startsWith('bearer ')
+    ? auth.slice(7).trim()
+    : String(req.headers.get('x-monitor-token') || '').trim();
+  if (!token) return false;
+  const enc = new TextEncoder();
+  const [a, b] = await Promise.all([
+    crypto.subtle.digest('SHA-256', enc.encode(token)),
+    crypto.subtle.digest('SHA-256', enc.encode(expected)),
+  ]);
+  const ua = new Uint8Array(a), ub = new Uint8Array(b);
+  let diff = 0;
+  for (let i = 0; i < ua.length; i++) diff |= ua[i] ^ ub[i];
+  return diff === 0;
+}
+
 async function handleAdminApi(req, env, url, ctx) {
   const p = url.pathname;
   let m;
 
+  if (req.method !== 'GET' && req.method !== 'HEAD' && !adminOriginAllowed(req, url)) {
+    bumpErrorMetric(env, ctx, 'admin.bad_origin');
+    return adminJson({ error: 'bad_origin' }, 403);
+  }
+  const previewReadonly = isPreviewHost(url, env);
+
   if (p === '/admin/api/login' && req.method === 'POST') return adminLogin(req, env, ctx);
+  // 只读监控令牌只能访问健康快照，不能读写后台其他接口
+  if (p === '/admin/api/health' && (req.method === 'GET' || req.method === 'HEAD') && await monitorTokenAllowed(req, env)) {
+    return adminHealth(env);
+  }
 
   const admin = await adminSession(req, env);
   if (!admin) {
@@ -3402,13 +3557,13 @@ async function handleAdminApi(req, env, url, ctx) {
     await audit(env, { action: 'admin_logout', result: 'ok', actor });
     return adminJson({ ok: true }, 200, { 'set-cookie': adminCookie('', 0, req) });
   }
-  if (p === '/admin/api/stats' && req.method === 'GET') return adminStats(env, ctx);
+  if (p === '/admin/api/stats' && req.method === 'GET') return adminStats(env, ctx, previewReadonly);
   if (p === '/admin/api/health' && req.method === 'GET') return adminHealth(env);
-  if (p === '/admin/api/letters' && req.method === 'GET') return adminListLetters(env, url, ctx);
+  if (p === '/admin/api/letters' && req.method === 'GET') return adminListLetters(env, url, ctx, previewReadonly);
   if (p === '/admin/api/audit' && req.method === 'GET') return adminAuditList(env, url);
   if (p === '/admin/api/export' && req.method === 'GET') {
     if (!roleAtLeast(admin.role, 'admin')) return forbidden();
-    return adminExport(env, url, sessionNonce(req), actor);
+    return adminExport(env, url, sessionNonce(req), actor, previewReadonly);
   }
   if (p === '/admin/api/batch' && req.method === 'POST') {
     if (!roleAtLeast(admin.role, 'admin')) return forbidden();
@@ -3438,12 +3593,15 @@ async function handleAdminApi(req, env, url, ctx) {
   m = p.match(/^\/admin\/api\/letters\/([a-z0-9]{6,16})\/photo\/?$/);
   if (m) {
     if (req.method !== 'GET') return adminJson({ error: 'method_not_allowed' }, 405);
+    // 正文与照片只对 moderator 及以上开放；viewer 只能看列表/统计等元数据
+    if (!roleAtLeast(admin.role, 'moderator')) return forbidden();
     return adminLetterPhoto(m[1], env);
   }
   m = p.match(/^\/admin\/api\/letters\/([a-z0-9]{6,16})\/?$/);
   if (m) {
     if (req.method !== 'GET') return adminJson({ error: 'method_not_allowed' }, 405);
-    return adminGetLetter(m[1], env, actor);
+    if (!roleAtLeast(admin.role, 'moderator')) return forbidden();
+    return adminGetLetter(m[1], env, actor, previewReadonly);
   }
   m = p.match(/^\/admin\/api\/letters\/([a-z0-9]{6,16})\/flag\/?$/);
   if (m) {
@@ -3579,7 +3737,7 @@ function managePage(_id) {
   <button class="ghost" id="back">回到首页</button>
   <p class="msg" id="msg" role="status"></p>
 </div>
-<script src="/js/manage.js?v=54"></script>
+<script src="/js/manage.js?v=55"></script>
 </body></html>`;
   return new Response(html, {
     headers: {
@@ -3598,8 +3756,37 @@ function managePage(_id) {
 }
 
 export default {
+  async scheduled(event, env, ctx) {
+    // 定时补跑待清理队列：KV 瞬时失败或 DO 清理失败留下的尾巴不再只靠后台访问触发
+    try { ctx.waitUntil(retryPendingPurges(env, 50)); } catch { /* ignore */ }
+  },
   async fetch(req, env, ctx) {
     const url = new URL(req.url);
+    try {
+      return await handlePublicFetch(req, env, ctx, url);
+    } catch (err) {
+      try { bumpErrorMetric(env, ctx, 'public.internal'); } catch { /* ignore */ }
+      try { console.error(JSON.stringify({ evt: 'public_internal', path: url.pathname, msg: String(err && err.message || err).slice(0, 160) })); } catch { /* ignore */ }
+      if (url.pathname.startsWith('/api/') || url.pathname === '/api') {
+        return json({ error: 'internal' }, 500);
+      }
+      return new Response('服务暂时不可用，请稍后再试。', {
+        status: 500,
+        headers: {
+          'content-type': 'text/plain; charset=utf-8',
+          'cache-control': 'no-store',
+          'referrer-policy': 'no-referrer',
+          'x-content-type-options': 'nosniff',
+          'x-frame-options': 'SAMEORIGIN',
+          'strict-transport-security': HSTS,
+        },
+      });
+    }
+  },
+};
+
+async function handlePublicFetch(req, env, ctx, url) {
+  {
     const p = url.pathname;
     const previewBlocked = previewReadonlyResponse(req, env, url);
     if (previewBlocked) return previewBlocked;
@@ -3753,5 +3940,5 @@ export default {
     h.set('cross-origin-opener-policy', 'same-origin');
     h.set('content-security-policy', PUBLIC_CSP);
     return new Response(res.body, { status: res.status, statusText: res.statusText, headers: h });
-  },
-};
+  }
+}

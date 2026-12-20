@@ -4,22 +4,23 @@
    预缓存只放首屏必需且带版本号的资源：单个失败不拖垮整次安装，
    也不再预缓存页面 og 图等非首屏大图；匹配严格带上 ?v=，避免 immutable 旧缓存串版本。 */
 
-const CACHE = 'shuxin-v39';
+const CACHE = 'shuxin-v40';
+const MARKER = './__precache-complete-v40';
 const PRECACHE = [
   './',
   './index.html',
   './privacy.html',
-  './style.css?v=54',
-  './js/app.js?v=54',
-  './js/art.js?v=54',
-  './js/tree.js?v=54',
-  './js/boot.js?v=54',
-  './js/boot-legacy.js?v=54',
-  './js/i18n.js?v=54',
-  './js/ui.js?v=54',
-  './js/telemetry.js?v=54',
-  './js/turnstile.js?v=54',
-  './js/qr.js?v=54',
+  './style.css?v=55',
+  './js/app.js?v=55',
+  './js/art.js?v=55',
+  './js/tree.js?v=55',
+  './js/boot.js?v=55',
+  './js/boot-legacy.js?v=55',
+  './js/i18n.js?v=55',
+  './js/ui.js?v=55',
+  './js/telemetry.js?v=55',
+  './js/turnstile.js?v=55',
+  './js/qr.js?v=55',
   './fonts/fusion-pixel-12-hans.woff2',
   './manifest.webmanifest',
   './icon-180.png',
@@ -29,23 +30,42 @@ const PRECACHE = [
 ];
 
 self.addEventListener('install', e => {
-  e.waitUntil(
-    caches.open(CACHE).then(cache =>
-      // 逐个请求并容错：某一个资源 404/超时不会让整份预缓存全部失败
-      Promise.allSettled(PRECACHE.map(async url => {
-        const res = await fetch(url, { cache: 'reload' });
+  e.waitUntil((async () => {
+    const cache = await caches.open(CACHE);
+    let missing = 0;
+    await Promise.all(PRECACHE.map(async url => {
+      try {
+        // 不要强制绕过 HTTP 缓存：页面刚下载过的资源会被迫重下第二遍。
+        // 默认缓存策略优先复用 HTTP 缓存（带 ?v= 的静态资源 immutable），首访不重复下载约 770KB。
+        const res = await fetch(url);
         if (res && res.ok) await cache.put(url, res.clone());
-      }))
-    ).then(() => self.skipWaiting())
-  );
+        else missing++;
+      } catch { missing++; }
+    }));
+    // 全部成功才写完成标记；部分失败时 activate 保留上一版完整缓存作为兜底，不直接删光
+    if (!missing) {
+      try { await cache.put(MARKER, new Response('1')); } catch { /* ignore */ }
+    }
+    await self.skipWaiting();
+  })());
 });
 
 self.addEventListener('activate', e => {
-  e.waitUntil(
-    caches.keys()
-      .then(keys => Promise.all(keys.filter(k => k !== CACHE).map(k => caches.delete(k))))
-      .then(() => self.clients.claim())
-  );
+  e.waitUntil((async () => {
+    const keys = await caches.keys();
+    const others = keys.filter(k => k !== CACHE && /^shuxin-v\d+$/.test(k))
+      .sort((a, b) => (parseInt(b.split('-v')[1], 10) || 0) - (parseInt(a.split('-v')[1], 10) || 0));
+    const keep = new Set([CACHE]);
+    let complete = false;
+    try {
+      const cur = await caches.open(CACHE);
+      complete = !!(await cur.match(MARKER));
+    } catch { complete = false; }
+    // 本次预缓存不完整（部分资源失败）时保留最近一版旧缓存，至少不让离线能力全失
+    if (!complete && others.length) keep.add(others[0]);
+    await Promise.all(keys.filter(k => !keep.has(k)).map(k => caches.delete(k)));
+    await self.clients.claim();
+  })());
 });
 
 const isAsset = path => /\.(woff2?|ttf|otf|png|jpe?g|webp|gif|svg|ico)$/i.test(path);

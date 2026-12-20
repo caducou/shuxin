@@ -113,35 +113,58 @@ function mixHex(a, b, t) {
 }
 function rgba(hex, al) { const [r, g, b] = hex2rgb(hex); return `rgba(${r},${g},${b},${al})`; }
 
+/* 封面按主题缓存：六个缩略图 + 主卡 + 字体就绪后的重绘都复用同一张离屏画布，
+   不再每次重跑几十万次逐像素 fillRect。 */
+const coverCache = new Map();
+function hexAbgr(h) {
+  const n = parseInt(h.slice(1), 16);
+  // Uint32Array 在小端设备上的像素布局是 ABGR
+  return (0xff000000 | ((n & 0xff) << 16) | (n & 0xff00) | ((n >> 16) & 0xff)) >>> 0;
+}
+
 /* ---------- 封面 ---------- */
 export function paintCover(canvas, theme) {
   const W = CARD.artW, H = CARD.artH;
+  let cached = coverCache.get(theme.id);
+  if (!cached) {
+    cached = document.createElement('canvas');
+    cached.width = W; cached.height = H;
+    const cctx = cached.getContext('2d');
+    cctx.imageSmoothingEnabled = false;
+    paintCoverRaw(cached, cctx, theme);
+    coverCache.set(theme.id, cached);
+  }
   canvas.width = W; canvas.height = H;
   const ctx = canvas.getContext('2d');
   ctx.imageSmoothingEnabled = false;
+  ctx.clearRect(0, 0, W, H);
+  ctx.drawImage(cached, 0, 0);
+  return canvas;
+}
+
+function paintCoverRaw(canvas, ctx, theme) {
+  const W = CARD.artW, H = CARD.artH;
   const R = rng(theme.id.length * 977 + theme.id.charCodeAt(0) * 31 + 7);
 
   if (theme.kind === 'snow') return paintSnow(ctx, theme, R, W, H);
   if (theme.kind === 'wave') return paintWave(ctx, theme, R, W, H);
 
   const P = theme.palette;
-  const sky = [P[0], P[1]];
+  const pal32 = P.map(hexAbgr);
+  const sky32 = [pal32[0], pal32[1]];
   const Ls = lattice(R, 6), Lg = lattice(R, 21);
 
-  // 1. 天光：顶上透亮，向下渐深
+  // 1. 天光 + 2. 叶子都直接写进同一块像素缓冲，最后只 putImageData 一次：
+  //    比每个像素调用一次 ctx.fillRect 快一个数量级，冷启动绘制不再卡主线程。
   const img = ctx.createImageData(W, H);
+  const buf = new Uint32Array(img.data.buffer);
   for (let y = 0; y < H; y++) {
     const t = y / H;
     for (let x = 0; x < W; x++) {
       const glow = clamp(.95 - t * .55 + (sample(Ls, x / W, y / H) - .5) * .3);
-      const c = hex2rgb(sky[glow > BAYER[(y & 3) * 4 + (x & 3)] ? 0 : 1]);
-      const o = (y * W + x) * 4;
-      img.data[o] = c[0]; img.data[o + 1] = c[1]; img.data[o + 2] = c[2]; img.data[o + 3] = 255;
+      buf[y * W + x] = sky32[glow > BAYER[(y & 3) * 4 + (x & 3)] ? 0 : 1];
     }
   }
-  ctx.putImageData(img, 0, 0);
-
-  // 2. 一团一团的叶子：先铺暗部，再叠受光的叶子
   const passes = [
     { n: 540, r: [6, 11], base: 2.0, jit: 1.0, lift: 0, gap: 1.0 },
     { n: 540, r: [4, 8], base: 2.3, jit: 1.2, lift: -2, gap: .8 },
@@ -162,9 +185,10 @@ export function paintCover(canvas, theme) {
       const lit = 1 - y / H;
       let shade = Math.round(pass.base + Math.pow(1 - lit, 1.45) * 3.4 + (openness - .5) * 1.5 + (R() - .5) * pass.jit);
       shade = clamp(shade, 0, P.length - 1);
-      leafCluster(ctx, x, y + pass.lift, r, P, shade, R);
+      leafClusterPx(buf, W, H, x, y + pass.lift, r, pal32, shade, R);
     }
   }
+  ctx.putImageData(img, 0, 0);
 
   // 4. 少量被光打亮的叶尖
   for (let k = 0; k < 90; k++) {
@@ -191,11 +215,17 @@ export function paintCover(canvas, theme) {
   return canvas;
 }
 
-function leafCluster(ctx, cx, cy, r, P, shade, R) {
-  const n = P.length;
+function leafClusterPx(buf, W, H, cx, cy, r, pal32, shade, R) {
+  const n = pal32.length;
   const rx = r * (.85 + R() * .3), ry = r * (.7 + R() * .3);
-  for (let y = -Math.ceil(ry); y <= ry; y++) {
-    for (let x = -Math.ceil(rx); x <= rx; x++) {
+  const x0 = -Math.ceil(rx), y0 = -Math.ceil(ry);
+  // 循环范围与随机数消耗顺序必须和旧版逐像素 fillRect 完全一致，
+  // 否则整张封面的随机叶子都会重排；越界像素只跳过写入，不跳过取随机数。
+  for (let y = y0; y <= ry; y++) {
+    const py = cy + y;
+    const inRow = py >= 0 && py < H;
+    const row = py * W;
+    for (let x = x0; x <= rx; x++) {
       const d = (x * x) / (rx * rx) + (y * y) / (ry * ry);
       if (d > 1) continue;
       if (d > .55 && R() < .32) continue;       // 毛边
@@ -204,8 +234,8 @@ function leafCluster(ctx, cx, cy, r, P, shade, R) {
       if (y < -ry * .3 && d > .18 && R() < .8) s -= 1;  // 上沿受光
       if (y > ry * .3) s += 1;                   // 下沿背光
       s = Math.max(0, Math.min(n - 1, s));
-      ctx.fillStyle = P[s];
-      ctx.fillRect(cx + x, cy + y, 1, 1);
+      const px = cx + x;
+      if (inRow && px >= 0 && px < W) buf[row + px] = pal32[s];
     }
   }
 }

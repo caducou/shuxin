@@ -1,7 +1,7 @@
 /* 见信如树 — 人机验证（Cloudflare Turnstile）流程（从 app.js 拆出）
    生成链接前先弹一张小卡片确认是不是机器人；token 由服务端用 siteverify 校验，
    没通过不会创建信件。站点未配置 Turnstile 时 /api/config 返回 null，流程直接跳过。 */
-import { t } from './i18n.js';
+import { t } from './i18n.js?v=55';
 
 const TURNSTILE_SRC = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit&hl=zh-cn';
 // 验证通过后先让用户看到“验证通过”的反馈，短暂停留再生成链接；
@@ -12,6 +12,7 @@ export function createTurnstileVerifier({ els, openModal, closeModal, trapTab, f
   const { verifyPanel, verifyTitle, turnstileSlot, verifyOk, verifyErr, verifyCancelBtn, verifyRetryBtn, makeLinkBtn } = els;
   let siteKey = '';
   let configLoaded = false;
+  let configFailed = false;
   let configLoading = null;
   let tsLoading = null;
   let tsWidget = null;
@@ -30,9 +31,15 @@ export function createTurnstileVerifier({ els, openModal, closeModal, trapTab, f
         siteKey = d && d.turnstile && typeof d.turnstile.siteKey === 'string' ? d.turnstile.siteKey : '';
         if (d && d.counters === false) reportClientError('counters_degraded');
         configLoaded = true;
+        configFailed = false;
         return siteKey;
       })
-      .catch(() => siteKey)
+      .catch(() => {
+        // 返回 null 明确区分“配置接口失败”与“站点未启用 Turnstile（返回空字符串）”，
+        // 避免前端在失败时带着空 token 反复提交形成死循环
+        configFailed = true;
+        return null;
+      })
       .finally(() => { configLoading = null; });
     return configLoading;
   }
@@ -123,7 +130,7 @@ export function createTurnstileVerifier({ els, openModal, closeModal, trapTab, f
           sitekey: key,
           action: 'create_letter',
           language: 'zh-cn',
-          theme: 'light',
+          theme: (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light',
           appearance: 'always',
           callback: token => {
             if (verifyDone || verifyPanel.hidden || myRender !== verifySeq) return;
@@ -198,5 +205,6 @@ export function createTurnstileVerifier({ els, openModal, closeModal, trapTab, f
     teardown: teardownTurnstile,
     isOpen: () => !verifyPanel.hidden,
     isConfigLoaded: () => configLoaded,
+    isConfigFailed: () => configFailed,
   };
 }

@@ -31,6 +31,10 @@ custom_domain = true
 #   生成带盐的 PBKDF2 哈希：node worker/hash-admin-password.mjs '你的管理员密码'
 #   npx wrangler secret put ADMIN_PASSWORD_HASH
 #   npx wrangler secret put ADMIN_SESSION_SECRET
+# 定时任务：每小时补跑待清理队列（KV 瞬时失败 / DO 清理失败留下的尾巴）
+[triggers]
+crons = ["23 * * * *"]
+
 [vars]
 RATE_LIMIT = "15"
 # 生成链接前的人机验证（Cloudflare Turnstile）：公开 sitekey 可以写在这里；

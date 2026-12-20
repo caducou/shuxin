@@ -490,7 +490,10 @@ async function pbkdf2Hash(password, iterations = 20000) {
 }
 
 async function adminEnv(over = {}) {
-  const env = makeEnv({ RATE_LIMIT: '500', ADMIN_EXPORT_COOLDOWN: '0', ADMIN_BATCH_COOLDOWN: '0', ...over });
+  const env = makeEnv({
+    RATE_LIMIT: '500', ADMIN_EXPORT_COOLDOWN: '0', ADMIN_BATCH_COOLDOWN: '0',
+    ADMIN_SESSION_SECRET: 'test-admin-session-secret-only-for-unit-tests', ...over,
+  });
   if (!env.ADMIN_PASSWORD_HASH) env.ADMIN_PASSWORD_HASH = await pbkdf2Hash(ADMIN_PASS);
   return env;
 }
@@ -595,7 +598,7 @@ async function testAdminLoginRateLimit() {
   // 失败审计
   const audits = await call(env, '/admin/api/audit?action=admin_login_failed', { headers: adminHeaders(other.cookie) });
   const items = (await audits.json()).items;
-  ok(items.length >= 6, '登录失败应写审计日志');
+  await eq(items.length, 3, '登录失败只在首次与达阈值时写审计，锁定窗口内不重复刷日志');
 }
 
 async function testAdminLettersAndDetail() {
@@ -2395,7 +2398,7 @@ async function testRound10ReviewTier1() {
   const health = await call(envH, '/api/health');
   await eq(health.status, 200, '/api/health 应 200');
   const hj = await health.json();
-  ok(hj.ok === true && hj.kv === true && String(hj.version) === '54', '健康检查返回 ok/kv/version');
+  ok(hj.ok === true && hj.kv === true && String(hj.version) === '55', '健康检查返回 ok/kv/version');
   ok((await call(envH, '/api/health', { method: 'POST' })).status === 405, '/api/health 仅允许 GET');
   const offEnv = makeEnv();
   offEnv.LETTERS.get = async () => { throw new Error('kv down'); };
@@ -2644,7 +2647,7 @@ async function testRound13ReviewOps() {
 
   // 5) 运行健康：Turnstile 未启用/DO/索引/错误指标/清理队列，以及配置接口字段
   const cfg = await (await call(env, '/api/config')).json();
-  ok(cfg.counters === true && cfg.version === '54', '/api/config 应返回计数模块状态与版本');
+  ok(cfg.counters === true && cfg.version === '55', '/api/config 应返回计数模块状态与版本');
   await eq((await call(env, '/admin/api/health')).status, 401, '健康接口需管理员登录');
   await env.LETTERS.put('metric:client:' + day + ':unlock_failed', '60', { expirationTtl: 600 });
   const st = await (await call(env, '/admin/api/stats', { headers: H })).json();
@@ -2703,14 +2706,14 @@ async function testRound13ReviewOps() {
     appSrc.includes("reportClientError('unlock_failed')") && appSrc.includes("reportClientError('font_failed')") &&
     appSrc.includes("reportClientError('sw_updated')") && appSrc.includes("reportClientError('counters_degraded')") &&
     appSrc.includes("reportClientError('offline_start')"), '前端错误可观测性代码不完整');
-  ok(appSrc.includes('function ensureFx') && appSrc.includes("import('./tree.js?v=54')") &&
+  ok(appSrc.includes('function ensureFx') && appSrc.includes("import('./tree.js?v=55')") &&
     appSrc.includes('function scheduleTreeLoad') && !html.includes('js/tree.js?v='),
     'tree.js 应改为按需动态加载且不在首页预加载');
   ok(css.includes('@media (min-width:640px) and (min-height:900px)') && css.includes('.card-box{top:50%}') &&
     css.includes('.read-dock{bottom:max(96px'), '高屏桌面阅读纵向节奏未进一步收紧');
   ok(html.includes('id="updateBar"') && html.includes('id="updateBtn"') && css.includes('.update-bar{') &&
     appSrc.includes("reg.addEventListener('updatefound'") && swSrc.includes('OFFLINE_HTML') &&
-    swSrc.includes('shuxin-v39') && swSrc.includes("statusText: 'offline'"), 'SW 离线降级/新版本提示条不完整');
+    swSrc.includes('shuxin-v40') && swSrc.includes("statusText: 'offline'"), 'SW 离线降级/新版本提示条不完整');
   ok(adminSrc.includes('id="healthCard"') && adminSrc.includes('id="healthRefresh"') &&
     adminSrc.includes('function renderHealth') && adminSrc.includes('当前未启用 Turnstile') &&
     adminSrc.includes('indexMetaMaxId') && adminSrc.includes('clientErrors'), '后台缺少运行健康视图');
@@ -2810,7 +2813,7 @@ async function testRound14EngineeringAndDr() {
     '前端应展示预览只读提示并在 localhost 启用 SW');
   ok(workerSrc.includes('function isPreviewHost') && workerSrc.includes('INDEX_SCALE_WARN') &&
     workerSrc.includes('index_scale_near_limit'), 'Worker 缺少预览只读保护或扩容阈值提示');
-  ok(swSrc.includes('shuxin-v39'), 'SW 缓存版本应升级到 shuxin-v39');
+  ok(swSrc.includes('shuxin-v40'), 'SW 缓存版本应升级到 shuxin-v40');
 }
 
 /* ---------- 第十五轮：后台 N+1 优化 / 多管理员角色 ---------- */
@@ -2909,7 +2912,9 @@ async function testRound15AdminPerfAndRoles() {
   const viewStats = await call(envR, '/admin/api/stats', { headers: adminHeaders(viewCookie) });
   await eq(viewStats.status, 200, 'viewer 应能查看统计');
   const viewDetail = await call(envR, '/admin/api/letters/' + id3, { headers: adminHeaders(viewCookie) });
-  await eq(viewDetail.status, 200, 'viewer 应能查看详情');
+  await eq(viewDetail.status, 403, 'viewer 不应读取信件正文与详情');
+  const viewPhoto = await call(envR, '/admin/api/letters/' + id3 + '/photo', { headers: adminHeaders(viewCookie) });
+  await eq(viewPhoto.status, 403, 'viewer 不应读取信件照片');
   for (const [method, path, body] of [
     ['POST', '/admin/api/letters/' + id3 + '/flag', { risk: 'high' }],
     ['POST', '/admin/api/letters/' + id3 + '/note', { note: '越权' }],
@@ -2988,9 +2993,9 @@ async function testRound15AdminPerfAndRoles() {
     htmlSrc.includes('id="photoTools"') && htmlSrc.includes('id="photoRotateL"') && htmlSrc.includes('id="photoFocus"'),
     '首页应包含二维码、回一封与照片调整控件');
   ok(frontSrc.includes('makeQrSvg') && frontSrc.includes('renderPhotoFromSource') && frontSrc.includes('replyTo') &&
-    frontSrc.includes("import('./tree.js?v=54')") && frontSrc.includes("from './i18n.js"),
+    frontSrc.includes("import('./tree.js?v=55')") && frontSrc.includes("from './i18n.js"),
     '前端模块应接入二维码/照片调整/i18n 与按需加载');
-  ok(swSrc.includes("'./js/qr.js?v=54'") && swSrc.includes("'./js/i18n.js?v=54'") && swSrc.includes("'./js/turnstile.js?v=54'"),
+  ok(swSrc.includes("'./js/qr.js?v=55'") && swSrc.includes("'./js/i18n.js?v=55'") && swSrc.includes("'./js/turnstile.js?v=55'"),
     'SW 预缓存应包含拆分后的新模块');
   const robotsSrc = readFileSync(new URL('../public/robots.txt', import.meta.url), 'utf8');
   ok(robotsSrc.includes('Sitemap: https://caducous.indevs.in/sitemap.xml'), 'robots.txt 应声明 sitemap');
@@ -3036,6 +3041,201 @@ async function testRound15AdminPerfAndRoles() {
   ok(photoBadJson.error === 'bad_payload' && photoBadJson.reason === 'photo', '无效照片应带 reason=photo');
 }
 
+/* ---------- 第十八轮：安全加固与体验兜底 ---------- */
+async function testRound18Hardening() {
+  const workerSrc = readFileSync(new URL('./index.js', import.meta.url), 'utf8');
+  const htmlSrc = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
+  const cssSrc = readFileSync(new URL('../public/style.css', import.meta.url), 'utf8');
+  const swSrc = readFileSync(new URL('../public/sw.js', import.meta.url), 'utf8');
+  const tsSrc = readFileSync(new URL('../public/js/turnstile.js', import.meta.url), 'utf8');
+  const frontSrc = readFrontSrc();
+
+  // 1) 后台会话密钥必须独立配置，缺失时 fail-closed 503，不再回退密码哈希
+  const envNoSecret = makeEnv({ RATE_LIMIT: '500', ADMIN_PASSWORD_HASH: await pbkdf2Hash(ADMIN_PASS) });
+  const noSecLogin = await loginAdmin(envNoSecret);
+  await eq(noSecLogin.res.status, 503, '缺少 ADMIN_SESSION_SECRET 时应 503');
+  await eq(noSecLogin.data && noSecLogin.data.error, 'admin_unconfigured', '缺少会话密钥应返回 admin_unconfigured');
+  ok(![...envNoSecret.LETTERS.map.keys()].some(k => k.startsWith('audit:')), '缺少会话密钥时不应写入登录审计');
+  envNoSecret.ADMIN_SESSION_SECRET = 'round18-session-secret';
+  await eq((await loginAdmin(envNoSecret)).res.status, 200, '补齐独立会话密钥后可登录');
+
+  const kvAdmins = makeEnv({ RATE_LIMIT: '500' });
+  await kvAdmins.LETTERS.put('admins:alice', JSON.stringify({
+    u: 'alice', role: 'admin', hash: await pbkdf2Hash('alice-pass-12345'),
+  }));
+  const kvLoginNoSec = await call(kvAdmins, '/admin/api/login', {
+    method: 'POST', body: { username: 'alice', password: 'alice-pass-12345' },
+  });
+  await eq(kvLoginNoSec.status, 503, '纯 KV 多管理员缺会话密钥时应 503');
+  await eq((await kvLoginNoSec.json()).error, 'admin_unconfigured', '纯 KV 多管理员缺密钥错误码');
+
+  // 2) 预览环境 GET 后台接口无副作用（不写快照、不重试清理、不写导出审计/冷却）
+  const envPv = await adminEnv();
+  const madePv = await create(envPv);
+  const idPv = madePv.data.id;
+  await envPv.LETTERS.put('admin:booted', '1');
+  await envPv.LETTERS.delete('admin:health:snapshot');
+  await envPv.LETTERS.put('admin:purgeq:' + idPv, JSON.stringify({
+    id: idPv, keys: ['letter:' + idPv], scan: false, do: false, at: Math.floor(Date.now() / 1000),
+  }));
+  const prodBase = 'https://caducous.indevs.in';
+  const pvBase = 'https://pr-18-preview.example.workers.dev';
+  const lgPv = await callAt(prodBase, envPv, '/admin/api/login', { method: 'POST', body: { password: ADMIN_PASS } });
+  const pvCookie = (lgPv.headers.get('set-cookie') || '').split(';')[0];
+  const pvStats = await callAt(pvBase, envPv, '/admin/api/stats', { headers: { cookie: pvCookie } });
+  await eq(pvStats.status, 200, '预览只读 GET 统计应 200');
+  ok(!!(await envPv.LETTERS.get('letter:' + idPv)), '预览只读统计不得重试清理删除信件');
+  ok(!!(await envPv.LETTERS.get('admin:purgeq:' + idPv)), '预览只读统计不得消费待清理队列');
+  ok(!(await envPv.LETTERS.get('admin:health:snapshot')), '预览只读统计不得写入健康快照');
+  const auditBefore = [...envPv.LETTERS.map.keys()].filter(k => k.startsWith('audit:')).length;
+  const pvExport = await callAt(pvBase, envPv, '/admin/api/export?format=json', { headers: { cookie: pvCookie } });
+  await eq(pvExport.status, 200, '预览只读导出应 200');
+  const auditAfterPv = [...envPv.LETTERS.map.keys()].filter(k => k.startsWith('audit:')).length;
+  await eq(auditAfterPv, auditBefore, '预览只读导出不应写审计');
+  ok(![...envPv.LETTERS.map.keys()].some(k => k.startsWith('admin:cd:')), '预览只读导出不应写导出冷却键');
+  const prodStats = await callAt(prodBase, envPv, '/admin/api/stats', { headers: { cookie: pvCookie } });
+  await eq(prodStats.status, 200, '生产统计应 200');
+  ok(!(await envPv.LETTERS.get('letter:' + idPv)), '生产统计应重试待清理队列');
+  ok(!(await envPv.LETTERS.get('admin:purgeq:' + idPv)), '生产统计应清掉已重试的队列项');
+  ok(!!(await envPv.LETTERS.get('admin:health:snapshot')), '生产统计应写健康快照');
+
+  // 3) 后台写接口 Origin / Sec-Fetch-Site 校验
+  const envOr = await adminEnv();
+  const madeOr = await create(envOr);
+  const { cookie: orCookie } = await loginAdmin(envOr);
+  const badOrigin = await call(envOr, '/admin/api/letters/' + madeOr.data.id + '/flag', {
+    method: 'POST', headers: { ...adminHeaders(orCookie), origin: 'https://evil.example' }, body: { risk: 'high' },
+  });
+  await eq(badOrigin.status, 403, '跨站 Origin 的后台写接口应 403');
+  await eq((await badOrigin.json()).error, 'bad_origin', '跨站 Origin 错误码');
+  const crossSite = await call(envOr, '/admin/api/letters/' + madeOr.data.id + '/flag', {
+    method: 'POST', headers: { ...adminHeaders(orCookie), 'sec-fetch-site': 'cross-site' }, body: { risk: 'high' },
+  });
+  await eq(crossSite.status, 403, 'Sec-Fetch-Site cross-site 应 403');
+  const goodOrigin = await call(envOr, '/admin/api/letters/' + madeOr.data.id + '/flag', {
+    method: 'POST', headers: { ...adminHeaders(orCookie), origin: BASE, 'sec-fetch-site': 'same-origin' }, body: { risk: 'medium' },
+  });
+  await eq(goodOrigin.status, 200, '同源 Origin 的后台写接口应放行');
+  const loginBadOrigin = await call(envOr, '/admin/api/login', {
+    method: 'POST', headers: { origin: 'https://evil.example' }, body: { password: ADMIN_PASS },
+  });
+  await eq(loginBadOrigin.status, 403, '跨站 Origin 登录请求应 403');
+
+  // 4) DO 异常 fail-closed：创建/打开/登录都 503，不再退回 KV 近似
+  const brokenNs = { idFromName: n => n, get: () => ({ fetch: async () => { throw new Error('do down'); } }) };
+  const envDoFail = await adminEnv({ COUNTERS: brokenNs });
+  const createFail = await create(envDoFail);
+  await eq(createFail.res.status, 503, 'DO 异常时创建应 503 失败关闭');
+  await eq(createFail.data && createFail.data.error, 'internal', 'DO 异常创建错误码');
+  const envOpen = await adminEnv();
+  const oneView = await create(envOpen, {}, { maxViews: 1 });
+  await eq(oneView.res.status, 200, '限次信创建应成功');
+  envOpen.COUNTERS = brokenNs;
+  const openFail = await call(envOpen, '/api/letters/' + oneView.data.id);
+  await eq(openFail.status, 503, 'DO 异常时限次信交付应 503');
+  await eq((await openFail.json()).error, 'internal', 'DO 异常打开错误码');
+  const doLogin = await loginAdmin(envDoFail);
+  await eq(doLogin.res.status, 503, 'DO 异常时登录限流应 503 失败关闭');
+  await eq(doLogin.data && doLogin.data.error, 'internal', 'DO 异常登录错误码');
+
+  // 5) 登录限流走 DO 原子计数 + 审计去重 + 成功清零
+  const envRate = await adminEnv({ COUNTERS: new FakeCounters() });
+  const ip = { 'cf-connecting-ip': '203.0.113.66' };
+  const rs = [];
+  for (let i = 0; i < 6; i++) rs.push(await loginAdmin(envRate, 'bad-' + i, ip));
+  for (let i = 0; i < 5; i++) await eq(rs[i].res.status, 401, `DO 路径第 ${i + 1} 次错密码应 401`);
+  await eq(rs[5].res.status, 429, 'DO 路径第 6 次应 429');
+  await eq((await loginAdmin(envRate, 'bad-again', ip)).res.status, 429, '锁定期内继续尝试仍 429');
+  const failedAudits = [...envRate.LETTERS.map.entries()]
+    .filter(([k]) => k.startsWith('audit:'))
+    .map(([, v]) => { try { return JSON.parse(v.value); } catch { return null; } })
+    .filter(x => x && x.action === 'admin_login_failed');
+  await eq(failedAudits.length, 3, 'DO 路径登录失败审计仅首次/达阈值/首次锁定各一条');
+  const ip2 = { 'cf-connecting-ip': '203.0.113.67' };
+  await eq((await loginAdmin(envRate, 'wrong', ip2)).res.status, 401, '新 IP 首次错密码 401');
+  await eq((await loginAdmin(envRate, ADMIN_PASS, ip2)).res.status, 200, '新 IP 正确密码应 200');
+  for (let i = 0; i < 4; i++) {
+    await eq((await loginAdmin(envRate, 'wrong' + i, ip2)).res.status, 401, `成功登录清零后第 ${i + 1} 次错密码仍应 401`);
+  }
+
+  // 5b) 监控只读令牌：只放行 /admin/api/health，不授予其他后台接口
+  const envMon = await adminEnv({ MONITOR_TOKEN: 'round18-monitor-token-123456' });
+  const monOk = await call(envMon, '/admin/api/health', { headers: { authorization: 'Bearer round18-monitor-token-123456' } });
+  await eq(monOk.status, 200, '只读监控令牌应可读取健康接口');
+  const monHead = await call(envMon, '/admin/api/health', { headers: { 'x-monitor-token': 'round18-monitor-token-123456' } });
+  await eq(monHead.status, 200, 'x-monitor-token 头也应支持');
+  const monBad = await call(envMon, '/admin/api/health', { headers: { authorization: 'Bearer wrong-token' } });
+  await eq(monBad.status, 401, '错误监控令牌应 401');
+  const monOther = await call(envMon, '/admin/api/stats', { headers: { authorization: 'Bearer round18-monitor-token-123456' } });
+  await eq(monOther.status, 401, '监控令牌不得访问统计等其它后台接口');
+  const envShortToken = await adminEnv({ MONITOR_TOKEN: 'too-short' });
+  await eq((await call(envShortToken, '/admin/api/health', { headers: { authorization: 'Bearer too-short' } })).status, 401, '过短监控令牌不启用');
+  await eq((await call(envMon, '/admin/api/health')).status, 401, '无令牌仍要求管理员会话');
+
+  // 6) scheduled 定时清理待清理队列
+  const envSched = await adminEnv();
+  const madeSched = await create(envSched);
+  const idSched = madeSched.data.id;
+  await envSched.LETTERS.put('admin:purgeq:' + idSched, JSON.stringify({
+    id: idSched, keys: ['letter:' + idSched], scan: false, do: false, at: Math.floor(Date.now() / 1000),
+  }));
+  await worker.scheduled({}, envSched, ctx);
+  await flushCtx();
+  ok(!(await envSched.LETTERS.get('letter:' + idSched)), 'scheduled 应重试并清理待清理键');
+  ok(!(await envSched.LETTERS.get('admin:purgeq:' + idSched)), 'scheduled 应删除已完成的队列项');
+
+  // 7) 公开路由顶层异常兜底：页面 500 纯文本、接口 500 JSON
+  const envBoom = makeEnv();
+  envBoom.ASSETS.fetch = async () => { throw new Error('asset exploded'); };
+  const pageBoom = await call(envBoom, '/privacy');
+  await eq(pageBoom.status, 500, '公开页面未预期异常应 500');
+  ok(/text\/plain/.test(pageBoom.headers.get('content-type') || ''), '页面异常响应应为纯文本');
+  const apiBoomEnv = makeEnv();
+  apiBoomEnv.LETTERS.getWithMetadata = async () => { throw new Error('kv exploded'); };
+  const apiBoom = await call(apiBoomEnv, '/api/letters/abcdefgh');
+  await eq(apiBoom.status, 500, '公开接口未预期异常应 500');
+  ok(/application\/json/.test(apiBoom.headers.get('content-type') || ''), '接口异常响应应为 JSON');
+  await eq((await apiBoom.json()).error, 'internal', '接口异常错误码 internal');
+
+  // 8) 代码层面自检：前端兜底/引导/样式、SW 与部署配置
+  ok(htmlSrc.includes('id="guideLine"') && htmlSrc.includes('id="flipLabel"') &&
+    htmlSrc.includes('id="breakBtn" type="button" hidden') && htmlSrc.includes('id="skipGrow"') &&
+    htmlSrc.includes('id="shareClose"') && htmlSrc.includes('id="reopenShare"') &&
+    htmlSrc.includes('id="qrSave"') && htmlSrc.includes('id="expTitle"') && htmlSrc.includes('id="viewsTitle"') &&
+    htmlSrc.includes('id="manageBox"'),
+    '首页应包含引导、跳过动画、分享关闭/重开、二维码保存与分组标题');
+  ok(cssSrc.includes('.dock.gone{opacity:0;transform:translateY(18px);pointer-events:none;visibility:hidden}') &&
+    cssSrc.includes('@supports (-webkit-touch-callout: none)') && cssSrc.includes('zoom:.75') &&
+    cssSrc.includes('pointer:coarse') && cssSrc.includes('.pill.danger') && cssSrc.includes('.share-close'),
+    '样式应包含隐形控件不可聚焦、iOS 防缩放、触控热区与危险色');
+  ok(frontSrc.includes("t('gen.fail.turnstile_config')") && frontSrc.includes("t('share.summary.revoked')") &&
+    frontSrc.includes("state.revoked") && frontSrc.includes('function confirmAgain') &&
+    frontSrc.includes("t('reply.draft_kept'") && frontSrc.includes("t('read.wait_slow')") &&
+    frontSrc.includes('window.XMLSerializer'), '前端应包含状态兜底、撤回闭锁、再写确认、回一封提示与加载慢网指引');
+  ok(tsSrc.includes("from './i18n.js?v=55'") && tsSrc.includes('configFailed'),
+    'Turnstile 模块应带版本号 import 并区分配置失败');
+  ok(swSrc.includes('MARKER') && !/cache:\s*['"]reload['"]/.test(swSrc) &&
+    swSrc.includes("'./js/i18n.js?v=55'") && swSrc.includes('shuxin-v40'),
+    'SW 应去重预缓存、按完成标记保留旧缓存且模块 import 带版本号');
+  ok(workerSrc.includes('admin_unconfigured') && workerSrc.includes('dummyAdminVerify') &&
+    workerSrc.includes('bad_origin') && workerSrc.includes('async scheduled') &&
+    workerSrc.includes('public.internal') && workerSrc.includes('monitorTokenAllowed'),
+    '后端应包含独立会话密钥、防枚举、Origin 校验、定时清理、监控令牌与顶层兜底');
+  const wranglerSrc = readFileSync(new URL('../wrangler.toml', import.meta.url), 'utf8');
+  ok(wranglerSrc.includes('crons = ["23 * * * *"]'), 'wrangler.toml 应配置定时清理触发器');
+  const monSrc = readFileSync(new URL('./monitor.mjs', import.meta.url), 'utf8');
+  ok(monSrc.includes('MONITOR_TOKEN') && !/process\.env\.ADMIN_PASSWORD\b/.test(monSrc),
+    '监控脚本应优先使用只读令牌且不再回退真管理员密码');
+  const backupSrc = readFileSync(new URL('./backup.mjs', import.meta.url), 'utf8');
+  const backupWf = readFileSync(new URL('../.github/workflows/backup.yml', import.meta.url), 'utf8');
+  ok(backupSrc.includes('async function archive') && backupWf.includes('BACKUP_ARCHIVE_KV_NAMESPACE_ID') &&
+    backupWf.includes('retention-days: 90'),
+    '备份应保留 90 天并支持写入隔离 KV 的加密异地归档');
+  const fontPath = new URL('../public/fonts/fusion-pixel-12-hans.woff2', import.meta.url);
+  const fontSize = (await import('node:fs')).statSync(fontPath).size;
+  ok(fontSize > 30000 && fontSize <= 300 * 1024, `字体应精简到 300KB 内（当前 ${Math.round(fontSize / 1024)}KB）`);
+}
+
 /* ---------- 跑 ---------- */
 const suites = [
   ['有效期白名单', testExpires],
@@ -3071,6 +3271,7 @@ const suites = [
   ['第十三轮：运维健康/遥测/分类指标/照片与元数据加固/分享提示/缓存与按需加载', testRound13ReviewOps],
   ['第十四轮：仓库工程与 CI / 预览只读 / 扩容阈值 / 灾备演练', testRound14EngineeringAndDr],
   ['第十五轮：后台列表/导出 N+1 优化与多管理员角色', testRound15AdminPerfAndRoles],
+  ['第十八轮：会话密钥/只读预览/Origin/DO 失败关闭/登录限流/定时清理/兜底', testRound18Hardening],
 ];
 
 for (const [name, fn] of suites) {

@@ -1,6 +1,6 @@
 /* 发版前自检：前端资源版本号是否一致、关键文件是否齐全、Wrangler 配置是否完整。
    跑法：npm run check（CI 里也会执行） */
-import { readFileSync, existsSync } from 'node:fs';
+import { readFileSync, existsSync, statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 
@@ -61,6 +61,12 @@ for (const f of [
 for (const f of [...ROOT_FILES]) {
   ok(existsSync(join(root, f)), `缺少文件：${f}`);
 }
+{
+  const fontPath = pubFile('fonts/fusion-pixel-12-hans.woff2');
+  const fontBytes = existsSync(fontPath) ? statSync(fontPath).size : 0;
+  ok(fontBytes > 30000 && fontBytes <= 300 * 1024,
+    `字体体积应控制在 300KB 内（当前 ${Math.round(fontBytes / 1024)}KB），只保留界面字与 GB2312 常用字子集`);
+}
 ok(/^directory\s*=\s*"public"/m.test(read('wrangler.toml')), 'wrangler.toml 的 assets 应指向 public/ 白名单目录');
 ok(html.includes('id="valueProp"') && html.includes('id="photoFocusX"') && html.includes('id="photoZoom"') &&
   html.includes('id="photoClear"') && html.includes('id="linkSummary"') && html.includes('id="readWait"') &&
@@ -87,8 +93,9 @@ for (const p of precache) {
   const rel = p.split('?')[0].replace(/^\.\//, '');
   if (rel) ok(rel === '' || publicAsset(rel), `sw.js 预缓存的文件不存在：public/${rel}`);
 }
-ok(sw.includes('Promise.allSettled') && !/c\.match\(req,\s*\{\s*ignoreSearch/.test(sw),
-  'sw.js 应逐项容错预缓存并严格按带版本号的 URL 匹配');
+ok(sw.includes('MARKER') && sw.includes('missing') && !/cache:\s*['"]reload['"]/.test(sw) &&
+  !/c\.match\(req,\s*\{\s*ignoreSearch/.test(sw) && sw.includes('Promise.all('),
+  'sw.js 应逐项容错预缓存、不强制 reload 且严格按带版本号的 URL 匹配');
 
 // 后端测试要覆盖这几项审计与数据边界场景
 const tests = read('worker/test.mjs');
@@ -439,12 +446,12 @@ ok(admin13.includes('id="healthCard"') && admin13.includes('id="healthRefresh"')
   '后台缺少运行健康视图或 Turnstile 未启用提示');
 ok(html.includes('id="shareRisk"') && html.includes('id="updateBar"') && html.includes('id="updateBtn"') &&
   !html.includes('js/tree.js?v=') && app.includes('function ensureFx') &&
-  app.includes("import('./tree.js?v=54')") && app.includes('function scheduleTreeLoad'),
+  app.includes("import('./tree.js?v=55')") && app.includes('function scheduleTreeLoad'),
   '首页缺少分享前提示/更新条，或 tree.js 未改为按需加载');
 ok(app.includes('QUOTE_CACHE_KEY') && app.includes('readCachedQuote') && app.includes('flushTelemetry') &&
   app.includes("fetch('/api/telemetry'") && app.includes('updatefound') && app.includes('unlock_failed') &&
   app.includes('font_failed') && app.includes('long_link_fallback'), '前端缺少一言缓存/遥测/更新检测');
-ok(read('public/sw.js').includes('shuxin-v39') && read('public/sw.js').includes('OFFLINE_HTML') &&
+ok(read('public/sw.js').includes('shuxin-v40') && read('public/sw.js').includes('OFFLINE_HTML') &&
   read('public/sw.js').includes("statusText: 'offline'"), 'Service Worker 缺少离线降级');
 ok(read('privacy.html').includes('短代码计数') && read('privacy.html').includes('sessionStorage'),
   '隐私说明缺少客户端上报或一言缓存口径');

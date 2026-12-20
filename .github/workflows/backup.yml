@@ -21,6 +21,7 @@ jobs:
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       KV_NAMESPACE_ID: ${{ secrets.KV_NAMESPACE_ID || vars.KV_NAMESPACE_ID }}
       BACKUP_PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
+      BACKUP_ARCHIVE_KV_NAMESPACE_ID: ${{ secrets.BACKUP_ARCHIVE_KV_NAMESPACE_ID || vars.BACKUP_ARCHIVE_KV_NAMESPACE_ID }}
     steps:
       - name: Checkout
         uses: actions/checkout@v5
@@ -55,7 +56,12 @@ jobs:
             echo "### KV 备份完成"
             echo "- 时间：$(date -u +%FT%TZ)"
             echo "- Key 数：$count"
-            echo "- 制品：$file.gpg（AES-256 加密，保留 30 天）"
+            echo "- 制品：$file.gpg（AES-256 加密，GitHub artifact 保留 90 天）"
+            if [ -n "${BACKUP_ARCHIVE_KV_NAMESPACE_ID:-}" ]; then
+              echo "- 异地归档：加密副本同时写入隔离归档 KV（保留 180 天）"
+            else
+              echo "- 异地归档：未配置 BACKUP_ARCHIVE_KV_NAMESPACE_ID，仅保留 artifact（建议配置）"
+            fi
             echo "- 恢复前先用 \`node worker/backup.mjs restore <file.json> --dry-run\` 核对条数"
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -64,5 +70,15 @@ jobs:
         with:
           name: shuxin-kv-backup-${{ github.run_number }}
           path: backup-*.json.gpg
-          retention-days: 30
+          retention-days: 90
           if-no-files-found: error
+
+      # 可选异地副本：把同一份已加密 .gpg 存进隔离的备份归档 KV（保留 180 天），
+      # 不再只依赖 GitHub artifact；未配置归档 namespace 时跳过并在摘要提示。
+      - name: Archive encrypted backup to Cloudflare KV
+        if: env.BACKUP_ARCHIVE_KV_NAMESPACE_ID != ''
+        run: |
+          set -euo pipefail
+          file=$(ls backup-*.json.gpg | head -1)
+          key="shuxin-backup-$(date -u +%Y%m%d-%H%M%S).json.gpg"
+          node worker/backup.mjs archive "$file" "$key" 15552000

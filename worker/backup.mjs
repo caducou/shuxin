@@ -3,6 +3,9 @@
    需要环境变量：CLOUDFLARE_API_TOKEN、CLOUDFLARE_ACCOUNT_ID、KV_NAMESPACE_ID
    备份：node worker/backup.mjs backup backup-YYYYMMDD.json [--prefix letter:] [--prefix meta:]
    恢复：node worker/backup.mjs restore backup-YYYYMMDD.json [--dry-run]
+   归档（可选异地加密副本，需 BACKUP_ARCHIVE_KV_NAMESPACE_ID）：
+     node worker/backup.mjs archive backup-YYYYMMDD.json.gpg <归档 key> [ttl秒]
+     node worker/backup.mjs archive-get <归档 key> <输出文件.gpg>
    说明：KV 值是二进制（letter: 为 gzip），逐键以 arrayBuffer 读取后 base64 保存；
    恢复走 bulk/put 并带 base64 标记与 metadata/expiration。审计日志默认也在备份里，可用 --no-audit 排除。 */
 import { writeFileSync, readFileSync } from 'node:fs';
@@ -112,6 +115,40 @@ async function restore(file, dryRun) {
   console.log('恢复完成。提醒：Durable Object 里的发号记录与限流计数不在 KV 备份内，见 README 恢复手册。');
 }
 
+/* 异地加密副本：把已用 gpg 加密的备份文件原样写进隔离的归档 KV namespace，
+   避免只有 GitHub Actions artifact（最长 90 天）一份副本；KV 单值上限 25MB，写入前检查体积。 */
+async function archive(file, key, ttl) {
+  const archiveNs = process.env.BACKUP_ARCHIVE_KV_NAMESPACE_ID;
+  if (!archiveNs) throw new Error('缺少 BACKUP_ARCHIVE_KV_NAMESPACE_ID（隔离的备份归档 KV namespace）');
+  if (!key || !/^[a-z0-9._-]{6,120}$/i.test(key)) throw new Error('归档 key 不合法');
+  const data = readFileSync(file);
+  if (data.length > 20 * 1024 * 1024) throw new Error('备份文件超过 20MB，请分片后另行保存，不能写入单条 KV 归档');
+  const qs = ttl ? `?expiration_ttl=${Math.max(60, Math.floor(Number(ttl) || 0))}` : '';
+  const url = `${API}/accounts/${account}/storage/kv/namespaces/${archiveNs}/values/${encodeURIComponent(key)}${qs}`;
+  const res = await fetch(url, {
+    method: 'PUT',
+    headers: { authorization: 'Bearer ' + token, 'content-type': 'application/octet-stream' },
+    body: data,
+  });
+  if (!res.ok) {
+    const j = await res.json().catch(() => ({}));
+    throw new Error('归档写入失败：' + JSON.stringify(j.errors || res.status));
+  }
+  console.log(`已归档加密备份 ${key}（${data.length} 字节，TTL ${ttl || '默认'} 秒）`);
+}
+
+async function archiveGet(key, out) {
+  const archiveNs = process.env.BACKUP_ARCHIVE_KV_NAMESPACE_ID;
+  if (!archiveNs) throw new Error('缺少 BACKUP_ARCHIVE_KV_NAMESPACE_ID');
+  if (!key || !out) throw new Error('用法：node worker/backup.mjs archive-get <归档 key> <输出文件.gpg>');
+  const url = `${API}/accounts/${account}/storage/kv/namespaces/${archiveNs}/values/${encodeURIComponent(key)}`;
+  const res = await fetch(url, { headers: { authorization: 'Bearer ' + token } });
+  if (!res.ok) throw new Error('归档读取失败：' + res.status);
+  const buf = Buffer.from(await res.arrayBuffer());
+  writeFileSync(out, buf);
+  console.log(`已取回归档 ${key} → ${out}（${buf.length} 字节）`);
+}
+
 const [cmd, file, ...rest] = process.argv.slice(2);
 if (cmd === 'backup') {
   if (!file) { console.error('用法：node worker/backup.mjs backup <file.json> [--prefix letter:] [--no-audit]'); process.exit(2); }
@@ -121,7 +158,12 @@ if (cmd === 'backup') {
 } else if (cmd === 'restore') {
   if (!file) { console.error('用法：node worker/backup.mjs restore <file.json> [--dry-run]'); process.exit(2); }
   await restore(file, rest.includes('--dry-run'));
+} else if (cmd === 'archive') {
+  if (!file) { console.error('用法：node worker/backup.mjs archive <file.gpg> <key> [ttl秒]'); process.exit(2); }
+  await archive(file, rest[0], rest[1]);
+} else if (cmd === 'archive-get') {
+  await archiveGet(file, rest[0]);
 } else {
-  console.error('用法：node worker/backup.mjs <backup|restore> <file.json> [选项]');
+  console.error('用法：node worker/backup.mjs <backup|restore|archive|archive-get> ...');
   process.exit(2);
 }
