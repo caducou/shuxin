@@ -282,7 +282,7 @@ test('分享说明与摘要：选项提示随选择更新，生成后汇总有�
   await expect(page.locator('#linkSummary')).toBeVisible();
   await expect(page.locator('#linkSummary')).toHaveText('1 天后失效 · 最多打开 1 次 · 无需密码');
   await expect(page.locator('#shareRisk')).toContainText('链接就是钥匙');
-  await expect(page.locator('#photoNote')).toContainText('以浏览器能否解码为准');
+  await expect(page.locator('#photoNote')).toHaveCount(0);
 });
 
 test('阅读端：短链加载时显示等待提示，树长好后出现翻面按钮并可打开', async ({ context, request }) => {

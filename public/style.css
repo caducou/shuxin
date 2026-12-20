@@ -1,6 +1,6 @@
 @font-face{
   font-family:"Fusion Pixel";
-  src:url("fonts/fusion-pixel-12-hans.woff2?v=56") format("woff2");
+  src:url("fonts/fusion-pixel-12-hans.woff2?v=57") format("woff2");
   font-display:swap;
 }
 
@@ -1041,19 +1041,10 @@ body::after{
 .qr-hint{margin:0;max-width:230px;text-align:center;font-size:10.5px;line-height:1.6;color:rgba(38,40,44,.6)}
 
 
-/* ---------- 首屏价值主张 / 怎么玩按钮 / 照片说明 ---------- */
-.value-prop{position:absolute;z-index:5;top:calc(max(12px,env(safe-area-inset-top)) + 25px);
-  left:max(18px,env(safe-area-inset-left));right:calc(max(12px,env(safe-area-inset-right)) + 96px);
-  font-size:11px;line-height:1.6;letter-spacing:.04em;color:rgba(38,40,44,.52);
-  pointer-events:none;transition:opacity var(--dur-normal) var(--ease-soft),visibility 0s}
-.app[data-phase="writing"] .value-prop,.app[data-phase="tree"] .value-prop,
-.app[data-mode="read"] .value-prop,.app[data-photo="1"] .value-prop{opacity:0;visibility:hidden;
-  transition:opacity var(--dur-normal) var(--ease-soft),visibility 0s linear var(--dur-normal)}
+/* ---------- 怎么玩按钮 ---------- */
 .quiet.corner-about{width:auto;min-width:44px;height:36px;padding:0 10px;border-radius:18px;
   display:inline-flex;align-items:center;justify-content:center;gap:4px}
 .corner-about .about-label{font-size:11px;line-height:1;letter-spacing:.05em;color:rgba(38,40,44,.58)}
-.photo-note{margin:0;padding:0 8px;font-size:10px;line-height:1.5;letter-spacing:.02em;
-  color:rgba(38,40,44,.5);text-align:center;max-width:min(92vw,420px)}
 
 /* ---------- 分享选项说明 / 生成后摘要 ---------- */
 .opt-hint{margin:0;padding:0 4px;font-size:10.5px;line-height:1.6;color:rgba(38,40,44,.64);
@@ -1083,27 +1074,22 @@ body::after{
 
 /* ---------- 小屏与横屏适配 ---------- */
 @media (max-width:380px){
-  .value-prop{font-size:10px;right:calc(max(12px,env(safe-area-inset-right)) + 88px)}
   .photo-tools{top:calc(max(8px,env(safe-area-inset-top)) + 42px);padding:6px 8px}
   .photo-tools .pill.sm{font-size:11px;padding:0 8px;min-width:30px;height:28px}
   .photo-sliders{gap:4px 6px;max-width:300px}
   .link-summary{font-size:10.5px;padding:6px 10px}
 }
 @media (max-height:560px) and (orientation:landscape){
-  .value-prop{display:none}
   .photo-tools{top:auto;bottom:max(8px,env(safe-area-inset-bottom));padding:5px 8px;gap:4px}
   .photo-tools .pill.sm{height:26px;min-width:30px}
   .photo-sliders{max-width:300px}
   .flip-hint{left:calc(32% + 150px * var(--s) + 16px);top:50%;bottom:auto;transform:translateY(-50%)}
   .flip-hint:active{transform:translateY(-50%) scale(.97)}
-  .photo-note{display:none}
 }
 
 /* ---------- 深色模式补充 ---------- */
 @media (prefers-color-scheme: dark){
-  .value-prop{color:rgba(234,232,227,.52)}
   .corner-about .about-label{color:rgba(234,232,227,.58)}
-  .photo-note{color:rgba(234,232,227,.48)}
   .photo-tools{background:rgba(34,37,42,.88);box-shadow:inset 0 0 0 1px rgba(255,255,255,.12),0 8px 20px rgba(0,0,0,.32)}
   .photo-tools .pill.sm{background:rgba(255,255,255,.1);box-shadow:inset 0 0 0 1px rgba(255,255,255,.14);color:var(--ink)}
   .photo-slider{color:rgba(234,232,227,.68)}
@@ -1114,14 +1100,6 @@ body::after{
 }
 
 
-/* ---------- 引导与隐藏控件可访问性（P1） ---------- */
-.guide-line{position:absolute;z-index:5;top:calc(max(12px,env(safe-area-inset-top)) + 56px);
-  left:max(18px,env(safe-area-inset-left));right:calc(max(12px,env(safe-area-inset-right)) + 96px);
-  font-size:10.5px;line-height:1.5;letter-spacing:.04em;color:rgba(38,40,44,.66);
-  pointer-events:none;transition:opacity var(--dur-normal) var(--ease-soft),visibility 0s}
-.app[data-phase="writing"] .guide-line,.app[data-phase="tree"] .guide-line,
-.app[data-mode="read"] .guide-line,.app[data-photo="1"] .guide-line{opacity:0;visibility:hidden;
-  transition:opacity var(--dur-normal) var(--ease-soft),visibility 0s linear var(--dur-normal)}
 .under .pill.under-flip{width:auto;min-width:44px;padding:0 15px;border-radius:22px;
   display:inline-flex;align-items:center;justify-content:center;gap:6px;
   font-size:13px;letter-spacing:.08em;text-indent:0;background:var(--frost-strong);color:var(--ink)}
@@ -1159,9 +1137,8 @@ body::after{
 
 /* 对比度：小字与提示文字统一加深，保证浅色底上不低于 4.5:1 */
 .privacy-link{color:rgba(38,40,44,.72)}
-.value-prop{color:rgba(38,40,44,.68)}
 .corner-about .about-label{color:rgba(38,40,44,.72)}
-.photo-note,.opt-hint{color:rgba(38,40,44,.7)}
+.opt-hint{color:rgba(38,40,44,.7)}
 .swatch::after{color:rgba(38,40,44,.72)}
 .photo-slider{color:rgba(38,40,44,.74)}
 .share-risk{color:rgba(38,40,44,.76)}
@@ -1183,17 +1160,14 @@ body::after{
 }
 
 @media (max-width:380px){
-  .guide-line{font-size:10px;right:calc(max(12px,env(safe-area-inset-right)) + 88px)}
   .under .pill.under-flip{padding:0 12px;font-size:12px}
 }
 
 /* 深色模式补充（新控件 + 对比度） */
 @media (prefers-color-scheme: dark){
-  .guide-line{color:rgba(234,232,227,.68)}
   .privacy-link{color:rgba(234,232,227,.74)}
-  .value-prop{color:rgba(234,232,227,.68)}
   .corner-about .about-label{color:rgba(234,232,227,.74)}
-  .photo-note,.opt-hint,.qr-hint{color:rgba(234,232,227,.72)}
+  .opt-hint,.qr-hint{color:rgba(234,232,227,.72)}
   .swatch::after{color:rgba(234,232,227,.74)}
   .photo-slider{color:rgba(234,232,227,.74)}
   .share-risk{color:rgba(234,232,227,.78)}

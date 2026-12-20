@@ -5,9 +5,10 @@ import { bootHome, openWriting, composeAndShare, makePlainLink, LETTER_BODY } fr
 
 test('新手引导与隐形控件：翻面有文字，撕开写完才出现，Tab 不会落到看不见的控件', async ({ page }) => {
   await bootHome(page);
-  await expect(page.locator('#guideLine')).toBeVisible();
-  await expect(page.locator('#guideLine')).toContainText('选封面');
-  await expect(page.locator('#guideLine')).toContainText('撕开');
+  // 首页极简：顶部说明/步骤条/照片提示已移除
+  await expect(page.locator('#valueProp')).toHaveCount(0);
+  await expect(page.locator('#guideLine')).toHaveCount(0);
+  await expect(page.locator('#photoNote')).toHaveCount(0);
   await expect(page.locator('#flipBtn')).toContainText('翻面写信');
   await expect(page.locator('#breakBtn')).toBeHidden();
 
@@ -29,9 +30,9 @@ test('新手引导与隐形控件：翻面有文字，撕开写完才出现，Ta
 
   await openWriting(page);
   await expect(page.locator('#under')).toHaveCSS('visibility', 'hidden');
-  // 引导文案淡出后应退出无障碍树（visibility:hidden，含 .42s 淡出延迟）
-  await expect(page.locator('#valueProp')).toHaveCSS('visibility', 'hidden', { timeout: 3000 });
-  await expect(page.locator('#guideLine')).toHaveCSS('visibility', 'hidden', { timeout: 3000 });
+  // 首页极简文案已移除，不应再出现在无障碍树
+  await expect(page.locator('#valueProp')).toHaveCount(0);
+  await expect(page.locator('#guideLine')).toHaveCount(0);
   await expect(page.locator('#breakBtn')).toBeHidden();
   await page.locator('#letter').fill('写一点内容再撕开。');
   // 写信面不摆「撕开」；回到正面（准备寄出）且有正文时才出现
