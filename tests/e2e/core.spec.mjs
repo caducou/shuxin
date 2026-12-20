@@ -76,5 +76,5 @@ test('健康检查返回当前前端版本', async ({ request }) => {
   const j = await res.json();
   expect(j.ok).toBe(true);
   expect(j.kv).toBe(true);
-  expect(String(j.version)).toBe('53');
+  expect(String(j.version)).toBe('54');
 });

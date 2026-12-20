@@ -409,7 +409,7 @@ export function paintSwatch(canvas, theme) {
 }
 
 /* ---------- 用户照片 ---------- */
-export function pixelatePhoto(source, focus = .5) {
+export function pixelatePhoto(source, focus = .5, focusX = .5, zoom = 1) {
   const W = CARD.artW, H = CARD.artH;
   const c = document.createElement('canvas');
   c.width = W; c.height = H;
@@ -417,10 +417,12 @@ export function pixelatePhoto(source, focus = .5) {
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'high';
   const iw = source.width || source.naturalWidth, ih = source.height || source.naturalHeight;
-  const scale = Math.max(W / iw, H / ih);
-  const sw = W / scale, sh = H / scale;
-  const sx = (iw - sw) / 2;
-  const sy = clamp((ih - sh) * focus, 0, ih - sh);
+  const zoomSafe = Math.min(2, Math.max(1, Number(zoom) || 1));
+  const scale = Math.max(W / iw, H / ih) * zoomSafe;
+  const sw = Math.min(iw, W / scale), sh = Math.min(ih, H / scale);
+  const fx = Number.isFinite(Number(focusX)) ? Math.min(1, Math.max(0, Number(focusX))) : .5;
+  const sx = clamp((iw - sw) * fx, 0, Math.max(0, iw - sw));
+  const sy = clamp((ih - sh) * focus, 0, Math.max(0, ih - sh));
   ctx.drawImage(source, sx, sy, sw, sh, 0, 0, W, H);
 
   const img = ctx.getImageData(0, 0, W, H);

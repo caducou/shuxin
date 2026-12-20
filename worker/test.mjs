@@ -2395,7 +2395,7 @@ async function testRound10ReviewTier1() {
   const health = await call(envH, '/api/health');
   await eq(health.status, 200, '/api/health 应 200');
   const hj = await health.json();
-  ok(hj.ok === true && hj.kv === true && String(hj.version) === '53', '健康检查返回 ok/kv/version');
+  ok(hj.ok === true && hj.kv === true && String(hj.version) === '54', '健康检查返回 ok/kv/version');
   ok((await call(envH, '/api/health', { method: 'POST' })).status === 405, '/api/health 仅允许 GET');
   const offEnv = makeEnv();
   offEnv.LETTERS.get = async () => { throw new Error('kv down'); };
@@ -2644,7 +2644,7 @@ async function testRound13ReviewOps() {
 
   // 5) 运行健康：Turnstile 未启用/DO/索引/错误指标/清理队列，以及配置接口字段
   const cfg = await (await call(env, '/api/config')).json();
-  ok(cfg.counters === true && cfg.version === '53', '/api/config 应返回计数模块状态与版本');
+  ok(cfg.counters === true && cfg.version === '54', '/api/config 应返回计数模块状态与版本');
   await eq((await call(env, '/admin/api/health')).status, 401, '健康接口需管理员登录');
   await env.LETTERS.put('metric:client:' + day + ':unlock_failed', '60', { expirationTtl: 600 });
   const st = await (await call(env, '/admin/api/stats', { headers: H })).json();
@@ -2703,14 +2703,14 @@ async function testRound13ReviewOps() {
     appSrc.includes("reportClientError('unlock_failed')") && appSrc.includes("reportClientError('font_failed')") &&
     appSrc.includes("reportClientError('sw_updated')") && appSrc.includes("reportClientError('counters_degraded')") &&
     appSrc.includes("reportClientError('offline_start')"), '前端错误可观测性代码不完整');
-  ok(appSrc.includes('function ensureFx') && appSrc.includes("import('./tree.js?v=53')") &&
+  ok(appSrc.includes('function ensureFx') && appSrc.includes("import('./tree.js?v=54')") &&
     appSrc.includes('function scheduleTreeLoad') && !html.includes('js/tree.js?v='),
     'tree.js 应改为按需动态加载且不在首页预加载');
   ok(css.includes('@media (min-width:640px) and (min-height:900px)') && css.includes('.card-box{top:50%}') &&
     css.includes('.read-dock{bottom:max(96px'), '高屏桌面阅读纵向节奏未进一步收紧');
   ok(html.includes('id="updateBar"') && html.includes('id="updateBtn"') && css.includes('.update-bar{') &&
     appSrc.includes("reg.addEventListener('updatefound'") && swSrc.includes('OFFLINE_HTML') &&
-    swSrc.includes('shuxin-v38') && swSrc.includes("statusText: 'offline'"), 'SW 离线降级/新版本提示条不完整');
+    swSrc.includes('shuxin-v39') && swSrc.includes("statusText: 'offline'"), 'SW 离线降级/新版本提示条不完整');
   ok(adminSrc.includes('id="healthCard"') && adminSrc.includes('id="healthRefresh"') &&
     adminSrc.includes('function renderHealth') && adminSrc.includes('当前未启用 Turnstile') &&
     adminSrc.includes('indexMetaMaxId') && adminSrc.includes('clientErrors'), '后台缺少运行健康视图');
@@ -2810,7 +2810,7 @@ async function testRound14EngineeringAndDr() {
     '前端应展示预览只读提示并在 localhost 启用 SW');
   ok(workerSrc.includes('function isPreviewHost') && workerSrc.includes('INDEX_SCALE_WARN') &&
     workerSrc.includes('index_scale_near_limit'), 'Worker 缺少预览只读保护或扩容阈值提示');
-  ok(swSrc.includes('shuxin-v38'), 'SW 缓存版本应升级到 shuxin-v38');
+  ok(swSrc.includes('shuxin-v39'), 'SW 缓存版本应升级到 shuxin-v39');
 }
 
 /* ---------- 第十五轮：后台 N+1 优化 / 多管理员角色 ---------- */
@@ -2988,15 +2988,52 @@ async function testRound15AdminPerfAndRoles() {
     htmlSrc.includes('id="photoTools"') && htmlSrc.includes('id="photoRotateL"') && htmlSrc.includes('id="photoFocus"'),
     '首页应包含二维码、回一封与照片调整控件');
   ok(frontSrc.includes('makeQrSvg') && frontSrc.includes('renderPhotoFromSource') && frontSrc.includes('replyTo') &&
-    frontSrc.includes("import('./tree.js?v=53')") && frontSrc.includes("from './i18n.js"),
+    frontSrc.includes("import('./tree.js?v=54')") && frontSrc.includes("from './i18n.js"),
     '前端模块应接入二维码/照片调整/i18n 与按需加载');
-  ok(swSrc.includes("'./js/qr.js?v=53'") && swSrc.includes("'./js/i18n.js?v=53'") && swSrc.includes("'./js/turnstile.js?v=53'"),
+  ok(swSrc.includes("'./js/qr.js?v=54'") && swSrc.includes("'./js/i18n.js?v=54'") && swSrc.includes("'./js/turnstile.js?v=54'"),
     'SW 预缓存应包含拆分后的新模块');
   const robotsSrc = readFileSync(new URL('../public/robots.txt', import.meta.url), 'utf8');
   ok(robotsSrc.includes('Sitemap: https://caducous.indevs.in/sitemap.xml'), 'robots.txt 应声明 sitemap');
   const sitemapSrc = readFileSync(new URL('../public/sitemap.xml', import.meta.url), 'utf8');
   ok(sitemapSrc.includes('<urlset') && sitemapSrc.includes('https://caducous.indevs.in/') && !sitemapSrc.includes('/s/'),
     'sitemap 只应包含公开页面，不应包含 /s/ 短链');
+
+  // 第十七轮：照片编辑增强 / 分享信息层级 / 阅读反馈 / 载荷错误原因
+  ok(htmlSrc.includes('id="valueProp"') && htmlSrc.includes('id="photoNote"') &&
+    htmlSrc.includes('id="photoFocusX"') && htmlSrc.includes('id="photoZoom"') &&
+    htmlSrc.includes('id="photoClear"') && htmlSrc.includes('id="photoReset"') &&
+    htmlSrc.includes('id="expHint"') && htmlSrc.includes('id="viewsHint"') &&
+    htmlSrc.includes('id="linkSummary"') && htmlSrc.includes('id="readWait"') && htmlSrc.includes('id="flipHint"'),
+    '首页应包含照片缩放/位置/清除/恢复、分享说明与摘要、阅读加载与翻面提示');
+  ok(frontSrc.includes('sniffImageKind') && frontSrc.includes('applyPhotoFile') &&
+    frontSrc.includes('bindPhotoSlider') && frontSrc.includes("bindPhotoSlider('#photoZoom'") &&
+    frontSrc.includes("addEventListener('drop'") && frontSrc.includes('shareSummaryText') &&
+    frontSrc.includes('updateOptionHints') && frontSrc.includes('shareTextFor') &&
+    frontSrc.includes("t('photo.decode_heic')") && frontSrc.includes("t('photo.decode_corrupt')") &&
+    frontSrc.includes("t('gen.fail.too_large_photo')"), '前端应接入照片缩放/拖拽/错误细分/分享摘要与动态分享文案');
+  ok(frontSrc.includes('placeFlipHint') && frontSrc.includes("--flip-top") &&
+    frontSrc.includes("cardBox.getBoundingClientRect()"),
+    '翻面按钮应按悬挂卡片的实际下沿定位（不能落在卡片中间被纸面挡住）');
+  const i18nSrc = readFileSync(new URL('../public/js/i18n.js', import.meta.url), 'utf8');
+  ok(i18nSrc.includes("'app.title'") && i18nSrc.includes("'photo.read_failed'") &&
+    i18nSrc.includes("'share.summary.locked'") && i18nSrc.includes("'read.flip_hint'") &&
+    i18nSrc.includes("'home.value'"), 'i18n 字典缺少本轮新增文案键');
+  const cssSrc = readFileSync(new URL('../public/style.css', import.meta.url), 'utf8');
+  ok(cssSrc.includes('.photo-sliders') && cssSrc.includes('.opt-hint') && cssSrc.includes('.link-summary') &&
+    cssSrc.includes('.read-wait') && cssSrc.includes('.flip-hint') && cssSrc.includes('.read-dock .read-note{order:-1}'),
+    '样式应包含照片滑杆、分享说明/摘要、阅读加载与翻面提示适配');
+  // 载荷超限返回结构化原因，前端可据此给出更具体的修改建议
+  const hugePayload = await call(env, '/api/letters', {
+    method: 'POST', body: { payload: 'x'.repeat(400001), enc: 0, expires: '30d', theme: 'leaves' },
+  });
+  await eq(hugePayload.status, 413, '超长 payload 应 413');
+  const hugeJson = await hugePayload.json();
+  ok(hugeJson.error === 'too_large' && hugeJson.reason === 'payload', 'payload 超限应带 reason=payload');
+  // 照片被拒绝时带 reason=photo（错误码保持 bad_payload 兼容旧前端）
+  const photoBad = await create(env, { p: 'data:image/png;base64,AAAA' });
+  await eq(photoBad.res.status, 400, '无效照片应 400');
+  const photoBadJson = await photoBad.res.json();
+  ok(photoBadJson.error === 'bad_payload' && photoBadJson.reason === 'photo', '无效照片应带 reason=photo');
 }
 
 /* ---------- 跑 ---------- */

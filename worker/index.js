@@ -28,7 +28,7 @@ const EXPORT_MAX = 1000;         // 一次最多导出多少封
 const ADMIN_EXPORT_COOLDOWN = 30; // 同一后台会话两次导出最短间隔（秒）
 const ADMIN_BATCH_COOLDOWN = 5;   // 同一后台会话两次批量操作最短间隔（秒）
 const HSTS = 'max-age=31536000; includeSubDomains';
-const APP_VERSION = '53'; // 与 public/index.html 的 ?v= 保持一致，/api/health 与发版冒烟用
+const APP_VERSION = '54'; // 与 public/index.html 的 ?v= 保持一致，/api/health 与发版冒烟用
 
 // 启动脚本已移到 js/boot.js，公开页不再需要 script-src 'unsafe-inline'
 const PUBLIC_CSP =
@@ -785,7 +785,8 @@ async function validatePhoto(p) {
    普通信件要有非空正文，加密信件要有完整的密文信封，
    主题、字段长度、照片格式与尺寸也一并校验，别存进去一条打不开的记录。
    长度上限与前端一致：收件人/署名 14 字，正文 300 字，照片 120×160 像素画。 */
-async function validatePayload(payload, enc, onPhotoReject) {
+async function validatePayload(payload, enc, onPhotoReject, details) {
+  const setReason = r => { if (details && typeof details === 'object') details.reason = r; };
   let data;
   try { data = JSON.parse(payload); } catch { return 'bad_payload'; }
   if (!data || typeof data !== 'object' || Array.isArray(data)) return 'bad_payload';
@@ -817,11 +818,12 @@ async function validatePayload(payload, enc, onPhotoReject) {
   if (typeof data.m !== 'string') return 'bad_payload';
   const cleanBody = normalizeBody(data.m);
   if (!cleanBody.trim()) return 'bad_payload';
-  if ([...cleanBody].length > MAX_BODY) return 'bad_payload';
+  if ([...cleanBody].length > MAX_BODY) { setReason('body'); return 'bad_payload'; }
   if (data.t !== undefined && (typeof data.t !== 'string' || !THEMES.has(data.t))) return 'bad_payload';
   if (data.to !== undefined && !validName(data.to)) return 'bad_payload';
   if (data.from !== undefined && !validName(data.from)) return 'bad_payload';
   if (data.p && !(await validatePhoto(data.p))) {
+    setReason('photo');
     if (typeof onPhotoReject === 'function') { try { onPhotoReject(); } catch { /* ignore */ } }
     return 'bad_payload';
   }
@@ -1281,30 +1283,35 @@ async function allocateLetterId(env) {
 /* ---------- 创建 ---------- */
 async function createLetter(req, env, ctx) {
   // 所有创建失败都按分类计数（诊断用，写入失败不影响正常响应）
-  const fail = (code, status = 400, extra = {}) => {
+  // payloadExtra 用于在错误码之外补充结构化的原因，前端据此给出更具体的修改建议；旧客户端忽略它即可
+  const fail = (code, status = 400, extra = {}, payloadExtra = null) => {
     bumpErrorMetric(env, ctx, 'create.' + code);
-    return json({ error: code }, status, extra);
+    return json(payloadExtra ? { error: code, ...payloadExtra } : { error: code }, status, extra);
   };
   // 声明的请求体已经超过上限时不必解析 JSON，直接按过大处理
   const bodyLimit = MAX_PAYLOAD + 16384;
   const declared = Number(req.headers.get('content-length'));
-  if (Number.isFinite(declared) && declared > bodyLimit) return fail('too_large', 413);
+  if (Number.isFinite(declared) && declared > bodyLimit) return fail('too_large', 413, {}, { reason: 'request' });
   const capped = await readJsonCapped(req, bodyLimit);
-  if (capped.tooLarge) return fail('too_large', 413);
+  if (capped.tooLarge) return fail('too_large', 413, {}, { reason: 'request' });
   const body = capped.body;
   if (!body || typeof body.payload !== 'string' || !body.payload) return fail('bad_request', 400);
 
   // 先按字符数挡一次（UTF-8 的字节数只会更多），再按真实字节数算
-  if (body.payload.length > MAX_PAYLOAD) return fail('too_large', 413);
-  if (new TextEncoder().encode(body.payload).length > MAX_PAYLOAD) return fail('too_large', 413);
+  if (body.payload.length > MAX_PAYLOAD) return fail('too_large', 413, {}, { reason: 'payload' });
+  if (new TextEncoder().encode(body.payload).length > MAX_PAYLOAD) return fail('too_large', 413, {}, { reason: 'payload' });
 
   const enc = body.enc ? 1 : 0;
   let photoRejected = false;
+  const badDetails = {};
   const bad = await validatePayload(body.payload, enc, () => {
     photoRejected = true;
     bumpErrorMetric(env, ctx, 'create.photo_rejected');
-  });
-  if (bad) return photoRejected ? json({ error: bad }, 400) : fail(bad, 400);
+  }, badDetails);
+  if (bad) {
+    if (photoRejected) return json({ error: bad, reason: 'photo' }, 400);
+    return fail(bad, 400, {}, badDetails.reason ? { reason: badDetails.reason } : null);
+  }
   const cleanPayload = canonicalPayload(body.payload, enc);
 
   // 有效期只认白名单：不认识的值（包括已下线的 never）直接拒绝
@@ -3572,7 +3579,7 @@ function managePage(_id) {
   <button class="ghost" id="back">回到首页</button>
   <p class="msg" id="msg" role="status"></p>
 </div>
-<script src="/js/manage.js?v=53"></script>
+<script src="/js/manage.js?v=54"></script>
 </body></html>`;
   return new Response(html, {
     headers: {

@@ -1,7 +1,7 @@
 /* 关键用户路径：加密信、照片上传/拒绝、管理链接撤回、Turnstile 验证后创建。 */
 import { test, expect } from '@playwright/test';
 import { gunzipSync } from 'node:zlib';
-import { bootHome, makeEncryptedLink, makePlainLink, LETTER_BODY } from './helpers.mjs';
+import { bootHome, makeEncryptedLink, makePlainLink, composeAndShare, LETTER_BODY } from './helpers.mjs';
 import { PHOTO120 } from './fixtures.mjs';
 
 test('加密信：本地加密创建，错误密码拒绝，正确密码解锁', async ({ page, context, request }) => {
@@ -9,6 +9,8 @@ test('加密信：本地加密创建，错误密码拒绝，正确密码解锁',
   const body = '这句话只有拿到密码的人才看得见。';
   const { id, requestBody } = await makeEncryptedLink(page, pass, { body, to: '小满', from: '阿树' });
 
+  await expect(page.locator('#linkSummary')).toBeVisible();
+  await expect(page.locator('#linkSummary')).toContainText('已加密码，需输入密码打开');
   expect(requestBody.enc).toBe(1);
   const sealed = JSON.parse(requestBody.payload);
   expect(sealed.enc).toBe(1);
@@ -200,4 +202,115 @@ test('分享增强：二维码、回一封预填、照片旋转与裁切位置',
   await expect(reader.locator('#toName')).toHaveText('阿树');
   await expect(reader.locator('#letter')).toBeEditable();
   expect(beforeFocus).toBeTruthy();
+});
+
+
+test('照片编辑增强：缩放、左右位置、恢复原图、清除照片、拖拽替换与 360px 不溢出', async ({ page }) => {
+  await bootHome(page);
+  const png = { name: 'tiny.png', mimeType: 'image/png', buffer: Buffer.from(PHOTO120.split(',')[1], 'base64') };
+  await page.setInputFiles('#fileInput', png);
+  await expect(page.locator('#photoTools')).toBeVisible();
+  await expect(page.locator('#ownBtn')).toHaveClass(/has-photo/);
+  const src0 = await page.locator('#ownBtn img').getAttribute('src');
+
+  // 缩放
+  await page.locator('#photoZoom').evaluate(el => {
+    el.value = '160';
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await expect(page.locator('#photoZoomVal')).toHaveText('160%');
+  await expect.poll(() => page.locator('#ownBtn img').getAttribute('src')).not.toBe(src0);
+  const src1 = await page.locator('#ownBtn img').getAttribute('src');
+
+  // 左右位置
+  await page.locator('#photoFocusX').evaluate(el => {
+    el.value = '15';
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await expect.poll(() => page.locator('#ownBtn img').getAttribute('src')).not.toBe(src1);
+
+  // 恢复原图
+  await page.locator('#photoReset').click();
+  await expect(page.locator('#photoZoomVal')).toHaveText('100%');
+  await expect.poll(() => page.locator('#ownBtn img').getAttribute('src')).toBe(src0);
+
+  // 360px 窄屏：照片工具条不溢出
+  await page.setViewportSize({ width: 360, height: 720 });
+  await expect(page.locator('#photoTools')).toBeVisible();
+  const box = await page.locator('#photoTools').boundingBox();
+  expect(box).toBeTruthy();
+  expect(box.x).toBeGreaterThanOrEqual(-1);
+  expect(box.x + box.width).toBeLessThanOrEqual(361);
+  await page.setViewportSize({ width: 393, height: 851 });
+
+  // 清除照片
+  await page.locator('#photoClear').click();
+  await expect(page.locator('#photoTools')).toBeHidden();
+  await expect(page.locator('#ownBtn')).not.toHaveClass(/has-photo/);
+
+  // 拖拽图片到卡片区域替换照片
+  const dt = await page.evaluateHandle(b64 => {
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    const file = new File([bytes], 'drop.png', { type: 'image/png' });
+    const d = new window.DataTransfer();
+    d.items.add(file);
+    return d;
+  }, PHOTO120.split(',')[1]);
+  await page.dispatchEvent('#stage', 'dragenter', { dataTransfer: dt });
+  await page.dispatchEvent('#stage', 'dragover', { dataTransfer: dt });
+  await expect(page.locator('#cardBox')).toHaveClass(/drop-ok/);
+  await page.dispatchEvent('#stage', 'drop', { dataTransfer: dt });
+  await expect(page.locator('#ownBtn')).toHaveClass(/has-photo/);
+  await expect(page.locator('#photoTools')).toBeVisible();
+  await expect(page.locator('#toast')).toContainText('照片已经变成像素画了');
+});
+
+test('分享说明与摘要：选项提示随选择更新，生成后汇总有效期/次数/密码状态', async ({ page }) => {
+  await composeAndShare(page, { body: '摘要和提示都看清楚。' });
+  await expect(page.locator('#expHint')).toHaveText('链接保留 30 天后失效');
+  await expect(page.locator('#viewsHint')).toHaveText('对方打开次数不限');
+  await page.locator('.chip[data-exp="1d"]').click();
+  await page.locator('.chip[data-views="1"]').click();
+  await expect(page.locator('#expHint')).toHaveText('链接保留 1 天，到期自动失效');
+  await expect(page.locator('#viewsHint')).toHaveText('对方最多只能打开一次');
+  const respP = page.waitForResponse(r => /\/api\/letters$/.test(new URL(r.url()).pathname) && r.request().method() === 'POST');
+  await page.locator('#makeLinkBtn').click();
+  expect((await respP).status()).toBe(200);
+  await expect(page.locator('#shareLink')).toBeVisible();
+  await expect(page.locator('#linkSummary')).toBeVisible();
+  await expect(page.locator('#linkSummary')).toHaveText('1 天后失效 · 最多打开 1 次 · 无需密码');
+  await expect(page.locator('#shareRisk')).toContainText('链接就是钥匙');
+  await expect(page.locator('#photoNote')).toContainText('以浏览器能否解码为准');
+});
+
+test('阅读端：短链加载时显示等待提示，树长好后出现翻面按钮并可打开', async ({ context, request }) => {
+  const made = await request.post('/api/letters', {
+    data: {
+      payload: JSON.stringify({ v: 1, t: 'leaves', to: '小满', from: '阿树', m: '加载提示和翻面按钮。', p: '' }),
+      enc: 0, expires: '30d', theme: 'leaves',
+    },
+  });
+  expect(made.status()).toBe(200);
+  const { id } = await made.json();
+  const reader = await context.newPage();
+  let delayed = false;
+  await reader.route('**/api/letters/' + id, async route => {
+    if (route.request().method() === 'GET' && !delayed) {
+      delayed = true;
+      await new Promise(r => setTimeout(r, 500));
+    }
+    await route.continue();
+  });
+  await reader.goto('/s/' + id);
+  await expect(reader.locator('#readWait')).toBeVisible();
+  await expect(reader.locator('#readWait')).toContainText('树正在长出来');
+  await expect(reader.locator('#flipHint')).toBeVisible({ timeout: 15000 });
+  await expect(reader.locator('#readWait')).toBeHidden();
+  await expect(reader.locator('#hint')).toContainText('翻面查看');
+  await reader.locator('#flipHint').click();
+  await expect(reader.locator('#letter')).toHaveValue('加载提示和翻面按钮。');
+  await expect(reader.locator('#flipHint')).toBeHidden();
+  await expect(reader.locator('#readDock')).toBeVisible();
 });

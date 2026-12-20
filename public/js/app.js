@@ -1,9 +1,9 @@
-import { CARD, byId, paintCover, paintSwatch, paintPaper, pixelatePhoto } from './art.js?v=53';
-import { t } from './i18n.js?v=53';
-import { toast, pop, setStagger, replay } from './ui.js?v=53';
-import { createTelemetry } from './telemetry.js?v=53';
-import { createTurnstileVerifier } from './turnstile.js?v=53';
-import { makeQrSvg } from './qr.js?v=53';
+import { CARD, byId, paintCover, paintSwatch, paintPaper, pixelatePhoto } from './art.js?v=54';
+import { t } from './i18n.js?v=54';
+import { toast, pop, setStagger, replay } from './ui.js?v=54';
+import { createTelemetry } from './telemetry.js?v=54';
+import { createTurnstileVerifier } from './turnstile.js?v=54';
+import { makeQrSvg } from './qr.js?v=54';
 
 const $ = s => document.querySelector(s);
 const app = $('#app');
@@ -43,6 +43,11 @@ const preLinkMeta = $('#preLinkMeta');
 const passEntry = $('#passEntry');
 const passBox = $('#passBox');
 const passToggle = $('#passToggle');
+const expHint = $('#expHint');
+const viewsHint = $('#viewsHint');
+const linkSummary = $('#linkSummary');
+const readWait = $('#readWait');
+const flipHint = $('#flipHint');
 
 /* ---------- 客户端错误聚合与遥测（实现见 telemetry.js） ---------- */
 const { reportClientError } = createTelemetry({ toast });
@@ -58,7 +63,7 @@ const fxQueue = [];
 function ensureFx() {
   if (fxReal) return Promise.resolve(fxReal);
   if (!fxLoading) {
-    fxLoading = import('./tree.js?v=53').then(mod => {
+    fxLoading = import('./tree.js?v=54').then(mod => {
       fxReal = new mod.Fx($('#fx'), $('#fx2'));
       const q = fxQueue.splice(0);
       for (const [name, args] of q) {
@@ -364,7 +369,11 @@ function layout() {
   const floor = landscape ? .36 : .52;
   // 纸张尺寸只由布局视口决定：打开键盘时不再收缩
   const s = Math.max(floor, Math.min((vw - 52) / 300, (vh - reserve) / 400, 1));
-  app.style.setProperty('--s', s.toFixed(3));
+  baseScaleNow = s;
+  // 卡片挂在枝头时 --s 是「基础缩放 × 悬挂系数」：任何重排（含横竖屏/软键盘）
+  // 都必须继续按悬挂尺寸算，否则卡片会被放大成整张遮住翻面按钮
+  if (cardBox.classList.contains('hanging')) applyHang(false);
+  else app.style.setProperty('--s', s.toFixed(3));
 
   // 键盘弹起时信纸保持原尺寸，只把整张纸轻轻上提，让正文输入区完整露在键盘上方，
   // 同时给顶部字标和“写好了”按钮留足净空，不互相遮挡；收起键盘后回到默认居中位置
@@ -388,7 +397,19 @@ function layout() {
   } else {
     app.style.removeProperty('--card-top');
   }
+  placeFlipHint();
   return s;
+}
+
+/* 翻面按钮跟着“挂上枝头的卡片”走：hangCard() 会把 --s 缩到约 0.46 并把卡片移到树冠下，
+   固定 top 公式会落到卡片中间被纸面挡住，所以按卡片实际下沿留 16px 再设变量 */
+function placeFlipHint() {
+  if (!flipHint || flipHint.hidden) return;
+  const r = cardBox.getBoundingClientRect();
+  const landscape = window.innerWidth > window.innerHeight && window.innerHeight < 560;
+  const maxTop = window.innerHeight - (landscape ? 64 : 120);
+  const top = Math.max(12, Math.min(maxTop, r.bottom + 16));
+  app.style.setProperty('--flip-top', Math.round(top) + 'px');
 }
 
 /* ---------- 绘画 ---------- */
@@ -413,6 +434,7 @@ function paintAll() {
   own.setAttribute('aria-label', state.photo ? '换一张照片（当前已选照片）' : '选一张照片');
   const pt = $('#photoTools');
   if (pt) pt.hidden = !(state.photo && state.mode === 'compose');
+  app.dataset.photo = state.photo ? '1' : '0';
 }
 function clearOwnPhoto() {
   const own = $('#ownBtn');
@@ -826,11 +848,28 @@ function rotateCanvas(src, deg) {
   ctx.drawImage(src, -src.width / 2, -src.height / 2);
   return c;
 }
+function syncPhotoControls() {
+  const p = state.photo;
+  const f = $('#photoFocus'), fx = $('#photoFocusX'), z = $('#photoZoom'), zv = $('#photoZoomVal');
+  const focus = p && p.focus != null ? p.focus : .5;
+  const focusX = p && p.focusX != null ? p.focusX : .5;
+  const zoom = p && p.zoom != null ? p.zoom : 1;
+  if (f) f.value = String(Math.round(focus * 100));
+  if (fx) fx.value = String(Math.round(focusX * 100));
+  if (z) z.value = String(Math.round(zoom * 100));
+  if (zv) zv.textContent = Math.round(zoom * 100) + '%';
+}
+
 function renderPhotoFromSource() {
   const photo = state.photo;
   if (!photo || !photo.source) return;
   const rotated = rotateCanvas(photo.source, photo.rotation || 0);
-  photo.canvas = pixelatePhoto(rotated, photo.focus == null ? .5 : photo.focus);
+  photo.canvas = pixelatePhoto(
+    rotated,
+    photo.focus == null ? .5 : photo.focus,
+    photo.focusX == null ? .5 : photo.focusX,
+    photo.zoom == null ? 1 : photo.zoom
+  );
   const own = $('#ownBtn');
   let thumb = own.querySelector('img');
   if (!thumb) { thumb = document.createElement('img'); thumb.alt = '已选照片'; thumb.decoding = 'async'; own.prepend(thumb); }
@@ -839,33 +878,57 @@ function renderPhotoFromSource() {
   scheduleDraftSave();
 }
 
-$('#fileInput').addEventListener('change', async e => {
-  const fl = e.target.files;
-  const f = fl && fl[0];
-  e.target.value = '';
+/* 只读文件头识别常见图片格式，解码失败时用来区分“格式不支持”与“文件损坏” */
+function sniffImageKind(u8) {
+  if (!u8 || u8.length < 4) return '';
+  if (u8[0] === 0x89 && u8[1] === 0x50 && u8[2] === 0x4e && u8[3] === 0x47) return 'png';
+  if (u8.length >= 3 && u8[0] === 0xff && u8[1] === 0xd8 && u8[2] === 0xff) return 'jpeg';
+  if (u8.length >= 12 && u8[0] === 0x52 && u8[1] === 0x49 && u8[2] === 0x46 && u8[3] === 0x46 &&
+    u8[8] === 0x57 && u8[9] === 0x45 && u8[10] === 0x42 && u8[11] === 0x50) return 'webp';
+  if (u8.length >= 3 && u8[0] === 0x47 && u8[1] === 0x49 && u8[2] === 0x46) return 'gif';
+  if (u8.length >= 2 && u8[0] === 0x42 && u8[1] === 0x4d) return 'bmp';
+  if (u8.length >= 12 && u8[4] === 0x66 && u8[5] === 0x74 && u8[6] === 0x79 && u8[7] === 0x70) {
+    const brand = String.fromCharCode(u8[8], u8[9], u8[10], u8[11]).toLowerCase();
+    if (/^(heic|heix|hevc|hevx|mif1|msf1)$/.test(brand)) return 'heic';
+    if (brand === 'avif' || brand === 'avis') return 'avif';
+  }
+  if (u8.length >= 4 && ((u8[0] === 0x49 && u8[1] === 0x49 && u8[2] === 0x2a && u8[3] === 0x00) ||
+    (u8[0] === 0x4d && u8[1] === 0x4d && u8[2] === 0x00 && u8[3] === 0x2a))) return 'tiff';
+  return '';
+}
+
+async function applyPhotoFile(f) {
   if (!f) return;
   const rawType = (f.type || '').toLowerCase();
   // 有些系统会给非标准的 image/jpg，归一成 image/jpeg 再判断
   const type = rawType === 'image/jpg' ? 'image/jpeg' : rawType;
   // 只拦明显不是图片的文件；具体能不能解码交给下面的浏览器解码步骤判断（HEIC/AVIF 等能被解就收）
-  const looksImage = type ? /^image\//.test(type) : /\.(jpe?g|png|webp|hei[cf]|avif|gif|bmp)$/i.test(f.name || '');
+  const looksImage = type ? /^image\//.test(type) : /\.(jpe?g|png|webp|hei[cf]|avif|gif|bmp|tiff?)$/i.test(f.name || '');
   if (!looksImage) {
-    toast('请选择一张图片照片，换一张试试', true, 3000);
+    toast(t('photo.not_image'), true, 3000);
     return;
   }
   if (f.size > MAX_UPLOAD_BYTES) {
-    toast('照片太大了（超过 12MB），先压缩一下或换一张小一点的', true, 3200);
+    toast(t('photo.too_big_file'), true, 3200);
     return;
   }
   // 解码前先从文件头读宽高，超大像素图直接拒绝，不进入解码
   const reqId = ++photoReq;
   const mimeGuess = type || EXT_MIME[(String(f.name || '').toLowerCase().match(/\.([a-z0-9]+)$/) || [])[1]] || '';
+  let headBuf;
   try {
-    const head = await f.slice(0, 1024 * 1024).arrayBuffer();
-    if (reqId !== photoReq) return;
-    const guess = headerDims(head, mimeGuess);
+    headBuf = await f.slice(0, 1024 * 1024).arrayBuffer();
+  } catch {
+    if (reqId === photoReq) toast(t('photo.read_failed'), true, 3200);
+    return;
+  }
+  if (reqId !== photoReq) return;
+  const head = new Uint8Array(headBuf);
+  const sniffed = sniffImageKind(head);
+  try {
+    const guess = headerDims(headBuf, mimeGuess);
     if (guess && guess.w > 0 && guess.h > 0 && tooBigDims(guess.w, guess.h)) {
-      toast('照片尺寸太大了（' + guess.w + '×' + guess.h + '），先缩小或裁切一下再试', true, 3400);
+      toast(t('photo.too_big_dims', { w: guess.w, h: guess.h }), true, 3400);
       return;
     }
   } catch { /* ignore */ }
@@ -878,20 +941,19 @@ $('#fileInput').addEventListener('change', async e => {
     const w = src.width || src.naturalWidth || 0;
     const h = src.height || src.naturalHeight || 0;
     if (!w || !h) {
-      toast('这张照片读不到尺寸，可能已损坏，换一张试试', true, 3000);
+      toast(t('photo.no_dims'), true, 3000);
       return;
     }
     if (tooBigDims(w, h)) {
-      toast('照片尺寸太大了（' + w + '×' + h + '），先缩小或裁切一下再试', true, 3400);
+      toast(t('photo.too_big_dims', { w, h }), true, 3400);
       return;
     }
     // 让上面的提示先画出来，再做同步像素化，避免大图卡住时没有反馈
     await new Promise(r => requestAnimationFrame(() => r()));
     const source = photoSourceFrom(src);
     const canvas = pixelatePhoto(source, .5);
-    state.photo = { canvas, source, rotation: 0, focus: .5 };
-    const focusEl = $('#photoFocus');
-    if (focusEl) focusEl.value = '50';
+    state.photo = { canvas, source, rotation: 0, focus: .5, focusX: .5, zoom: 1 };
+    syncPhotoControls();
     const own = $('#ownBtn');
     own.classList.add('has-photo');
     let thumb = own.querySelector('img');
@@ -899,16 +961,30 @@ $('#fileInput').addEventListener('change', async e => {
     thumb.src = canvas.toDataURL('image/png');
     paintAll();
     scheduleDraftSave();
-    toast('照片已经变成像素画了');
+    toast(t('photo.done'));
   } catch {
-    toast('这张照片浏览器打不开，换一张或先转成 JPG / PNG 再试', true, 3200);
+    if (reqId !== photoReq) return;
+    // 区分：HEIC 等浏览器常见不支持格式 / 已知格式但解码失败（文件损坏）/ 未知格式
+    if (sniffed === 'heic') toast(t('photo.decode_heic'), true, 3800);
+    else if (sniffed === 'jpeg' || sniffed === 'png' || sniffed === 'webp' || sniffed === 'gif' || sniffed === 'bmp') {
+      toast(t('photo.decode_corrupt'), true, 3400);
+    } else {
+      toast(t('photo.decode_unsupported'), true, 3600);
+    }
   } finally {
     if (src && typeof src.close === 'function') src.close();
     URL.revokeObjectURL(url);
   }
+}
+
+$('#fileInput').addEventListener('change', e => {
+  const fl = e.target.files;
+  const f = fl && fl[0];
+  e.target.value = '';
+  if (f) applyPhotoFile(f);
 });
 
-/* ---------- 照片调整：旋转与上下裁切位置 ---------- */
+/* ---------- 照片调整：旋转 / 上下左右位置 / 缩放 / 清除 / 恢复 ---------- */
 $('#photoRotateL').addEventListener('click', () => {
   if (!state.photo || !state.photo.source) return;
   state.photo.rotation = ((state.photo.rotation || 0) - 90 + 360) % 360;
@@ -919,13 +995,76 @@ $('#photoRotateR').addEventListener('click', () => {
   state.photo.rotation = ((state.photo.rotation || 0) + 90) % 360;
   renderPhotoFromSource();
 });
-let photoFocusRaf = 0;
-$('#photoFocus').addEventListener('input', e => {
+function bindPhotoSlider(selector, apply) {
+  const el = $(selector);
+  if (!el) return;
+  let raf = 0;
+  el.addEventListener('input', e => {
+    if (!state.photo || !state.photo.source) return;
+    apply(Number(e.target.value), e.target);
+    if (selector === '#photoZoom') {
+      const zv = $('#photoZoomVal');
+      if (zv) zv.textContent = Math.round((state.photo.zoom || 1) * 100) + '%';
+    }
+    if (raf) return;
+    raf = requestAnimationFrame(() => { raf = 0; renderPhotoFromSource(); });
+  });
+}
+bindPhotoSlider('#photoFocus', v => { state.photo.focus = clamp(v / 100, 0, 1); });
+bindPhotoSlider('#photoFocusX', v => { state.photo.focusX = clamp(v / 100, 0, 1); });
+bindPhotoSlider('#photoZoom', v => { state.photo.zoom = clamp(v / 100, 1, 2); });
+$('#photoReset').addEventListener('click', () => {
   if (!state.photo || !state.photo.source) return;
-  state.photo.focus = Math.max(0, Math.min(1, Number(e.target.value) / 100 || 0));
-  if (photoFocusRaf) return;
-  photoFocusRaf = requestAnimationFrame(() => { photoFocusRaf = 0; renderPhotoFromSource(); });
+  state.photo.rotation = 0;
+  state.photo.focus = .5;
+  state.photo.focusX = .5;
+  state.photo.zoom = 1;
+  syncPhotoControls();
+  renderPhotoFromSource();
+  toast(t('photo.reset'));
 });
+$('#photoClear').addEventListener('click', () => {
+  if (!state.photo) return;
+  photoReq++;
+  state.photo = null;
+  clearOwnPhoto();
+  syncPhotoControls();
+  paintAll();
+  scheduleDraftSave();
+  toast(t('photo.clear'));
+});
+
+/* 拖一张照片到卡片区域直接替换：只接受真实文件，拖不进来时浏览器也不会误打开图片 */
+function photoDragAllowed() {
+  return state.mode === 'compose' && !state.busy && shareLink.hidden;
+}
+function dragHasFiles(e) {
+  const dt = e.dataTransfer;
+  if (!dt) return false;
+  if (dt.types && Array.prototype.indexOf.call(dt.types, 'Files') >= 0) return true;
+  return !!(dt.files && dt.files.length);
+}
+const stageEl = $('#stage');
+['dragenter', 'dragover'].forEach(ev => stageEl.addEventListener(ev, e => {
+  if (!dragHasFiles(e)) return;
+  e.preventDefault();
+  if (!photoDragAllowed()) return;
+  try { e.dataTransfer.dropEffect = 'copy'; } catch { /* ignore */ }
+  cardBox.classList.add('drop-ok');
+}));
+stageEl.addEventListener('dragleave', e => {
+  if (!e.relatedTarget || !stageEl.contains(e.relatedTarget)) cardBox.classList.remove('drop-ok');
+});
+stageEl.addEventListener('drop', e => {
+  if (!dragHasFiles(e)) return;
+  e.preventDefault();
+  cardBox.classList.remove('drop-ok');
+  if (!photoDragAllowed()) return;
+  const f = e.dataTransfer.files && e.dataTransfer.files[0];
+  if (f) applyPhotoFile(f);
+});
+window.addEventListener('dragover', e => { if (dragHasFiles(e)) e.preventDefault(); });
+window.addEventListener('drop', e => { if (dragHasFiles(e)) e.preventDefault(); });
 
 /* ---------- 翻面 ---------- */
 $('#flipBtn').addEventListener('click', () => {
@@ -1024,16 +1163,25 @@ function hangShot() {
   return 'url(' + c.toDataURL('image/png') + ')';
 }
 
-/* 把卡片缩小、挂到树冠上沿 */
-function hangCard(factor) {
-  const cur = parseFloat(getComputedStyle(app).getPropertyValue('--s')) || 1;
-  const s = Math.max(.36, cur * factor);
+/* 基础缩放（不挂枝时的 --s）与当前悬挂系数；applyHang 只读这两项，
+   重排后不会把已经缩小的悬挂卡片再乘一次系数 */
+let baseScaleNow = 1;
+let hangFactorNow = 0;
+
+function applyHang(updateShot) {
+  const s = Math.max(.36, baseScaleNow * (hangFactorNow || .46));
   app.style.setProperty('--s', s.toFixed(3));
-  cardBox.style.setProperty('--hang-shot', hangShot());
+  if (updateShot) cardBox.style.setProperty('--hang-shot', hangShot());
   const h = 400 * s;
   const apex = fx.scene ? fx.scene.baseY - fx.scene.H : window.innerHeight * .34;
   const top = apex + (fx.scene ? fx.scene.H * .32 : window.innerHeight * .18);
   cardBox.style.top = ((top + h / 2) / window.innerHeight * 100).toFixed(2) + '%';
+}
+
+/* 把卡片缩小、挂到树冠上沿 */
+function hangCard(factor) {
+  hangFactorNow = factor;
+  applyHang(true);
 }
 
 async function commit() {
@@ -1110,12 +1258,28 @@ function recoverFromCommit() {
   toast('刚才动效卡了一下，再试一次', true, 2800);
 }
 
+function shareSummaryText(fallback) {
+  const locked = !!(state.remote && state.remote.locked);
+  const n = Number(state.maxViews) || 0;
+  const parts = [];
+  if (fallback) {
+    parts.push(t('share.summary.fallback'));
+    parts.push(t('share.summary.fallback_views'));
+  } else {
+    parts.push(t('share.summary.exp.' + state.expires));
+    parts.push(n === 0 ? t('share.summary.views.0')
+      : n === 1 ? t('share.summary.views.1') : t('share.summary.views.n', { n }));
+  }
+  parts.push(locked ? t('share.summary.locked') : t('share.summary.unlocked'));
+  return parts.join(' · ');
+}
 function showShare() {
   createSeq++;
   sharePanel.hidden = false;
   shareOpts.hidden = false;
   shareLink.hidden = true;
   shareUrl.value = '';
+  if (linkSummary) { linkSummary.hidden = true; linkSummary.textContent = ''; }
   $('#copyBtn').disabled = false;
   $('#revokeBtn').disabled = false;
   $('#makeLinkBtn').disabled = false;
@@ -1228,6 +1392,14 @@ async function postJSON(url, body, ms = 8000) {
   } finally { clearTimeout(timer); }
 }
 
+function updateOptionHints() {
+  if (expHint) expHint.textContent = t('share.hint.exp.' + state.expires);
+  if (viewsHint) {
+    const n = Number(state.maxViews) || 0;
+    viewsHint.textContent = n === 0 ? t('share.hint.views.0')
+      : n === 1 ? t('share.hint.views.1') : t('share.hint.views.n', { n });
+  }
+}
 function applyShareOptionUI() {
   document.querySelectorAll('#sharePanel .chip[data-exp]').forEach(c => {
     const on = c.dataset.exp === state.expires;
@@ -1239,6 +1411,7 @@ function applyShareOptionUI() {
     c.classList.toggle('is-on', on);
     c.setAttribute('aria-pressed', String(on));
   });
+  updateOptionHints();
 }
 document.querySelectorAll('#sharePanel .chip[data-exp]').forEach(chip => {
   chip.addEventListener('click', () => {
@@ -1263,10 +1436,20 @@ function estimateFallbackLinkLength() {
   if ($('#sharePass').value.trim()) return 0; // 加密信只走短链，不退回长链接
   try { return makeLink().length; } catch { return 0; }
 }
+const PAYLOAD_NEAR_LIMIT = 380000;
+function estimatePayloadBytes() {
+  if ($('#sharePass').value.trim()) return 0; // 加密后的密文长度在本地无法直接估算
+  try { return new TextEncoder().encode(JSON.stringify(payloadData())).length; } catch { return 0; }
+}
 function updatePreLinkHint() {
   if (!preLinkMeta) return;
+  const bytes = estimatePayloadBytes();
   const len = estimateFallbackLinkLength();
-  if (len > LONG_LINK_WARN) {
+  if (bytes > PAYLOAD_NEAR_LIMIT) {
+    preLinkMeta.hidden = false;
+    preLinkMeta.classList.add('warn');
+    preLinkMeta.textContent = t('share.length.near', { kb: Math.round(bytes / 1024) });
+  } else if (len > LONG_LINK_WARN) {
     preLinkMeta.hidden = false;
     preLinkMeta.classList.add('warn');
     preLinkMeta.textContent = '若短链生成失败，会退回约 ' + len.toLocaleString() + ' 个字符的长链接，容易被聊天软件截断，也会留在聊天记录、浏览器历史和剪贴板里；可换一张更小的照片或精简正文。';
@@ -1321,6 +1504,10 @@ function showLink(url, manage, locked, fallback) {
   setStagger(':scope > *', shareLink);
   replay(shareLink);
   shareUrl.value = url;
+  if (linkSummary) {
+    linkSummary.hidden = false;
+    linkSummary.textContent = shareSummaryText(!!fallback);
+  }
   const qrBtn = $('#qrBtn');
   const qrBox = $('#shareQr');
   if (qrBtn) qrBtn.setAttribute('aria-expanded', 'false');
@@ -1391,6 +1578,7 @@ async function generateLink(pass, token) {
       e.code = code;
       e.status = r.status;
       e.retryAfter = r.retryAfter || 0;
+      e.reason = r.data && typeof r.data.reason === 'string' ? r.data.reason : '';
       throw e;
     }
     state.remote = { id: r.data.id, key: r.data.key, manage: r.data.manage, locked: !!pass, maxViews: state.maxViews };
@@ -1424,8 +1612,11 @@ async function generateLink(pass, token) {
       } else if (status === 429 || code === 'rate_limited') {
         const wait = Number(err && err.retryAfter) || 0;
         msg = wait ? t('gen.fail.enc_rate_wait', { wait }) : t('gen.fail.enc_rate');
+      } else if (code === 'bad_payload' && err.reason === 'photo') {
+        msg = t('gen.fail.enc_photo_rejected');
       } else if (status === 413 || code === 'too_large') {
-        msg = t('gen.fail.enc_too_large');
+        msg = err.reason === 'payload' && !state.photo
+          ? t('gen.fail.too_large_body') : t('gen.fail.enc_too_large');
       } else if (status >= 400 && status < 500) {
         msg = code ? t('gen.fail.enc_bad_request_code', { reason: ERR_TEXT[code] || code }) : t('gen.fail.enc_bad_request');
       } else if (status >= 500) {
@@ -1441,8 +1632,14 @@ async function generateLink(pass, token) {
       failInline(wait ? t('gen.fail.rate_wait', { wait }) : t('gen.fail.rate'));
       return;
     }
+    if (code === 'bad_payload' && err.reason === 'photo') {
+      failInline(t('gen.fail.photo_rejected'));
+      return;
+    }
     if (status === 413 || code === 'too_large') {
-      failInline(t('gen.fail.too_large'));
+      const msg = state.photo || err.reason === 'photo'
+        ? t('gen.fail.too_large_photo') : t('gen.fail.too_large_body');
+      failInline(msg);
       return;
     }
     if (status >= 400 && status < 500) {
@@ -1485,13 +1682,18 @@ async function startMakeLink() {
 // 分享选项包在 <form> 里：点「生成链接」或输入框里按回车都走 submit，支持键盘与密码管理器语义
 shareOpts.addEventListener('submit', e => { e.preventDefault(); startMakeLink(); });
 
+function shareTextFor() {
+  if (state.remote && state.remote.locked) return t('share.share_text_locked');
+  if (state.photo) return t('share.share_text_photo');
+  return t('share.share_text_plain');
+}
 $('#copyBtn').addEventListener('click', async () => {
   const url = shareUrl.value;
   if (!url) return;
 
   if (navigator.share && matchMedia('(pointer:coarse)').matches) {
     try {
-      await navigator.share({ title: t('app.title'), text: t('share.share_text'), url });
+      await navigator.share({ title: t('app.title'), text: shareTextFor(), url });
       toast(t('share.shared'));
       $('#copyBtn').textContent = t('share.shared_again');
       pop($('#copyBtn'));
@@ -1610,6 +1812,7 @@ $('#manageBtn').addEventListener('click', async () => {
 /* 离开当前这封信时把管理密钥、长链接等从隐藏 DOM 里清掉，避免残留到下一封/被同页脚本读到 */
 function clearShareLinkDom() {
   shareUrl.value = '';
+  if (linkSummary) { linkSummary.hidden = true; linkSummary.textContent = ''; }
   const mbtn = $('#manageBtn');
   if (mbtn) { mbtn.hidden = true; delete mbtn.dataset.url; }
   const manageUrl = $('#manageUrl');
@@ -1642,10 +1845,15 @@ function backToEdit() {
   linkMeta.hidden = true;
   linkMeta.textContent = '';
   linkMeta.classList.remove('warn');
+  if (linkSummary) { linkSummary.hidden = true; linkSummary.textContent = ''; }
   readDock.hidden = true;
+  if (flipHint) flipHint.hidden = true;
+  setReadWait(false);
+  cardBox.classList.remove('drop-ok');
   fx.clear();
   resetDrag();
   cardBox.classList.remove('hanging', 'dropping', 'lifting');
+  hangFactorNow = 0;
   cardBox.style.top = '';
   cardBox.style.removeProperty('--hang-shot');
   card.style.transition = '';
@@ -1722,6 +1930,7 @@ function resetCompose() {
   resetDrag();
   cancelTilt();
   cardBox.classList.remove('hanging', 'dropping', 'lifting');
+  hangFactorNow = 0;
   cardBox.style.top = '';
   cardBox.style.removeProperty('--hang-shot');
   card.style.transition = '';
@@ -1733,6 +1942,11 @@ function resetCompose() {
   state.opened = false;
   readDock.hidden = true;
   hint.hidden = true;
+  if (flipHint) flipHint.hidden = true;
+  setReadWait(false);
+  cardBox.classList.remove('drop-ok');
+  if (linkSummary) { linkSummary.hidden = true; linkSummary.textContent = ''; }
+  syncPhotoControls();
   clearCardA11y();
   setFlipped(false);
   dock.classList.remove('gone');
@@ -1747,6 +1961,10 @@ $('#againBtn').addEventListener('click', resetCompose);
 $('#againBtn2').addEventListener('click', resetCompose);
 
 /* ---------- 阅读端 ---------- */
+function setReadWait(on) {
+  if (readWait) readWait.hidden = !on;
+  if (on && flipHint) flipHint.hidden = true;
+}
 function readPayload() {
   const m = location.hash.match(/#l=(.+)$/);
   if (!m) return { kind: 'none' };
@@ -1794,6 +2012,9 @@ function showGone(kind) {
   under.hidden = true;
   readDock.hidden = true;
   hint.hidden = true;
+  if (flipHint) flipHint.hidden = true;
+  setReadWait(false);
+  cardBox.classList.remove('drop-ok');
   closeModal(sharePanel, false);
   closeModal(lockPanel, false);
   $('#aboutBtn').hidden = true;
@@ -1833,6 +2054,9 @@ async function bootShort(id) {
   clearCardA11y();
   dock.hidden = true;
   under.hidden = true;
+  hint.hidden = true;
+  if (flipHint) flipHint.hidden = true;
+  setReadWait(true);
   closeModal(sharePanel, false);
 
   let res;
@@ -1857,6 +2081,7 @@ async function bootShort(id) {
     try {
       state.sealed = JSON.parse(await gunzipText(await res.arrayBuffer()));
     } catch { return showGone('old'); }
+    setReadWait(false);
     paintAll();
     showLock();
     return;
@@ -1981,6 +2206,7 @@ async function growReader() {
   const landscape = window.innerWidth > window.innerHeight && window.innerHeight < 560;
   const bx = landscape ? window.innerWidth * .32 : window.innerWidth / 2;
   // 每次打开/再长一次都用新的种子，树形在受控范围内随机变化
+  setReadWait(true);
   await fx.grow({ theme: th, seed: randomSeed(), baseX: bx, baseY: window.innerHeight * .93, photo: state.photo ? state.photo.canvas : null });
   resetDrag();
   cancelTilt();
@@ -1991,7 +2217,10 @@ async function growReader() {
   setFlipped(false);
   cardBox.classList.add('dropping');
   setTimeout(() => cardBox.classList.remove('dropping'), 950);
-  hint.textContent = '点一下那张卡片，打开这封信';
+  setReadWait(false);
+  if (flipHint) flipHint.hidden = false;
+  placeFlipHint();
+  hint.textContent = t('read.flip_hint');
   hint.hidden = false;
   reportOpened();
 }
@@ -2022,6 +2251,7 @@ function openLetter() {
   state.opened = true;
   syncCardA11y();
   hint.hidden = true;
+  if (flipHint) flipHint.hidden = true;
   // 阅读端不裁字，超长的信要让人知道还能往下滑
   if (letter.classList.contains('is-scroll')) {
     setTimeout(() => toast('这封信有点长，可以在纸面上下滑动', false, 3200), 1200);
@@ -2046,6 +2276,8 @@ function openLetter() {
   setTimeout(focusScrollable, 360);
   setTimeout(() => { readDock.hidden = false; }, 900);
 }
+
+if (flipHint) flipHint.addEventListener('click', () => openLetter());
 
 $('#regrowBtn').addEventListener('click', () => {
   if (state.busy) return;
@@ -2464,7 +2696,7 @@ function scheduleResize(fromWindow) {
         const landscape = window.innerWidth > window.innerHeight && window.innerHeight < 560;
         fx.setSceneBase(landscape ? window.innerWidth * .32 : window.innerWidth / 2, window.innerHeight * .93);
       }
-      if (cardBox.classList.contains('hanging')) hangCard(state.mode === 'read' ? .46 : .42);
+      placeFlipHint();
     }
   });
 }

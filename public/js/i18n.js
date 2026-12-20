@@ -8,6 +8,7 @@ export const DEFAULT_LOCALE = 'zh-CN';
 const DICT = {
   'zh-CN': {
     /* 通用 */
+    'app.title': '见信如树',
     'common.ok': '好的',
     'common.retry': '重试',
     'common.cancel': '取消',
@@ -28,6 +29,28 @@ const DICT = {
     'verify.boot_failed': '验证组件没能启动，请点「重试」再试一次。',
     'verify.load_failed': '验证组件没加载出来，检查网络后再点「重试」。',
 
+    /* 分享选项说明与生成后摘要 */
+    'share.hint.exp.1d': '链接保留 1 天，到期自动失效',
+    'share.hint.exp.7d': '链接保留 7 天，到期自动失效',
+    'share.hint.exp.30d': '链接保留 30 天后失效',
+    'share.hint.views.0': '对方打开次数不限',
+    'share.hint.views.1': '对方最多只能打开一次',
+    'share.hint.views.n': '对方最多只能打开 {n} 次',
+    'share.summary.exp.1d': '1 天后失效',
+    'share.summary.exp.7d': '7 天后失效',
+    'share.summary.exp.30d': '30 天后失效',
+    'share.summary.views.0': '不限打开次数',
+    'share.summary.views.1': '最多打开 1 次',
+    'share.summary.views.n': '最多打开 {n} 次',
+    'share.summary.fallback_views': '不支持限制打开次数',
+    'share.summary.locked': '已加密码，需输入密码打开',
+    'share.summary.unlocked': '无需密码',
+    'share.summary.fallback': '长链接（内容写在链接里）',
+    'share.length.near': '内容接近上限（约 {kb} KB / 400 KB）：建议换一张更小的照片或精简正文',
+    'share.share_text_plain': '给你写了一封信，长在树上。',
+    'share.share_text_photo': '给你写了一封带照片的信，长在树上，打开看看。',
+    'share.share_text_locked': '给你写了一封上了锁的信，长在树上；打开后输入密码才能看。',
+
     /* 分享与生成链接 */
     'share.note.locked': '链接好了，密码记得另外发给他',
     'share.note.once': '链接好了；这封信只能被打开一次',
@@ -36,8 +59,8 @@ const DICT = {
     'share.note.fallback_once': '没能生成短链，先用长链接分享；这次没法限制打开次数',
     'share.note.fallback': '没能生成短链，先用长链接分享（内容都写在链接里）',
     'share.toast.fallback': '没能生成短链，已退回长链接；链接较长，发出后请确认完整',
-    'share.linkmeta.fallback': '长链接共 {n} 个字符，容易被聊天软件截断，会留在聊天记录、浏览器历史和剪贴板里，也不支持打开次数限制；发出后请确认对方收到完整链接',
-    'share.linkmeta.long': '链接共 {n} 个字符，较长，若被截断请重新复制；链接会留在聊天记录与剪贴板里',
+    'share.linkmeta.fallback': '长链接共 {n} 个字符，容易被聊天软件截断，会留在聊天记录、浏览器历史和剪贴板里，也不支持打开次数限制；可精简正文或换更小的照片缩短链接',
+    'share.linkmeta.long': '链接共 {n} 个字符，较长，若被截断请重新复制；链接会留在聊天记录与剪贴板里，也可精简正文或换更小的照片',
     'share.share_text': '给你写了一封信，长在树上。',
     'share.shared': '已经分享出去了',
     'share.shared_again': '再分享一次',
@@ -59,18 +82,43 @@ const DICT = {
     'gen.fail.no_crypto': '当前浏览器不支持本地加密，草稿还在；换新版浏览器后再点「重试生成」。',
     'gen.fail.rate_wait': '今天写得有点多，约 {wait} 秒后再试；草稿还在。',
     'gen.fail.rate': '今天写得有点多，过一会儿再试；草稿还在。',
-    'gen.fail.too_large': '这封信太大了，换一张小一点的照片后再生成；草稿还在。',
+    'gen.fail.too_large': '这封信太大了，换一张小一点的照片或精简正文后再生成；草稿还在。',
+    'gen.fail.too_large_photo': '照片太大，换一张更小/更简单的照片后再生成；草稿还在。',
+    'gen.fail.too_large_body': '内容太大，精简几句正文或换一张更小的照片后再生成；草稿还在。',
+    'gen.fail.photo_rejected': '照片太大或格式不被接受，换一张更小/更简单的照片后再生成；草稿还在。',
     'gen.fail.bad_request': '这封信的参数有点问题；草稿还在，返回修改检查后再试。',
     'gen.fail.bad_request_code': '这封信的参数有点问题（{reason}）；草稿还在，返回修改检查后再试。',
     'gen.fail.server': '服务暂时不可用；草稿还在，稍后点「重试生成」。',
     'gen.fail.network': '网络没接通；草稿还在，检查网络后点「重试生成」。',
     'gen.fail.enc_rate_wait': '今天写得有点多，约 {wait} 秒后再试；草稿还在，点「重试生成」即可。',
     'gen.fail.enc_rate': '今天写得有点多，过一会儿再试；草稿还在，点「重试生成」即可。',
-    'gen.fail.enc_too_large': '这封信太大了，换一张小一点的照片后再生成；草稿还在。',
+    'gen.fail.enc_too_large': '这封信太大了，换一张小一点的照片或精简正文后再生成；草稿还在。',
+    'gen.fail.enc_photo_rejected': '照片太大或格式不被接受，换一张更小/更简单的照片后再生成；草稿还在。',
     'gen.fail.enc_bad_request': '这封信的参数有点问题；草稿还在，返回修改检查后再试。',
     'gen.fail.enc_bad_request_code': '这封信的参数有点问题（{reason}）；草稿还在，返回修改检查后再试。',
     'gen.fail.enc_server': '服务暂时不可用；草稿还在，稍后点「重试生成」。',
     'gen.fail.enc_network': '网络没接通；草稿还在，检查网络后点「重试生成」。',
+
+    /* 照片编辑与读取反馈 */
+    'photo.not_image': '请选择一张图片照片，换一张试试',
+    'photo.too_big_file': '照片太大了（超过 12MB），先压缩一下或换一张小一点的',
+    'photo.too_big_dims': '照片尺寸太大了（{w}×{h}），先缩小或裁切一下再试',
+    'photo.no_dims': '这张照片读不到尺寸，可能已损坏，换一张试试',
+    'photo.read_failed': '照片文件读取失败，请重新选择一次',
+    'photo.decode_heic': '这张 HEIC/HEIF 照片当前浏览器解不开，换一张 JPG / PNG，或先转成 JPG 再试（以浏览器可解码为准）',
+    'photo.decode_unsupported': '这张照片浏览器打不开（可能是当前浏览器不支持的格式），换一张 JPG / PNG 再试（以浏览器可解码为准）',
+    'photo.decode_corrupt': '这张照片浏览器打不开，文件可能已损坏或下载不完整，换一张试试',
+    'photo.done': '照片已经变成像素画了',
+    'photo.clear': '已清除照片，回到默认封面',
+    'photo.reset': '已恢复原图',
+
+    /* 阅读端 */
+    'read.loading': '树正在长出来，稍等一下…',
+    'read.flip_hint': '点一下卡片，翻面查看这封信',
+    'read.note': '“再长一次”不会重复计入打开次数；刷新页面后才会计数（打开次数为近似值）',
+
+    /* 首屏 */
+    'home.value': '把不方便当面说的话，做成一张像素卡片；长成树后，把链接发给对方。',
 
     /* 草稿 */
     'draft.photo_dropped': '照片太大，草稿只保存了文字；刷新后需要重新选照片',
