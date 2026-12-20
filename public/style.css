@@ -1,6 +1,6 @@
 @font-face{
   font-family:"Fusion Pixel";
-  src:url("fonts/fusion-pixel-12-hans.woff2") format("woff2");
+  src:url("fonts/fusion-pixel-12-hans.woff2?v=56") format("woff2");
   font-display:swap;
 }
 
@@ -1045,9 +1045,10 @@ body::after{
 .value-prop{position:absolute;z-index:5;top:calc(max(12px,env(safe-area-inset-top)) + 25px);
   left:max(18px,env(safe-area-inset-left));right:calc(max(12px,env(safe-area-inset-right)) + 96px);
   font-size:11px;line-height:1.6;letter-spacing:.04em;color:rgba(38,40,44,.52);
-  pointer-events:none;transition:opacity var(--dur-normal) var(--ease-soft)}
+  pointer-events:none;transition:opacity var(--dur-normal) var(--ease-soft),visibility 0s}
 .app[data-phase="writing"] .value-prop,.app[data-phase="tree"] .value-prop,
-.app[data-mode="read"] .value-prop,.app[data-photo="1"] .value-prop{opacity:0}
+.app[data-mode="read"] .value-prop,.app[data-photo="1"] .value-prop{opacity:0;visibility:hidden;
+  transition:opacity var(--dur-normal) var(--ease-soft),visibility 0s linear var(--dur-normal)}
 .quiet.corner-about{width:auto;min-width:44px;height:36px;padding:0 10px;border-radius:18px;
   display:inline-flex;align-items:center;justify-content:center;gap:4px}
 .corner-about .about-label{font-size:11px;line-height:1;letter-spacing:.05em;color:rgba(38,40,44,.58)}
@@ -1117,9 +1118,10 @@ body::after{
 .guide-line{position:absolute;z-index:5;top:calc(max(12px,env(safe-area-inset-top)) + 56px);
   left:max(18px,env(safe-area-inset-left));right:calc(max(12px,env(safe-area-inset-right)) + 96px);
   font-size:10.5px;line-height:1.5;letter-spacing:.04em;color:rgba(38,40,44,.66);
-  pointer-events:none;transition:opacity var(--dur-normal) var(--ease-soft)}
+  pointer-events:none;transition:opacity var(--dur-normal) var(--ease-soft),visibility 0s}
 .app[data-phase="writing"] .guide-line,.app[data-phase="tree"] .guide-line,
-.app[data-mode="read"] .guide-line,.app[data-photo="1"] .guide-line{opacity:0}
+.app[data-mode="read"] .guide-line,.app[data-photo="1"] .guide-line{opacity:0;visibility:hidden;
+  transition:opacity var(--dur-normal) var(--ease-soft),visibility 0s linear var(--dur-normal)}
 .under .pill.under-flip{width:auto;min-width:44px;padding:0 15px;border-radius:22px;
   display:inline-flex;align-items:center;justify-content:center;gap:6px;
   font-size:13px;letter-spacing:.08em;text-indent:0;background:var(--frost-strong);color:var(--ink)}

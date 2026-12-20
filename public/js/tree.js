@@ -304,7 +304,9 @@ export class Fx {
     if (this.scene && this.mode === 'tree') {
       this.scene.trunk = null;
       this.scene.dirty = true;
-      if (this.reduce) this.paintOnce();
+      /* 改画布尺寸会清空画面；静置停帧（idlePaused）或减少动效时没有下一帧，
+         必须立刻补绘一帧，否则旋转/缩放后树会消失到下一次交互。 */
+      this.paintOnce();
     }
     for (const m of this.motes) {
       if (m.x > this.w) m.x = Math.random() * this.w;

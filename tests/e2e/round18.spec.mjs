@@ -29,6 +29,9 @@ test('新手引导与隐形控件：翻面有文字，撕开写完才出现，Ta
 
   await openWriting(page);
   await expect(page.locator('#under')).toHaveCSS('visibility', 'hidden');
+  // 引导文案淡出后应退出无障碍树（visibility:hidden，含 .42s 淡出延迟）
+  await expect(page.locator('#valueProp')).toHaveCSS('visibility', 'hidden', { timeout: 3000 });
+  await expect(page.locator('#guideLine')).toHaveCSS('visibility', 'hidden', { timeout: 3000 });
   await expect(page.locator('#breakBtn')).toBeHidden();
   await page.locator('#letter').fill('写一点内容再撕开。');
   // 写信面不摆「撕开」；回到正面（准备寄出）且有正文时才出现
@@ -85,6 +88,11 @@ test('撤回后界面闭锁：链接清空、复制与二维码禁用、摘要�
   await expect(page.locator('#shareUrl')).toHaveValue('');
   await expect(page.locator('#linkSummary')).toContainText('已撤回 · 链接已失效');
   await expect(page.locator('#linkMeta')).toBeHidden();
+  // 管理链接同样进入终态：按钮禁用、密钥清掉、整个管理区隐藏
+  await expect(page.locator('#manageBtn')).toBeDisabled();
+  await expect(page.locator('#manageBox')).toBeHidden();
+  expect(await page.evaluate(() => document.querySelector('#manageBtn').dataset.url)).toBeUndefined();
+  expect(await page.evaluate(() => document.querySelector('#manageUrl').value)).toBe('');
 
   // 点「再写一封」取消时保留当前内容与草稿
   page.once('dialog', d => d.dismiss());
@@ -141,4 +149,19 @@ test('短链慢网：先显示等待文案，超过 3 秒提示网络有点慢�
   await expect(page.locator('#readWaitText')).toContainText('正在打开这封信');
   await expect(page.locator('#readWaitText')).toContainText('网络有点慢', { timeout: 7000 });
   await expect(page.locator('#letter')).toHaveValue('慢一点也没关系。', { timeout: 15000 });
+});
+
+test('iOS zoom 下信纸字号按 zoom 反推：视觉 12px 对应实际 16px，不被内联 12px 盖掉', async ({ page }) => {
+  await bootHome(page);
+  await openWriting(page);
+  // 模拟 iOS 小屏 CSS：zoom .75。触发 fitText 后实际字号应为 16px（视觉仍 12px）
+  await page.evaluate(() => { document.querySelector('#letter').style.zoom = '.75'; });
+  await page.locator('#letter').fill('缩放字号测试。');
+  const fs = await page.evaluate(() => getComputedStyle(document.querySelector('#letter')).fontSize);
+  expect(fs).toBe('16px');
+  // 去掉 zoom 后恢复 12px
+  await page.evaluate(() => { document.querySelector('#letter').style.zoom = ''; });
+  await page.locator('#letter').fill('缩放字号测试二。');
+  const fs2 = await page.evaluate(() => getComputedStyle(document.querySelector('#letter')).fontSize);
+  expect(fs2).toBe('12px');
 });

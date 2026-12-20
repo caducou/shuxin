@@ -34,6 +34,12 @@ const artVer = (app.match(/art\.js\?v=(\d+)/) || [])[1];
 const treeVer = (app.match(/tree\.js\?v=(\d+)/) || [])[1];
 const manageVer = (worker.match(/js\/manage\.js\?v=(\d+)/) || [])[1];
 const swVer = (sw.match(/const CACHE = 'shuxin-v(\d+)'/) || [])[1];
+// 字体与 QR vendor 同样 immutable 长缓存，必须带 ?v= 才能让老用户拿到新文件
+const fontPreloadVer = (html.match(/fonts\/fusion-pixel-12-hans\.woff2\?v=(\d+)/) || [])[1];
+const fontCssVer = (read('style.css').match(/fonts\/fusion-pixel-12-hans\.woff2\?v=(\d+)/) || [])[1];
+const fontSwVer = (sw.match(/fonts\/fusion-pixel-12-hans\.woff2\?v=(\d+)/) || [])[1];
+const fontPrivacyVer = (read('privacy.html').match(/fonts\/fusion-pixel-12-hans\.woff2\?v=(\d+)/) || [])[1];
+const qrVendorVer = (app.match(/js\/vendor\/qrcode\.js\?v=(\d+)/) || [])[1];
 
 ok(cssVer, 'index.html 缺少 style.css?v=');
 ok(appVer, 'index.html 缺少 js/app.js?v=');
@@ -46,6 +52,9 @@ ok(cssVer && appVer && cssVer === appVer && cssVer === artVer && cssVer === tree
   cssVer === bootVer && cssVer === legacyVer && cssVer === manageVer,
   `前端版本号不一致：style=${cssVer} app=${appVer} boot=${bootVer} legacy=${legacyVer} art=${artVer} tree=${treeVer} manage=${manageVer}`);
 ok(swVer, 'sw.js 缺少 CACHE 版本号');
+ok(cssVer && fontPreloadVer === cssVer && fontCssVer === cssVer && fontSwVer === cssVer &&
+  fontPrivacyVer === cssVer && qrVendorVer === cssVer,
+  `字体/QR vendor 版本号不一致：preload=${fontPreloadVer} css=${fontCssVer} sw=${fontSwVer} privacy=${fontPrivacyVer} qrVendor=${qrVendorVer} 期望=${cssVer}`);
 console.log(`前端版本 v${appVer}，SW 缓存 shuxin-v${swVer}`);
 
 for (const f of [
@@ -94,8 +103,9 @@ for (const p of precache) {
   if (rel) ok(rel === '' || publicAsset(rel), `sw.js 预缓存的文件不存在：public/${rel}`);
 }
 ok(sw.includes('MARKER') && sw.includes('missing') && !/cache:\s*['"]reload['"]/.test(sw) &&
-  !/c\.match\(req,\s*\{\s*ignoreSearch/.test(sw) && sw.includes('Promise.all('),
-  'sw.js 应逐项容错预缓存、不强制 reload 且严格按带版本号的 URL 匹配');
+  sw.includes('async function matchFallback(req)') && sw.includes('ignoreSearch: true') &&
+  sw.includes('Promise.all('),
+  'sw.js 应逐项容错预缓存、不强制 reload，在线严格按带版本号 URL 匹配、离线跨旧版缓存兜底');
 
 // 后端测试要覆盖这几项审计与数据边界场景
 const tests = read('worker/test.mjs');
@@ -446,12 +456,12 @@ ok(admin13.includes('id="healthCard"') && admin13.includes('id="healthRefresh"')
   '后台缺少运行健康视图或 Turnstile 未启用提示');
 ok(html.includes('id="shareRisk"') && html.includes('id="updateBar"') && html.includes('id="updateBtn"') &&
   !html.includes('js/tree.js?v=') && app.includes('function ensureFx') &&
-  app.includes("import('./tree.js?v=55')") && app.includes('function scheduleTreeLoad'),
+  app.includes("import('./tree.js?v=56')") && app.includes('function scheduleTreeLoad'),
   '首页缺少分享前提示/更新条，或 tree.js 未改为按需加载');
 ok(app.includes('QUOTE_CACHE_KEY') && app.includes('readCachedQuote') && app.includes('flushTelemetry') &&
   app.includes("fetch('/api/telemetry'") && app.includes('updatefound') && app.includes('unlock_failed') &&
   app.includes('font_failed') && app.includes('long_link_fallback'), '前端缺少一言缓存/遥测/更新检测');
-ok(read('public/sw.js').includes('shuxin-v40') && read('public/sw.js').includes('OFFLINE_HTML') &&
+ok(read('public/sw.js').includes('shuxin-v41') && read('public/sw.js').includes('OFFLINE_HTML') &&
   read('public/sw.js').includes("statusText: 'offline'"), 'Service Worker 缺少离线降级');
 ok(read('privacy.html').includes('短代码计数') && read('privacy.html').includes('sessionStorage'),
   '隐私说明缺少客户端上报或一言缓存口径');

@@ -4,24 +4,24 @@
    预缓存只放首屏必需且带版本号的资源：单个失败不拖垮整次安装，
    也不再预缓存页面 og 图等非首屏大图；匹配严格带上 ?v=，避免 immutable 旧缓存串版本。 */
 
-const CACHE = 'shuxin-v40';
-const MARKER = './__precache-complete-v40';
+const CACHE = 'shuxin-v41';
+const MARKER = './__precache-complete-v41';
 const PRECACHE = [
   './',
   './index.html',
   './privacy.html',
-  './style.css?v=55',
-  './js/app.js?v=55',
-  './js/art.js?v=55',
-  './js/tree.js?v=55',
-  './js/boot.js?v=55',
-  './js/boot-legacy.js?v=55',
-  './js/i18n.js?v=55',
-  './js/ui.js?v=55',
-  './js/telemetry.js?v=55',
-  './js/turnstile.js?v=55',
-  './js/qr.js?v=55',
-  './fonts/fusion-pixel-12-hans.woff2',
+  './style.css?v=56',
+  './js/app.js?v=56',
+  './js/art.js?v=56',
+  './js/tree.js?v=56',
+  './js/boot.js?v=56',
+  './js/boot-legacy.js?v=56',
+  './js/i18n.js?v=56',
+  './js/ui.js?v=56',
+  './js/telemetry.js?v=56',
+  './js/turnstile.js?v=56',
+  './js/qr.js?v=56',
+  './fonts/fusion-pixel-12-hans.woff2?v=56',
   './manifest.webmanifest',
   './icon-180.png',
   './icon-192.png',
@@ -70,6 +70,36 @@ self.addEventListener('activate', e => {
 
 const isAsset = path => /\.(woff2?|ttf|otf|png|jpe?g|webp|gif|svg|ico)$/i.test(path);
 
+/* 离线兜底跨缓存查找：本次预缓存部分失败时 activate 会保留上一版完整缓存，
+   这里必须真的去查它，否则保留只是占空间。
+   顺序：当前缓存精确匹配 → 旧版缓存精确匹配 → 旧版缓存忽略 ?v= 匹配
+   （新版 index 已请求 ?v=新 的脚本而旧缓存只有 ?v=旧 时，离线用旧版整套也好过 503；
+   只在网络失败时走这条，在线时永远拿新版，不会串版本）。 */
+async function matchFallback(req) {
+  const cur = await caches.open(CACHE);
+  const hit = await cur.match(req);
+  if (hit) return hit;
+  let keys = [];
+  try { keys = await caches.keys(); } catch { return null; }
+  const olds = keys.filter(k => k !== CACHE && /^shuxin-v\d+$/.test(k))
+    .sort((a, b) => (parseInt(b.split('-v')[1], 10) || 0) - (parseInt(a.split('-v')[1], 10) || 0));
+  for (const name of olds) {
+    try {
+      const c = await caches.open(name);
+      const exact = await c.match(req);
+      if (exact) return exact;
+    } catch { /* 继续找下一版 */ }
+  }
+  for (const name of olds) {
+    try {
+      const c = await caches.open(name);
+      const loose = await c.match(req, { ignoreSearch: true });
+      if (loose) return loose;
+    } catch { /* 继续找下一版 */ }
+  }
+  return null;
+}
+
 async function cacheFirst(req) {
   const c = await caches.open(CACHE);
   // 严格匹配完整 URL（含 ?v=），不同版本的脚本/样式不会互相命中
@@ -80,7 +110,9 @@ async function cacheFirst(req) {
     if (res && res.ok) c.put(req, res.clone());
     return res;
   } catch {
-    // 离线且没缓存到的图片/字体：返回 503，不让整个页面因为一张图报错
+    // 离线：先查保留的旧版缓存（预缓存部分失败时靠它兜底），实在没有才 503
+    const fallback = await matchFallback(req);
+    if (fallback) return fallback;
     return new Response('', { status: 503, statusText: 'offline' });
   }
 }
@@ -99,11 +131,11 @@ async function networkFirst(req) {
     if (res && res.ok) c.put(req, res.clone());
     return res;
   } catch {
-    const hit = await c.match(req);
+    const hit = await matchFallback(req);
     if (hit) return hit;
     // 离线且没有缓存：导航请求给一页能看懂的离线说明；静态资源返回 503，不抛浏览器错误页
     if (req.mode === 'navigate') {
-      const fallback = (await c.match('./index.html')) || (await c.match('./'));
+      const fallback = (await matchFallback('./index.html')) || (await matchFallback('./'));
       if (fallback) return fallback;
       return new Response(OFFLINE_HTML, {
         status: 503,

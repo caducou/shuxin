@@ -1,9 +1,9 @@
-import { CARD, byId, paintCover, paintSwatch, paintPaper, pixelatePhoto } from './art.js?v=55';
-import { t } from './i18n.js?v=55';
-import { toast, pop, setStagger, replay } from './ui.js?v=55';
-import { createTelemetry } from './telemetry.js?v=55';
-import { createTurnstileVerifier } from './turnstile.js?v=55';
-import { makeQrSvg } from './qr.js?v=55';
+import { CARD, byId, paintCover, paintSwatch, paintPaper, pixelatePhoto } from './art.js?v=56';
+import { t } from './i18n.js?v=56';
+import { toast, pop, setStagger, replay } from './ui.js?v=56';
+import { createTelemetry } from './telemetry.js?v=56';
+import { createTurnstileVerifier } from './turnstile.js?v=56';
+import { makeQrSvg } from './qr.js?v=56';
 
 const $ = s => document.querySelector(s);
 const app = $('#app');
@@ -71,7 +71,7 @@ const fxQueue = [];
 function ensureFx() {
   if (fxReal) return Promise.resolve(fxReal);
   if (!fxLoading) {
-    fxLoading = import('./tree.js?v=55').then(mod => {
+    fxLoading = import('./tree.js?v=56').then(mod => {
       fxReal = new mod.Fx($('#fx'), $('#fx2'));
       const q = fxQueue.splice(0);
       for (const [name, args] of q) {
@@ -614,13 +614,21 @@ function syncBreakVisibility() {
 }
 function fitText(opts) {
   const readMode = !!(opts && opts.read);
-  letter.style.fontSize = '12px';
+  /* iOS 小屏下 CSS 给 #letter 加了 zoom:.75（实际字号 16px、视觉 12px，防聚焦自动放大）。
+     内联 fontSize 会盖掉 CSS 的 16px，所以这里按 zoom 反推实际字号：
+     视觉 12→9px 对应实际 16→12px，始终 ≥12px 且起始 16px，iOS 不再放大。
+     非 iOS / 宽屏 zoom=1，行为与原来完全一致。
+     scrollHeight/clientHeight 都在元素自身（未缩放）的布局坐标系里，比较关系不受 zoom 影响；
+     容差同样按 zoom 放大，保持视觉上的 4px/1px 不变。 */
+  const zoom = parseFloat(getComputedStyle(letter).zoom) || 1;
+  const scale = zoom > 0 && zoom < 1 ? 1 / zoom : 1;
   let size = 12;
-  while (size > 9 && letter.scrollHeight > letter.clientHeight + 4) {
+  letter.style.fontSize = (size * scale) + 'px';
+  while (size > 9 && letter.scrollHeight > letter.clientHeight + 4 * scale) {
     size -= .5;
-    letter.style.fontSize = size + 'px';
+    letter.style.fontSize = (size * scale) + 'px';
   }
-  const over = letter.scrollHeight > letter.clientHeight + 1;
+  const over = letter.scrollHeight > letter.clientHeight + 1 * scale;
   letter.classList.toggle('is-scroll', readMode && over);
   if (readMode) letter.scrollTop = 0;
   return !over;
@@ -1559,6 +1567,7 @@ function showLink(url, manage, locked, fallback) {
   if (qrBox) qrBox.hidden = true;
   const mbtn = $('#manageBtn');
   mbtn.hidden = !manage;
+  mbtn.disabled = false; // 上一封撤回时禁用过，新链接要恢复可用
   if (manageBox) manageBox.hidden = !manage;
   const manageHint = $('#manageHint');
   if (manageHint) manageHint.hidden = !manage;
@@ -1845,6 +1854,14 @@ $('#revokeBtn').addEventListener('click', async () => {
       if (qrBtn) { qrBtn.disabled = true; qrBtn.setAttribute('aria-expanded', 'false'); }
       const qrBox = $('#shareQr');
       if (qrBox) qrBox.hidden = true;
+      // 管理链接与复制/二维码一致进入终态：禁用按钮、清掉密钥链接、隐藏整个管理区
+      const mbtn = $('#manageBtn');
+      if (mbtn) { mbtn.disabled = true; delete mbtn.dataset.url; }
+      const manageUrl = $('#manageUrl');
+      if (manageUrl) { manageUrl.value = ''; manageUrl.hidden = true; }
+      const manageHint = $('#manageHint');
+      if (manageHint) manageHint.hidden = true;
+      if (manageBox) manageBox.hidden = true;
       const rbtn = $('#revokeBtn');
       rbtn.disabled = true;
       rbtn.textContent = '已撤回';
@@ -2448,7 +2465,13 @@ $('#regrowBtn').addEventListener('click', () => {
   card.classList.add('gone');
   card.style.opacity = '0';
   layout();
-  setTimeout(growReader, 120);
+  // 与解锁后渲染失败一致：长树失败走错误页，不卡在等待文案/空白卡片
+  setTimeout(() => {
+    growReader().catch(() => {
+      reportClientError('regrow_failed');
+      showGone('internal');
+    });
+  }, 120);
 });
 
 /* ---------- 其它 ---------- */
