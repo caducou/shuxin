@@ -48,6 +48,21 @@ jobs:
           wranglerVersion: "4.42.0"
           command: deploy
 
+      # 可选：把 GitHub Secret 里的只读监控令牌同步到 Worker Secret，
+      # 让 monitor.yml 用最小权限令牌访问 GET /admin/api/health，而不是保管管理员密码。
+      - name: Sync optional monitor token
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          WRANGLER_SEND_METRICS: "false"
+          MONITOR_TOKEN: ${{ secrets.MONITOR_TOKEN }}
+        run: |
+          if [ -n "$MONITOR_TOKEN" ]; then
+            printf '%s' "$MONITOR_TOKEN" | npx wrangler secret put MONITOR_TOKEN
+          else
+            echo "未配置 GitHub Secret MONITOR_TOKEN，跳过监控令牌同步"
+          fi
+
       - name: Post-deploy smoke test
         env:
           SMOKE_URL: https://caducous.indevs.in
