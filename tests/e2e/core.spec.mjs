@@ -2,6 +2,7 @@
    首页启动、主题/写信/字数（emoji 按码点计）、创建→短链→阅读、限次交付消费、隐私页。
    需要本地 wrangler dev（playwright.config.mjs 会自动拉起）。 */
 import { test, expect } from '@playwright/test';
+import { readFileSync } from 'node:fs';
 
 const payload = JSON.stringify({
   v: 1, t: 'leaves', to: '小满', from: '阿树', m: '海边的夕阳落在你肩上。', p: '',
@@ -76,5 +77,6 @@ test('健康检查返回当前前端版本', async ({ request }) => {
   const j = await res.json();
   expect(j.ok).toBe(true);
   expect(j.kv).toBe(true);
-  expect(String(j.version)).toBe('58');
+  const html = readFileSync(new URL('../../public/index.html', import.meta.url), 'utf8');
+  expect(String(j.version)).toBe(/(?:style\.css|app\.js)\?v=(\d+)/.exec(html)[1]);
 });
