@@ -734,18 +734,25 @@ export class Fx {
   }
 
   /* 丘脚边缘碎叶（装饰层）：小叶块 + 偶发高光点 */
-  drawFlecks(ctx) {
+  drawFlecks(ctx, reveal = 1) {
     const h = this.heapInfo;
-    if (!h || !h.flecks) return;
+    if (!h || !h.flecks || reveal <= .01) return;
     const pal = TREE_PALETTES[h.theme && h.theme.id] || TREE_PALETTES.leaves;
-    for (const f of h.flecks) {
+    // 碎片落定后才渐显：按比例逐片出现并淡入，写信/碎纸开始前不显示
+    const shown = Math.ceil(h.flecks.length * clamp(reveal));
+    ctx.save();
+    ctx.globalAlpha = clamp(reveal * 1.6);
+    for (let i = 0; i < shown; i++) {
+      const f = h.flecks[i];
       ctx.fillStyle = f.c;
       drawLeaf(ctx, Math.round(f.x), Math.round(f.y), f.s, f.dir, 2.4);
     }
     ctx.fillStyle = pal[0];
-    for (const f of h.flecks) {
+    for (let i = 0; i < shown; i++) {
+      const f = h.flecks[i];
       if (f.cap) drawLeafCap(ctx, Math.round(f.x), Math.round(f.y), f.s, 2.4);
     }
+    ctx.restore();
   }
 
   /* 碎叶堆叶子三遍绘制，与树冠一致：主体 → 底部阴影条 → pal[0] 高光帽。
@@ -904,8 +911,9 @@ export class Fx {
     }
     h.resting = resting;
 
-    // 丘脚边缘碎叶先垫底
-    this.drawFlecks(ctx);
+    // 丘脚边缘碎叶垫底：随已落定碎片比例渐显（堆未形成不提前露）
+    const settledRatio = this.shards.length ? resting / this.shards.length : 0;
+    this.drawFlecks(ctx, easeOut(clamp((settledRatio - .04) / .6)));
     // 落定的碎片：与树冠同一叶形模板/阴影条/高光帽（drawLeaf 共用）
     this.drawHeapLeaves(ctx, s => s.life === 'heap');
     for (let i = 0; i < this.shards.length; i++) {
