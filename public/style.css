@@ -1,6 +1,6 @@
 @font-face{
   font-family:"Fusion Pixel";
-  src:url("fonts/fusion-pixel-12-hans.woff2?v=58") format("woff2");
+  src:url("fonts/fusion-pixel-12-hans.woff2?v=59") format("woff2");
   font-display:swap;
 }
 
@@ -319,7 +319,7 @@ body::after{
 .fronts{
   display:grid;grid-template-columns:repeat(7,minmax(0,44px));
   gap:clamp(5px,2.1vw,9px);
-  padding-bottom:14px;
+  padding-bottom:4px;
   justify-content:center;
 }
 .swatch{
@@ -327,13 +327,6 @@ body::after{
   background:rgba(255,255,255,.34);
   box-shadow:0 1px 3px rgba(40,44,50,.2);
   transition:transform var(--dur-fast) var(--ease-spring),box-shadow var(--dur-fast) var(--ease),background var(--dur-fast);
-}
-/* 色块下方的小字名称：首次使用不用只靠颜色辨认季节 */
-.swatch::after{
-  content:attr(data-name);
-  position:absolute;left:50%;top:calc(100% + 3px);transform:translateX(-50%);
-  font-size:9px;line-height:1.2;letter-spacing:.03em;white-space:nowrap;
-  color:rgba(38,40,44,.62);pointer-events:none;
 }
 .swatch canvas{width:100%;height:100%;display:block;border-radius:6px}
 .swatch:active{transform:scale(.95)}
@@ -961,7 +954,6 @@ body::after{
   /* 封面与信纸保持纸白：深色桌面上像一张亮着的纸，纸上的字仍是深色，对比度不变 */
   .face-front,.print{background:#fff}
   .swatch{background:rgba(255,255,255,.08);box-shadow:0 1px 4px rgba(0,0,0,.45)}
-  .swatch::after{color:rgba(234,232,227,.62)}
   .swatch[aria-pressed="true"]{box-shadow:0 0 0 2.5px var(--page),0 0 0 4.5px rgba(234,232,227,.78)}
   .swatch.own{background:rgba(255,255,255,.1);color:var(--ink-soft)}
   .pill{box-shadow:inset 0 0 0 1px var(--frost-edge),0 6px 18px rgba(0,0,0,.22)}
@@ -1139,7 +1131,6 @@ body::after{
 .privacy-link{color:rgba(38,40,44,.72)}
 .corner-about .about-label{color:rgba(38,40,44,.72)}
 .opt-hint{color:rgba(38,40,44,.7)}
-.swatch::after{color:rgba(38,40,44,.72)}
 .photo-slider{color:rgba(38,40,44,.74)}
 .share-risk{color:rgba(38,40,44,.76)}
 .pass-hint,.link-meta,.lock-hint,.qr-hint{color:rgba(38,40,44,.72)}
@@ -1168,7 +1159,6 @@ body::after{
   .privacy-link{color:rgba(234,232,227,.74)}
   .corner-about .about-label{color:rgba(234,232,227,.74)}
   .opt-hint,.qr-hint{color:rgba(234,232,227,.72)}
-  .swatch::after{color:rgba(234,232,227,.74)}
   .photo-slider{color:rgba(234,232,227,.74)}
   .share-risk{color:rgba(234,232,227,.78)}
   .pass-hint,.link-meta,.lock-hint{color:rgba(234,232,227,.74)}

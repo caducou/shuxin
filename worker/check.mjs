@@ -434,8 +434,8 @@ ok(app.includes('const FALLBACK_QUOTES = [') && app.includes('function applyFall
 ok(html.includes('<meta name="color-scheme" content="light dark" />') &&
   read('style.css').includes('@media (prefers-color-scheme: dark)') &&
   read('style.css').includes('.face-front,.print{background:#fff}'), '深色模式或主题色声明缺失');
-ok((html.match(/data-name="/g) || []).length >= 7 && read('style.css').includes('.swatch::after{'),
-  '主题色块缺少可见名称');
+ok((html.match(/aria-label="/g) || []).length >= 7 && !read('style.css').includes('.swatch::after{'),
+  '主题色块应无可见小字且保留 aria-label');
 ok(read('style.css').includes('.app[data-mode="read"] .card-box{top:47%}') &&
   /\.read-dock\{bottom:max\(72px/.test(read('style.css')), '桌面阅读纵向间距未收紧');
 
@@ -456,12 +456,12 @@ ok(admin13.includes('id="healthCard"') && admin13.includes('id="healthRefresh"')
   '后台缺少运行健康视图或 Turnstile 未启用提示');
 ok(html.includes('id="shareRisk"') && html.includes('id="updateBar"') && html.includes('id="updateBtn"') &&
   !html.includes('js/tree.js?v=') && app.includes('function ensureFx') &&
-  app.includes("import('./tree.js?v=58')") && app.includes('function scheduleTreeLoad'),
+  app.includes("import('./tree.js?v=59')") && app.includes('function scheduleTreeLoad'),
   '首页缺少分享前提示/更新条，或 tree.js 未改为按需加载');
 ok(app.includes('QUOTE_CACHE_KEY') && app.includes('readCachedQuote') && app.includes('flushTelemetry') &&
   app.includes("fetch('/api/telemetry'") && app.includes('updatefound') && app.includes('unlock_failed') &&
   app.includes('font_failed') && app.includes('long_link_fallback'), '前端缺少一言缓存/遥测/更新检测');
-ok(read('public/sw.js').includes('shuxin-v43') && read('public/sw.js').includes('OFFLINE_HTML') &&
+ok(read('public/sw.js').includes('shuxin-v44') && read('public/sw.js').includes('OFFLINE_HTML') &&
   read('public/sw.js').includes("statusText: 'offline'"), 'Service Worker 缺少离线降级');
 ok(read('privacy.html').includes('短代码计数') && read('privacy.html').includes('sessionStorage'),
   '隐私说明缺少客户端上报或一言缓存口径');
