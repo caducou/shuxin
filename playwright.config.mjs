@@ -9,7 +9,7 @@ export default defineConfig({
   fullyParallel: false,
   workers: 1,
   retries: process.env.CI ? 1 : 0,
-  reporter: process.env.CI ? 'list' : 'line',
+  reporter: process.env.CI ? [['github'], ['list']] : 'line',
   use: {
     baseURL: externalBase || 'http://127.0.0.1:8787',
     trace: 'retain-on-failure',

@@ -24,8 +24,13 @@ async function get(path, ms = 10000) {
   } finally { clearTimeout(t); }
 }
 
+async function getRetry(path, check) {
+  let last;
+  for (let i = 0; i < 6; i++) { last = await get(path); if (check(last)) return last; await new Promise(r => setTimeout(r, 5000)); }
+  return last;
+}
 try {
-  const h = await get('/api/health');
+  const h = await getRetry('/api/health', r => { try { return String(JSON.parse(r.text).version) === String(expectVer); } catch { return false; } });
   let hj = {};
   try { hj = JSON.parse(h.text); } catch { /* ignore */ }
   ok(h.status === 200 && hj.ok === true && hj.kv === true, '健康检查 /api/health 返回 200 且 KV 可读');
@@ -34,7 +39,7 @@ try {
   ok(home.status === 200 && home.text.includes('见信如树'), '首页可访问且标题正确');
   const priv = await get('/privacy');
   ok(priv.status === 200 && priv.text.includes('隐私说明'), '隐私页可访问');
-  const swr = await get('/sw.js');
+  const swr = await getRetry('/sw.js', r => r.text.includes(expectCache));
   ok(swr.status === 200 && swr.text.includes(expectCache), `Service Worker 缓存版本为 ${expectCache}`);
   const app = await get('/js/app.js?v=' + expectVer);
   ok(app.status === 200 && app.text.length > 1000, '前端入口脚本可访问');
