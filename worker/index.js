@@ -28,7 +28,7 @@ const EXPORT_MAX = 1000;         // 一次最多导出多少封
 const ADMIN_EXPORT_COOLDOWN = 30; // 同一后台会话两次导出最短间隔（秒）
 const ADMIN_BATCH_COOLDOWN = 5;   // 同一后台会话两次批量操作最短间隔（秒）
 const HSTS = 'max-age=31536000; includeSubDomains';
-const APP_VERSION = '57'; // 与 public/index.html 的 ?v= 保持一致，/api/health 与发版冒烟用
+const APP_VERSION = '58'; // 与 public/index.html 的 ?v= 保持一致，/api/health 与发版冒烟用
 
 // 启动脚本已移到 js/boot.js，公开页不再需要 script-src 'unsafe-inline'
 const PUBLIC_CSP =
@@ -95,13 +95,19 @@ function countersAvailable(env) {
 async function counterCall(env, name, path, body) {
   const id = env.COUNTERS.idFromName(name);
   const stub = env.COUNTERS.get(id);
-  const res = await stub.fetch('https://counters.internal' + path, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(body || {}),
-  });
-  if (!res.ok) throw new Error('counter_failed');
-  return res.json();
+  /* DO 偶发卡住时不能拖住整个请求：3 秒超时按 counter_failed 走各调用方既有兜底，
+     不自动重试（避免重复计数）。 */
+  let timer = 0;
+  const timeout = new Promise((_, rej) => { timer = setTimeout(() => rej(new Error('counter_failed')), 3000); });
+  try {
+    const res = await Promise.race([stub.fetch('https://counters.internal' + path, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body || {}),
+    }), timeout]);
+    if (!res.ok) throw new Error('counter_failed');
+    return await res.json();
+  } finally { clearTimeout(timer); }
 }
 async function currentViews(env, id, kvViews) {
   if (!countersAvailable(env)) return kvViews;
@@ -453,7 +459,7 @@ async function readMetricPrefix(env, prefix) {
 /* 客户端错误聚合上报：只接受短代码 + 次数，不含任何正文/链接/个人信息。
    KV 写入为近似计数，按 IP 每分钟限 30 次、单次最多 12 个代码，只用于诊断。 */
 const CLIENT_METRIC_CODES = /^[a-z][a-z0-9_]{1,31}$/;
-async function clientTelemetry(req, env, _ctx) {
+async function clientTelemetry(req, env, ctx) {
   const parsed = await readBody(req, 4096);
   if (parsed.tooLarge) return json({ error: 'too_large' }, 413);
   const body = parsed.body;
@@ -476,13 +482,18 @@ async function clientTelemetry(req, env, _ctx) {
     counts.set(code, Math.min(10, (counts.get(code) || 0) + n));
   }
   const day = new Date().toISOString().slice(0, 10);
-  await Promise.all([...counts].map(async ([code, n]) => {
+  /* 指标写入移出响应路径（waitUntil）：遥测只是诊断，不该让上报请求等 KV 读改写。
+     限流判定仍同步完成，语义不变；写入偶发丢失可接受（本就是近似计数）。 */
+  const writes = Promise.all([...counts].map(async ([code, n]) => {
     const key = 'metric:client:' + day + ':' + code;
     try {
       const cur = Number(await env.LETTERS.get(key)) || 0;
       await env.LETTERS.put(key, String(Math.min(99999, cur + n)), { expirationTtl: METRIC_TTL });
     } catch { /* ignore */ }
   }));
+  if (ctx && typeof ctx.waitUntil === 'function') {
+    try { ctx.waitUntil(writes); } catch { await writes; }
+  } else await writes;
   return json({ ok: true });
 }
 
@@ -3737,7 +3748,7 @@ function managePage(_id) {
   <button class="ghost" id="back">回到首页</button>
   <p class="msg" id="msg" role="status"></p>
 </div>
-<script src="/js/manage.js?v=57"></script>
+<script src="/js/manage.js?v=58"></script>
 </body></html>`;
   return new Response(html, {
     headers: {
