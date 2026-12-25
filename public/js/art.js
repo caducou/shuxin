@@ -165,25 +165,38 @@ function paintCoverRaw(canvas, ctx, theme) {
       buf[y * W + x] = sky32[glow > BAYER[(y & 3) * 4 + (x & 3)] ? 0 : 1];
     }
   }
+  // 团中心：封面叶簇成团，团间留疏密空隙；强垂直渐变顶近白→底深色
+  const clumps = [];
+  for (let i = 0; i < 34; i++) clumps.push({ x: R() * W, y: R() * H, r: 13 + R() * 15 });
   const passes = [
-    { n: 540, r: [6, 11], base: 2.0, jit: 1.0, lift: 0, gap: 1.0 },
-    { n: 540, r: [4, 8], base: 2.3, jit: 1.2, lift: -2, gap: .8 },
-    { n: 230, r: [3, 5.5], base: 2.7, jit: 1.1, lift: -3, gap: .45 },
+    { n: 720, r: [6, 11], base: -.7, jit: .8, lift: 0, gap: .5 },
+    { n: 720, r: [4, 8], base: -.35, jit: .9, lift: -2, gap: .38 },
+    { n: 340, r: [3, 5.5], base: -.1, jit: .8, lift: -3, gap: .22 },
   ];
   for (const pass of passes) {
     for (let k = 0; k < pass.n; k++) {
       const v = Math.pow(R(), .84);
-      const y = Math.round(v * (H + 18) - 10);
-      const x = Math.round(R() * (W + 18) - 9);
+      let y = Math.round(v * (H + 18) - 10);
+      let x = Math.round(R() * (W + 18) - 9);
+      // 向最近团心吸附，成团而非均匀铺满
+      let best = null, bd = 1e9;
+      for (const c of clumps) {
+        const d = (x - c.x) * (x - c.x) + (y - c.y) * (y - c.y);
+        if (d < bd) { bd = d; best = c; }
+      }
+      if (best && bd < best.r * best.r * 2.8) {
+        const pull = .42 * (1 - Math.sqrt(bd) / (best.r * 1.67));
+        x = Math.round(x + (best.x - x) * pull);
+        y = Math.round(y + (best.y - y) * pull);
+      }
       const r = pass.r[0] + R() * (pass.r[1] - pass.r[0]) + (y / H) * 1.6;
       const openness = sample(Lg, (x / W) * .8, (y / H) * .8);
-      if (y < H * .58) {
-        const near = 1 - y / (H * .58);
+      if (y < H * .34) {
+        const near = 1 - y / (H * .34);
         if (R() < pass.gap * Math.pow(near, 1.35)) continue;
       }
-      if (openness > .62 && R() < .3) continue;
-      const lit = 1 - y / H;
-      let shade = Math.round(pass.base + Math.pow(1 - lit, 1.45) * 3.4 + (openness - .5) * 1.5 + (R() - .5) * pass.jit);
+      if (openness > .6 && R() < .42) continue;   // 团间空隙更明显
+      let shade = Math.round(pass.base + Math.pow(clamp(y / H), .88) * 6.1 + (openness - .5) * 1.1 + (R() - .5) * pass.jit);
       shade = clamp(shade, 0, P.length - 1);
       leafClusterPx(buf, W, H, x, y + pass.lift, r, pal32, shade, R);
     }
@@ -207,7 +220,7 @@ function paintCoverRaw(canvas, ctx, theme) {
   // 6. 底部的暗部
   const g = ctx.createLinearGradient(0, H * .62, 0, H);
   g.addColorStop(0, 'rgba(20,34,22,0)');
-  g.addColorStop(1, 'rgba(18,30,20,.34)');
+  g.addColorStop(1, 'rgba(14,26,17,.42)');
   ctx.fillStyle = g;
   ctx.fillRect(0, H * .62, W, H * .38);
 
@@ -219,20 +232,24 @@ function leafClusterPx(buf, W, H, cx, cy, r, pal32, shade, R) {
   const n = pal32.length;
   const rx = r * (.85 + R() * .3), ry = r * (.7 + R() * .3);
   const x0 = -Math.ceil(rx), y0 = -Math.ceil(ry);
-  // 循环范围与随机数消耗顺序必须和旧版逐像素 fillRect 完全一致，
-  // 否则整张封面的随机叶子都会重排；越界像素只跳过写入，不跳过取随机数。
+  // 叶团不再是正椭圆：上半收成叶尖（水滴形）、光从左上打进来，
+  // 明暗交界用棋盘抖动过渡，边缘毛边只留尖角方向，少一点噪点感。
   for (let y = y0; y <= ry; y++) {
     const py = cy + y;
     const inRow = py >= 0 && py < H;
     const row = py * W;
+    const taper = y < 0 ? 1 + (y / ry) * .38 : 1 - (y / ry) * .12;
     for (let x = x0; x <= rx; x++) {
-      const d = (x * x) / (rx * rx) + (y * y) / (ry * ry);
+      const d = (x * x) / (rx * rx * taper * taper) + (y * y) / (ry * ry);
       if (d > 1) continue;
-      if (d > .55 && R() < .32) continue;       // 毛边
-      if (R() < .07) continue;
+      if (d > .62 && R() < .26) continue;       // 毛边（比旧版收敛）
+      if (R() < .05) continue;
       let s = shade;
-      if (y < -ry * .3 && d > .18 && R() < .8) s -= 1;  // 上沿受光
-      if (y > ry * .3) s += 1;                   // 下沿背光
+      const lit = (-y / ry) * .65 + (-x / rx) * .35;   // 左上受光
+      if (lit > .34 && d > .14 && R() < .85) s -= 1;
+      else if (lit > .1 && ((x + y) & 1) === 0) s -= 1; // 抖动过渡带
+      if (y > ry * .34) s += 1;                   // 下沿背光
+      if (d > .86 && lit < -.2) s += 1;           // 右下轮廓压暗，团块更立体
       s = Math.max(0, Math.min(n - 1, s));
       const px = cx + x;
       if (inRow && px >= 0 && px < W) buf[row + px] = pal32[s];
@@ -244,13 +261,14 @@ function leafClusterPx(buf, W, H, cx, cy, r, pal32, shade, R) {
 function decorateLeaves(ctx, theme, R, W, H) {
   const motif = theme.motif;
   const shapes = {
-    petal: { rows: ['..a..', '.aba.', 'abbba', '.aba.', '..a..'], n: 70, size: 1 },
-    ginkgo: { rows: ['..aa..', '.abba.', 'abbbba', 'abbbba', '.abba.', '...c..'], n: 54, size: 1 },
-    maple: { rows: ['...a...', '..aba..', 'aabbbaa', '.abbba.', '..aba..', '.ab.ba.', '..a.a..'], n: 46, size: 1 },
-    leaf: { rows: ['..aa..', '.abba.', 'abbbba', '.abba.', '..cc..'], n: 40, size: 1 },
+    // a=受光面 b=主体 c=叶柄 d=叶脉（暗一档）；轮廓带尖/缺口，不再是圆团
+    petal: { rows: ['.a.a.', 'ababa', 'abbba', '.bdb.', '..c..'], n: 70, size: 1 },
+    ginkgo: { rows: ['.aa..aa.', 'abba.bba', 'abbbdbba', '.abbbba.', '..bbbb..', '...cc...'], n: 54, size: 1 },
+    maple: { rows: ['...a...', 'a..b..a', '.abbba.', 'aabdbba', '.abbba.', '..bdb..', '...c...'], n: 46, size: 1 },
+    leaf: { rows: ['......aa', '....abba', '...abbdb', '..abbdb.', '.abbdba.', 'abbdba..', 'cb......'], n: 22, size: 1 },
   };
   const sh = shapes[motif] || shapes.leaf;
-  const cols = { a: theme.accents[0], b: theme.accents[1], c: theme.accents[2] };
+  const cols = { a: theme.accents[0], b: theme.accents[1], c: theme.accents[2], d: theme.paper.ink };
   for (let k = 0; k < sh.n; k++) {
     const cx = Math.floor(R() * W), cy = Math.floor(R() * H);
     const sc = R() < .5 ? 1 : 2;
@@ -262,6 +280,7 @@ function decorateLeaves(ctx, theme, R, W, H) {
       for (let c = 0; c < row.length; c++) {
         const ch = row[flip ? row.length - 1 - c : c];
         if (ch === '.') continue;
+        ctx.globalAlpha = ch === 'd' ? alpha * .5 : alpha;   // 叶脉淡一档，不抢主体
         ctx.fillStyle = cols[ch] || cols.b;
         ctx.fillRect(cx + c * sc, cy + r * sc, sc, sc);
       }
@@ -283,7 +302,7 @@ function paintSnow(ctx, theme, R, W, H) {
   for (let y = 0; y < H; y++) {
     for (let x = 0; x < W; x++) {
       const v = y / H, u = x / W;
-      let val = .97 - v * .12 + (sample(nz, u * .6, v * .6) - .5) * .06;
+      let val = .995 - v * .3 + (sample(nz, u * .6, v * .6) - .5) * .06;
       const glow = Math.max(0, 1 - Math.hypot((u - .3) * 1.4, (v - .22) * 1.3) / .5);
       val += glow * .03;
       let f = clamp(1 - val) * (P.length - 1);
@@ -945,11 +964,12 @@ function pxCell(ctx, x, y, c, s = 2) {
   ctx.fillRect(Math.round(x) * s, Math.round(y) * s, s, s);
 }
 
-const LEAF_SMALL = ['..aa..', '.abba.', 'abbbba', '.abba.', '..cc..'];
-const LEAF_BIG = ['.aaa...', 'aabbaa.', 'abbbbba', 'abbbbba', '.abbba.', '..ccc..'];
-const GINKGO = ['..aa..', '.abba.', 'abbbba', 'abbbba', '.abba.', '...c..'];
-const MAPLE = ['...a...', '..aba..', 'aabbbaa', '.abbba.', '..aba..', '.ab.ba.', '..a.a..'];
-const FLOWER = ['..a..', '.aba.', 'abcba', '.aba.', '..a..'];
+/* d=叶脉：沿主脉暗一档，叶子从色块变成有方向的叶形 */
+const LEAF_SMALL = ['....aa', '..abba', '.abbdb', 'abbdb.', 'bdba..', 'cb....'];
+const LEAF_BIG = ['.....aa.', '...aabba', '..abbdbb', '.abbdba.', 'abbdba..', 'bdba....', 'cb......'];
+const GINKGO = ['.aa..aa.', 'abba.bba', 'abbbdbba', '.abbbba.', '..bbbb..', '...cc...'];
+const MAPLE = ['...a...', 'a..b..a', '.abbba.', 'aabdbba', '.abbba.', '..bdb..', '...c...'];
+const FLOWER = ['.a.a.', 'ababa', 'abbba', '.bdb.', '..c..'];
 
 function stamp(ctx, rows, x, y, c, ink, R, scale) {
   const flip = R && R() < .5;
@@ -957,7 +977,9 @@ function stamp(ctx, rows, x, y, c, ink, R, scale) {
     for (let q = 0; q < rows[r].length; q++) {
       const ch = rows[r][flip ? rows[r].length - 1 - q : q];
       if (ch === '.') continue;
-      const col = ch === 'c' ? (ink ? rgba(ink, .8) : c) : ch === 'b' ? c : shadeOf(c, .25);
+      const col = ch === 'c' ? (ink ? rgba(ink, .8) : c)
+        : ch === 'd' ? (ink ? rgba(ink, .45) : shadeOf(c, -.1))
+        : ch === 'b' ? c : shadeOf(c, .25);
       pxCell(ctx, x + q * scale, y + r * scale, col, 2);
     }
   }

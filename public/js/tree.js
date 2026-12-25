@@ -58,13 +58,14 @@ function rng(seed) {
   };
 }
 
+/* 五档强垂直渐变：顶档近白高光、中档鲜亮、底档压深，各主题同一明暗逻辑 */
 const TREE_PALETTES = {
-  leaves: ['#e8f3bd', '#b7d98a', '#7fb75e', '#4f8b41', '#2f5f33'],
-  petals: ['#fde3ec', '#f6b6cb', '#e87fa4', '#c04d76', '#8b2c50'],
-  ginkgo: ['#fff6cf', '#f2da8b', '#d9b445', '#b08121', '#7c5915'],
-  maple: ['#ffdcc4', '#f6a97c', '#e26b45', '#b23c25', '#7d2416'],
-  snow: ['#e6f1f5', '#c2dae2', '#93b4c2', '#648799', '#3f5f6f'],
-  wave: ['#ddf1f5', '#a9d3e0', '#74aec4', '#478297', '#2b5b6d'],
+  leaves: ['#e9f4c4', '#aed97e', '#7fbc55', '#47823c', '#21482a'],
+  petals: ['#fff2f6', '#f9c3d5', '#ec87a9', '#bd4a74', '#77203f'],
+  ginkgo: ['#fffbe0', '#f6e19a', '#e2ba45', '#ad7d1d', '#66460f'],
+  maple: ['#ffeee0', '#f9bc8f', '#e87347', '#b23c25', '#661b0f'],
+  snow: ['#ffffff', '#d9eaf1', '#9dbfce', '#5f8296', '#2f4b5a'],
+  wave: ['#f2fcfe', '#bde2ec', '#7ab5c9', '#42809c', '#1f4d63'],
 };
 
 /* ---------- 用户自己的照片：压成一张小调色板 + 色格 ----------
@@ -802,14 +803,50 @@ export class Fx {
       }
     }
 
-    const leafAt = (x, y, t0, depth, spread = 18, size = 0) => {
+    // 叶簇团中心：叶子被吸附向最近的团心，树冠成团、有疏密，不再均匀撒点
+    const clumps = [];
+    for (let i = 0; i < 38; i++) {
+      // 椭圆内均匀分布（拒绝采样），树冠顶部也有团，不只围着枝条
+      let ux = 0, uy = 0;
+      do { ux = R() * 2 - 1; uy = R() * 2 - 1; } while (ux * ux + uy * uy > .82);
+      clumps.push({
+        x: bx + ux * H * .5,
+        y: by - H * .6 + uy * H * .4,
+        r: H * (.09 + R() * .09),
+      });
+    }
+    const leafAt = (x, y, t0, depth, spread = 18, size = 0, allowOut = false) => {
       const cx = bx, cy = by - H * .6;
+      // 向最近团心吸附（只吸一部分，保留枝条走向），团间自然留空隙
+      let best = null, bd = 1e9;
+      for (const c of clumps) {
+        const d = (x - c.x) * (x - c.x) + (y - c.y) * (y - c.y);
+        if (d < bd) { bd = d; best = c; }
+      }
+      if (best && bd < best.r * best.r * 2.6) {
+        const pull = .24 * (1 - Math.sqrt(bd) / (best.r * 1.62));
+        x += (best.x - x) * pull; y += (best.y - y) * pull;
+      }
       const dx = (x - cx) / (H * .56), dy = (y - cy) / (H * .46);
-      if (dx * dx + dy * dy > 1) return;
-      const s = size || (R() < .35 ? 1 : 2);
+      if (dx * dx + dy * dy > 1 && !allowOut) return;
+      const rr = Math.sqrt(dx * dx + dy * dy);
+      // 团间空隙噪声：波长约百像素的疏密洞，透出枝条与背景
+      const hole = Math.sin(x * .045 + 1.7) * Math.sin(y * .058 - .6)
+        + .5 * Math.sin(x * .11 - y * .07);
+      if (!allowOut && hole > .98 && R() < .45) return;
+      // 边缘叶更小更疏、内层叶大，轮廓不结成矩形团块
+      let s = size || (R() < .35 ? 1 : 2);
+      if (rr > .82 && R() < .65) s = 1;
+      else if (rr < .45 && R() < .22) s = Math.min(3, s + 1);
       const hgt = clamp((y - (by - H * .92)) / (H * .92));
-      const shade = clamp(Math.round(hgt * 3.4 + R() * 1.1 - .5), 0, 4);
+      // 强垂直渐变：顶近白高光→中鲜亮→底深色；左上光只做小幅修正
+      const shade = clamp(Math.round(Math.pow(hgt, .85) * 4.7 + dx * .55 + (R() - .5) * .9 - .25), 0, 4);
       const front = R() < .18;
+      // 叶朝向：大致沿树冠中心向外，四种模板量化，绘制时不再全是方块
+      const ang = Math.atan2(dy, dx) + (R() - .5) * .7;
+      const dir = ((Math.round(ang / (Math.PI / 2)) % 4) + 4) % 4;
+      // 上层叶带高光帽（绘制时单独一遍 pal[0] 顶条）；照片模式不套主题色
+      const cap = !field && shade <= 1 && hgt < .38 && R() < (theme.id === 'snow' ? .42 : .3);
       // 前层叶子比后层晚一点冒出，弹一下带轻微过冲；频率/相位各自独立，摆动才有视差
       leaves.push({
         x: x + (R() - .5) * spread, y: y + (R() - .5) * spread * .8,
@@ -818,7 +855,7 @@ export class Fx {
         // 照片模式的颜色等树冠范围定下来再按位置取（见撒完叶子之后那段）
         c: pal[shade],
         ph: R() * 6.28, amp: .4 + R() * 1.1, freq: .85 + R() * .5,
-        front,
+        front, dir, cap,
       });
     };
 
@@ -893,10 +930,37 @@ export class Fx {
         anchors.push([s.x1 + (s.x2 - s.x1) * i / n, s.y1 + (s.y2 - s.y1) * i / n]);
       }
     }
-    for (let k = 0; k < 2600; k++) {
+    for (let k = 0; k < 2200; k++) {
       const a = anchors[Math.floor(R() * anchors.length)];
-      const ang = R() * 6.283, rr = Math.pow(R(), 1.35) * 30;
+      const ang = R() * 6.283, rr = Math.pow(R(), 1.35) * 32;
       leafAt(a[0] + Math.cos(ang) * rr, a[1] + Math.sin(ang) * rr * .85, .3 + R() * .62, 2, 5, R() < .62 ? 2 : 3);
+    }
+    // 团心再补一层密叶，团块更蓬松饱满
+    for (const c of clumps) {
+      const n = 52 + Math.floor(R() * 36);
+      for (let k = 0; k < n; k++) {
+        const ang = R() * 6.283, rr = Math.sqrt(R()) * c.r;
+        leafAt(c.x + Math.cos(ang) * rr, c.y + Math.sin(ang) * rr * .85, .35 + R() * .6, 2, 4, R() < .45 ? 2 : 3);
+      }
+    }
+    // 边缘碎叶：椭圆外一圈散落小叶，轮廓不结硬边
+    for (let k = 0; k < 220; k++) {
+      const ang = R() * 6.283, rr = 1 + Math.pow(R(), 1.6) * .13;
+      leafAt(bx + Math.cos(ang) * rr * H * .56, by - H * .6 + Math.sin(ang) * rr * H * .46,
+        .45 + R() * .5, 1, 3, 1, true);
+    }
+    // 树下草叶：贴地一簇碎叶，颜色按离树干远近由深到亮（照片模式跳过）
+    if (!field) {
+      for (let k = 0; k < 160; k++) {
+        const gx = bx + (R() - .5) * H * 1.05;
+        const gy = by + 2 - Math.pow(R(), 1.8) * 9;
+        const shade = clamp(Math.round(1 + Math.abs(gx - bx) / (H * .5) * 1.6 + (R() - .5) * 1.4), 0, 4);
+        leaves.push({
+          x: gx, y: gy, t: .8 + R() * .18, s: 1, dur: .15 + R() * .08,
+          c: pal[shade], ph: R() * 6.28, amp: .3 + R() * .6, freq: .85 + R() * .5,
+          front: false, dir: Math.floor(R() * 4), cap: false,
+        });
+      }
     }
 
     // 叶子撒完了，树冠的真实范围也就定了：把照片按这个范围铺上去，
@@ -1239,7 +1303,27 @@ export class Fx {
         const x = Math.round(l.x + Math.sin(T * 1.1 * fr + l.ph) * amp * sway);
         const y = Math.round(l.y + Math.cos(T * .8 * fr + l.ph) * amp * .6 * bob);
         l._x = x; l._y = y; l._s = s;
-        c2.fillRect(x, y, s * 2, s * 2);
+        // 叶形模板（两块拼斜叶/横叶，朝向各异）：打破均匀方块感，仍是分桶 fillRect
+        if (s <= 1) {
+          // 小叶：2x2 缺一角，缺角方向随 dir 转
+          c2.fillRect(x, y, 2, 1);
+          c2.fillRect(l.dir % 2 ? x : x + 1, y + 1, 1, 1);
+        } else {
+          const w2 = Math.round(s * 2.7), h2 = Math.max(2, w2 - 2);
+          if (l.dir === 0) {          // 向右斜叶 /
+            c2.fillRect(x, y + 2, w2 - 2, h2 - 2);
+            c2.fillRect(x + w2 - 3, y, 3, 3);
+          } else if (l.dir === 2) {   // 向左斜叶 \
+            c2.fillRect(x + 2, y + 2, w2 - 2, h2 - 2);
+            c2.fillRect(x, y, 3, 3);
+          } else if (l.dir === 1) {   // 向下垂叶
+            c2.fillRect(x + 1, y, w2 - 2, 2);
+            c2.fillRect(x, y + 2, w2, h2 - 2);
+          } else {                    // 向上叶尖
+            c2.fillRect(x + 1, y, 2, 2);
+            c2.fillRect(x, y + 2, w2, h2 - 2);
+          }
+        }
       }
     }
     for (const b of sc.buckets) {
@@ -1247,7 +1331,24 @@ export class Fx {
       const c2 = b.front && this.fctx ? this.fctx : ctx;
       c2.fillStyle = sc.shadow;
       for (const l of b.list) {
-        if (l._s > 1) c2.fillRect(l._x, l._y + l._s * 2 - 2, l._s * 2, 2);
+        if (l._s > 1) c2.fillRect(l._x + 1, l._y + l._s * 2 - 3, l._s * 2 - 2, 1);
+      }
+    }
+    // 雪光帽：上层叶顶一条最浅色，雪林有积雪反光感（单色一遍）
+    {
+      let any = false;
+      for (const b of sc.buckets) for (const l of b.list) if (l.cap && l._s) { any = true; break; }
+      if (any) {
+        for (const frontPass of [false, true]) {
+          const c2 = frontPass && this.fctx ? this.fctx : ctx;
+          c2.fillStyle = sc.pal[0];
+          for (const b of sc.buckets) {
+            if (!!b.front !== frontPass) continue;
+            for (const l of b.list) {
+              if (l.cap && l._s) c2.fillRect(l._x, l._y, Math.max(2, l._s * 2 - 2), 1);
+            }
+          }
+        }
       }
     }
 
