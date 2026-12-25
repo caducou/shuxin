@@ -4,24 +4,24 @@
    预缓存只放首屏必需且带版本号的资源：单个失败不拖垮整次安装，
    也不再预缓存页面 og 图等非首屏大图；匹配严格带上 ?v=，避免 immutable 旧缓存串版本。 */
 
-const CACHE = 'shuxin-v45';
+const CACHE = 'shuxin-v46';
 const MARKER = './__precache-complete-v41';
 const PRECACHE = [
   './',
   './index.html',
   './privacy.html',
-  './style.css?v=60',
-  './js/app.js?v=60',
-  './js/art.js?v=60',
-  './js/tree.js?v=60',
-  './js/boot.js?v=60',
-  './js/boot-legacy.js?v=60',
-  './js/i18n.js?v=60',
-  './js/ui.js?v=60',
-  './js/telemetry.js?v=60',
-  './js/turnstile.js?v=60',
-  './js/qr.js?v=60',
-  './fonts/fusion-pixel-12-hans.woff2?v=60',
+  './style.css?v=61',
+  './js/app.js?v=61',
+  './js/art.js?v=61',
+  './js/tree.js?v=61',
+  './js/boot.js?v=61',
+  './js/boot-legacy.js?v=61',
+  './js/i18n.js?v=61',
+  './js/ui.js?v=61',
+  './js/telemetry.js?v=61',
+  './js/turnstile.js?v=61',
+  './js/qr.js?v=61',
+  './fonts/fusion-pixel-12-hans.woff2?v=61',
   './manifest.webmanifest',
   './icon-180.png',
   './icon-192.png',

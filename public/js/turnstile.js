@@ -1,7 +1,7 @@
 /* 见信如树 — 人机验证（Cloudflare Turnstile）流程（从 app.js 拆出）
    生成链接前先弹一张小卡片确认是不是机器人；token 由服务端用 siteverify 校验，
    没通过不会创建信件。站点未配置 Turnstile 时 /api/config 返回 null，流程直接跳过。 */
-import { t } from './i18n.js?v=60';
+import { t } from './i18n.js?v=61';
 
 const TURNSTILE_SRC = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit&hl=zh-cn';
 // 验证通过后先让用户看到“验证通过”的反馈，短暂停留再生成链接；

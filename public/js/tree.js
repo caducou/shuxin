@@ -68,6 +68,53 @@ const TREE_PALETTES = {
   wave: ['#f2fcfe', '#bde2ec', '#7ab5c9', '#42809c', '#1f4d63'],
 };
 
+/* 树冠与碎叶堆共用同一套叶子参数：下一幕树上什么样，碎叶堆就什么样。
+   hgt 0=顶 1=底，dx -1..1 左到右，noise 为 -0.45..0.45 的明暗抖动。 */
+function leafShade(hgt, dx, noise) {
+  return clamp(Math.round(Math.pow(clamp(hgt), .85) * 4.7 + dx * .55 + noise - .25), 0, 4);
+}
+function leafDir(dx, dy, noise) {
+  const ang = Math.atan2(dy, dx) + noise;
+  return ((Math.round(ang / (Math.PI / 2)) % 4) + 4) % 4;
+}
+function leafSize(rr, rand, size = 0) {
+  let s = size || (rand < .35 ? 1 : 2);
+  if (rr > .82 && rand < .65) s = 1;
+  else if (rr < .45 && rand < .22) s = Math.min(3, s + 1);
+  return s;
+}
+function leafCap(themeId, shade, hgt, rand) {
+  return shade <= 1 && hgt < .38 && rand < (themeId === 'snow' ? .42 : .3);
+}
+/* 叶形模板（两块拼斜叶/垂叶/上尖叶，小叶 2x2 缺一角）：树冠与碎叶堆同一绘制，
+   scale 只放大碎叶堆的碎片尺寸，模板比例不变。 */
+function drawLeaf(ctx, x, y, s, dir, scale = 1) {
+  if (s <= 1) {
+    const u = Math.max(1, Math.round(scale));
+    ctx.fillRect(x, y, 2 * u, u);
+    ctx.fillRect(dir % 2 ? x : x + u, y + u, u, u);
+    return;
+  }
+  const w2 = Math.round(s * 2.7 * scale), h2 = Math.max(2, w2 - Math.round(2 * scale));
+  const a = Math.round(2 * scale), b = Math.round(3 * scale);
+  if (dir === 0) {          // 向右斜叶 /
+    ctx.fillRect(x, y + a, w2 - a, h2 - a);
+    ctx.fillRect(x + w2 - b, y, b, b);
+  } else if (dir === 2) {   // 向左斜叶 \
+    ctx.fillRect(x + a, y + a, w2 - a, h2 - a);
+    ctx.fillRect(x, y, b, b);
+  } else if (dir === 1) {   // 向下垂叶
+    ctx.fillRect(x + Math.round(scale), y, w2 - a, a);
+    ctx.fillRect(x, y + a, w2, h2 - a);
+  } else {                  // 向上叶尖
+    ctx.fillRect(x + Math.round(scale), y, a, a);
+    ctx.fillRect(x, y + a, w2, h2 - a);
+  }
+}
+function drawLeafCap(ctx, x, y, s, scale = 1) {
+  ctx.fillRect(x, y, Math.max(2, Math.round((s * 2 - 2) * scale)), Math.max(1, Math.round(scale)));
+}
+
 /* ---------- 用户自己的照片：压成一张小调色板 + 色格 ----------
    树上长的叶子不再用主题色，而是直接从这张图的像素里取色：
    树冠于是成了照片的像素拼贴，远看仍认得出画的是什么。 */
@@ -502,6 +549,37 @@ export class Fx {
       const j = .86 + R() * .24;
       cap[i] = Math.abs(u) >= 1 ? groundY : Math.round(groundY - maxH * Math.pow(1 - u * u, .62) * j);
     }
+    // 边缘碎叶：沿丘脚散落的装饰小叶（不参与物理），种子固定不闪烁；
+    // 颜色按主题色板由亮到深，越靠外越碎越淡，像参考图堆边散开的细叶
+    // 叶簇团中心：与树冠同法（椭圆内均匀分布），碎叶按最近团心共享明暗成团
+    const clumps = [];
+    for (let i = 0; i < 38; i++) {
+      let ux = 0, uy = 0;
+      do { ux = R() * 2 - 1; uy = R() * 2 - 1; } while (ux * ux + uy * uy > .82);
+      clumps.push({
+        x: cx + ux * halfW,
+        y: groundY - maxH / 2 + uy * maxH / 2,
+        r: halfW * (.09 + R() * .09),
+        noise: (R() - .5) * .9,
+      });
+    }
+    const flecks = [];
+    const pal = TREE_PALETTES[theme && theme.id] || TREE_PALETTES.leaves;
+    for (let i = 0; i < 90; i++) {
+      const side = R() < .5 ? -1 : 1;
+      const d = Math.pow(R(), 1.6);
+      const fx = cx + side * halfW * (.72 + d * .85);
+      const fy = groundY - R() * maxH * .30 * (1 - d) - 1;
+      const hgt = clamp((fy - (groundY - maxH)) / Math.max(1, maxH));
+      const shade = leafShade(hgt, (fx - cx) / halfW, (R() - .5) * .9);
+      flecks.push({
+        x: fx, y: fy,
+        s: leafSize(1 + d * .5, R(), 1),
+        dir: leafDir((fx - cx) / halfW, (fy - (groundY - maxH / 2)) / Math.max(1, maxH / 2), (R() - .5) * .7),
+        c: pal[shade],
+        cap: leafCap(theme && theme.id, shade, hgt, R()),
+      });
+    }
     this.heapInfo = {
       cx, groundY, cardW, cardH, cy, mh, slitY,
       binW, bins, cap, maxH, halfW,
@@ -509,6 +587,8 @@ export class Fx {
       heap: new Float32Array(bins).fill(groundY),
       resting: 0,
       theme,
+      clumps,
+      flecks,
     };
 
     this.mode = 'shred';
@@ -622,6 +702,82 @@ export class Fx {
     ctx.beginPath(); ctx.arc(lx - lr * .3, ly - lr * .34, lr * .3, 0, 7); ctx.fill();
 
     ctx.restore();
+  }
+
+  /* 碎叶落定样式：与下一幕树冠完全同一套——团块共享明暗、强垂直渐变
+     （顶近白高光→底深色）、左上光修正、叶朝向沿堆心向外、大小层次、
+     上层高光帽。落定时算一次存 s.leaf，绘制走 drawLeaf 同一模板。 */
+  heapLeafStyle(s) {
+    const h = this.heapInfo;
+    if (!h) return null;
+    const pal = TREE_PALETTES[h.theme && h.theme.id] || TREE_PALETTES.leaves;
+    const cy = h.groundY - h.maxH / 2;
+    const dx = (s.x - h.cx) / h.halfW, dy = (s.y - cy) / Math.max(1, h.maxH / 2);
+    const rr = Math.sqrt(dx * dx + dy * dy);
+    const hgt = clamp((s.y - (h.groundY - h.maxH)) / Math.max(1, h.maxH));
+    // 最近团心的噪声：同团碎叶同档明暗，堆面成团（树冠靠吸附成团，堆里靠共享明暗）
+    let noise = (s.seed - .5) * .9, bd = 1e18;
+    for (const c of h.clumps || []) {
+      const d = (s.x - c.x) * (s.x - c.x) + (s.y - c.y) * (s.y - c.y);
+      if (d < bd) { bd = d; noise = c.noise * .7 + (s.seed - .5) * .27; }
+    }
+    const shade = leafShade(hgt, dx, noise);
+    return {
+      s: leafSize(rr, s.seed),
+      dir: leafDir(dx, dy, (s.seed - .5) * .7),
+      cap: leafCap(h.theme && h.theme.id, shade, hgt, (s.seed * 7.13) % 1),
+      c: pal[shade],
+      pal0: pal[0],
+      // 碎片本身比树冠叶大：同一模板等比放大，堆面不露洞
+      scale: Math.max(1.9, s.sz / 3.4),
+    };
+  }
+
+  /* 丘脚边缘碎叶（装饰层）：小叶块 + 偶发高光点 */
+  drawFlecks(ctx) {
+    const h = this.heapInfo;
+    if (!h || !h.flecks) return;
+    const pal = TREE_PALETTES[h.theme && h.theme.id] || TREE_PALETTES.leaves;
+    for (const f of h.flecks) {
+      ctx.fillStyle = f.c;
+      drawLeaf(ctx, Math.round(f.x), Math.round(f.y), f.s, f.dir, 2.4);
+    }
+    ctx.fillStyle = pal[0];
+    for (const f of h.flecks) {
+      if (f.cap) drawLeafCap(ctx, Math.round(f.x), Math.round(f.y), f.s, 2.4);
+    }
+  }
+
+  /* 碎叶堆叶子三遍绘制，与树冠一致：主体 → 底部阴影条 → pal[0] 高光帽。
+     pick 决定画哪些碎片（碎纸阶段 heap / 长树阶段 heap+ground+vanish）。 */
+  drawHeapLeaves(ctx, pick, posOf) {
+    const list = [];
+    for (const s of this.shards || []) {
+      if (!pick(s) || !s.leaf) continue;
+      const p = posOf ? posOf(s) : s;
+      if (!p || p.alpha <= .01) continue;
+      list.push({ s, x: Math.round(p.x), y: Math.round(p.y), alpha: p.alpha == null ? 1 : p.alpha });
+    }
+    for (const it of list) {
+      ctx.globalAlpha = it.alpha;
+      ctx.fillStyle = it.s.leaf.c;
+      drawLeaf(ctx, it.x, it.y, it.s.leaf.s, it.s.leaf.dir, it.s.leaf.scale);
+    }
+    ctx.fillStyle = 'rgba(20,26,20,.28)';
+    for (const it of list) {
+      if (it.s.leaf.s <= 1) continue;
+      ctx.globalAlpha = it.alpha;
+      const sc = it.s.leaf.scale;
+      ctx.fillRect(it.x + Math.round(sc), it.y + Math.round((it.s.leaf.s * 2 - 3) * sc),
+        Math.max(1, Math.round((it.s.leaf.s * 2 - 2) * sc)), Math.max(1, Math.round(sc)));
+    }
+    for (const it of list) {
+      if (!it.s.leaf.cap) continue;
+      ctx.globalAlpha = it.alpha;
+      ctx.fillStyle = it.s.leaf.pal0;
+      drawLeafCap(ctx, it.x, it.y, it.s.leaf.s, it.s.leaf.scale);
+    }
+    ctx.globalAlpha = 1;
   }
 
   drawShred(now, ctx) {
@@ -740,20 +896,18 @@ export class Fx {
             const side = s.x >= h.cx ? 1 : -1;
             s.x = h.cx + side * (h.halfW + (0.1 + s.seed * .55) * h.cardW * .22);
           }
+          s.leaf = this.heapLeafStyle(s);
+          s.heapColor = s.leaf ? s.leaf.c : s.color;
         }
       }
       if (s.life === 'heap') resting++;
     }
     h.resting = resting;
 
-    // 落定的碎片与正在下落的碎片
-    for (let i = 0; i < this.shards.length; i++) {
-      const s = this.shards[i];
-      if (s.life !== 'heap') continue;
-      const sz = Math.round(s.sz);
-      ctx.fillStyle = s.color;
-      ctx.fillRect(Math.round(s.x - sz / 2), Math.round(s.y - sz / 2), sz, sz);
-    }
+    // 丘脚边缘碎叶先垫底
+    this.drawFlecks(ctx);
+    // 落定的碎片：与树冠同一叶形模板/阴影条/高光帽（drawLeaf 共用）
+    this.drawHeapLeaves(ctx, s => s.life === 'heap');
     for (let i = 0; i < this.shards.length; i++) {
       const s = this.shards[i];
       if (s.life !== 'falling') continue;
@@ -834,19 +988,14 @@ export class Fx {
       const hole = Math.sin(x * .045 + 1.7) * Math.sin(y * .058 - .6)
         + .5 * Math.sin(x * .11 - y * .07);
       if (!allowOut && hole > .98 && R() < .45) return;
-      // 边缘叶更小更疏、内层叶大，轮廓不结成矩形团块
-      let s = size || (R() < .35 ? 1 : 2);
-      if (rr > .82 && R() < .65) s = 1;
-      else if (rr < .45 && R() < .22) s = Math.min(3, s + 1);
+      // 大小层次/强垂直渐变/叶朝向/高光帽：与碎叶堆共用同一套参数
+      const s = leafSize(rr, R(), size);
       const hgt = clamp((y - (by - H * .92)) / (H * .92));
-      // 强垂直渐变：顶近白高光→中鲜亮→底深色；左上光只做小幅修正
-      const shade = clamp(Math.round(Math.pow(hgt, .85) * 4.7 + dx * .55 + (R() - .5) * .9 - .25), 0, 4);
+      const shade = leafShade(hgt, dx, (R() - .5) * .9);
       const front = R() < .18;
-      // 叶朝向：大致沿树冠中心向外，四种模板量化，绘制时不再全是方块
-      const ang = Math.atan2(dy, dx) + (R() - .5) * .7;
-      const dir = ((Math.round(ang / (Math.PI / 2)) % 4) + 4) % 4;
-      // 上层叶带高光帽（绘制时单独一遍 pal[0] 顶条）；照片模式不套主题色
-      const cap = !field && shade <= 1 && hgt < .38 && R() < (theme.id === 'snow' ? .42 : .3);
+      const dir = leafDir(dx, dy, (R() - .5) * .7);
+      // 照片模式不套主题色，也就没有高光帽
+      const cap = !field && leafCap(theme.id, shade, hgt, R());
       // 前层叶子比后层晚一点冒出，弹一下带轻微过冲；频率/相位各自独立，摆动才有视差
       leaves.push({
         x: x + (R() - .5) * spread, y: y + (R() - .5) * spread * .8,
@@ -1018,7 +1167,7 @@ export class Fx {
           delay, dur,
           cx: s.x + (l.x - s.x) * .36 + (R() - .5) * 110,
           cy: Math.min(s.y, l.y) - 40 - R() * 90,
-          c0: rgbOf(s.color),
+          c0: rgbOf(s.heapColor || s.color),
           c1: rgbOf(l.c),
           s1: l.s * 2,
           ph: R() * 6.28,
@@ -1303,27 +1452,7 @@ export class Fx {
         const x = Math.round(l.x + Math.sin(T * 1.1 * fr + l.ph) * amp * sway);
         const y = Math.round(l.y + Math.cos(T * .8 * fr + l.ph) * amp * .6 * bob);
         l._x = x; l._y = y; l._s = s;
-        // 叶形模板（两块拼斜叶/横叶，朝向各异）：打破均匀方块感，仍是分桶 fillRect
-        if (s <= 1) {
-          // 小叶：2x2 缺一角，缺角方向随 dir 转
-          c2.fillRect(x, y, 2, 1);
-          c2.fillRect(l.dir % 2 ? x : x + 1, y + 1, 1, 1);
-        } else {
-          const w2 = Math.round(s * 2.7), h2 = Math.max(2, w2 - 2);
-          if (l.dir === 0) {          // 向右斜叶 /
-            c2.fillRect(x, y + 2, w2 - 2, h2 - 2);
-            c2.fillRect(x + w2 - 3, y, 3, 3);
-          } else if (l.dir === 2) {   // 向左斜叶 \
-            c2.fillRect(x + 2, y + 2, w2 - 2, h2 - 2);
-            c2.fillRect(x, y, 3, 3);
-          } else if (l.dir === 1) {   // 向下垂叶
-            c2.fillRect(x + 1, y, w2 - 2, 2);
-            c2.fillRect(x, y + 2, w2, h2 - 2);
-          } else {                    // 向上叶尖
-            c2.fillRect(x + 1, y, 2, 2);
-            c2.fillRect(x, y + 2, w2, h2 - 2);
-          }
-        }
+        drawLeaf(c2, x, y, s, l.dir);
       }
     }
     for (const b of sc.buckets) {
@@ -1345,7 +1474,7 @@ export class Fx {
           for (const b of sc.buckets) {
             if (!!b.front !== frontPass) continue;
             for (const l of b.list) {
-              if (l.cap && l._s) c2.fillRect(l._x, l._y, Math.max(2, l._s * 2 - 2), 1);
+              if (l.cap && l._s) drawLeafCap(c2, l._x, l._y, l._s);
             }
           }
         }
@@ -1426,11 +1555,13 @@ export class Fx {
   drawHeapShards(now, ctx, t) {
     const shards = this.shards;
     if (!shards) return;
+    this.drawFlecks(ctx);
+    const pos = new Map();
     for (let i = 0; i < shards.length; i++) {
       const s = shards[i];
       if (s.life === 'canopy' || s.life === 'gone' || s.life === 'queued' || s.life === 'falling') continue;
       let x = s.x, y = s.y, sz = s.sz, alpha = 1;
-      let col = s.color;
+      let col = s.heapColor || s.color;
 
       if (s.life === 'flying') {
         const f = s.fly;
@@ -1472,11 +1603,11 @@ export class Fx {
         }
       }
       if (alpha <= .01 || sz <= .4) continue;
-      ctx.globalAlpha = alpha;
-      ctx.fillStyle = col;
-      ctx.fillRect(Math.round(x - sz / 2), Math.round(y - sz / 2), Math.max(1, Math.round(sz)), Math.max(1, Math.round(sz)));
-      ctx.globalAlpha = 1;
+      // 位置居中对齐叶模板左上角；vanish 缩小靠 alpha+位移表达，叶形不变
+      pos.set(s, { x: x - sz / 2, y: y - sz / 2, alpha });
     }
+    // 堆里/落根/淡出的碎叶与树冠同一叶形绘制
+    this.drawHeapLeaves(ctx, s => pos.has(s), s => pos.get(s));
   }
 
   /* 叶子按"颜色 + 大小 + 前后层"分桶：每帧只切十几次画笔，而不是几千次 */
