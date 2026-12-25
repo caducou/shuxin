@@ -8,7 +8,7 @@ async function axeColorContrast(page) {
   return results.violations.map(v => ({ id: v.id, impact: v.impact, nodes: v.nodes.map(n => n.html.slice(0, 160)) }));
 }
 
-test('360px 与 390px：主题色块、工具栏、分享面板不溢出，标签可见', async ({ page }) => {
+test('360px 与 390px：主题色块、工具栏、分享面板不溢出，无可见小字但 aria-label 保留', async ({ page }) => {
   for (const width of [390, 360]) {
     await page.setViewportSize({ width, height: 844 });
     await bootHome(page);
@@ -35,10 +35,7 @@ test('360px 与 390px：主题色块、工具栏、分享面板不溢出，标�
     expect(layout.bad, `width=${width} 溢出元素`).toEqual([]);
     expect(layout.gridOverlap, `width=${width} 色块重叠`).toEqual([]);
     expect(layout.names.length).toBe(7);
-    for (const n of layout.names) {
-      expect(n).not.toBe('none');
-      expect(n).not.toBe('normal');
-    }
+    for (const n of layout.names) expect(['none', 'normal']).toContain(n);
   }
 
   await page.setViewportSize({ width: 360, height: 844 });

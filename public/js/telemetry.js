@@ -2,7 +2,7 @@
    只上报短代码计数，不含正文/链接/任何个人信息；最多每 8 秒或页面隐藏时批量上报一次。
    服务端按 IP 限流写入 metric:client:<日期>:<代码>，在后台“运行健康”和总览里展示。
    用途是区分前端资源/字体/接口/计数模块/离线/SW 更新等问题，不作为用户追踪。 */
-import { t } from './i18n.js?v=62';
+import { t } from './i18n.js?v=63';
 
 export function createTelemetry({ toast }) {
   const TEL_KEY = 'shuxin-tel-v1';
