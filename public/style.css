@@ -1,6 +1,6 @@
 @font-face{
   font-family:"Fusion Pixel";
-  src:url("fonts/fusion-pixel-12-hans.woff2?v=71") format("woff2");
+  src:url("fonts/fusion-pixel-12-hans.woff2?v=72") format("woff2");
   font-display:swap;
 }
 
@@ -744,7 +744,7 @@ body::after{
 .share-opts,.share-link{
   width:100%;min-width:0;display:flex;flex-direction:column;align-items:center;gap:10px;
   padding:14px 14px 12px;border-radius:18px;
-  background:rgba(255,255,255,.62);
+  background:rgba(252,252,248,.95);
   -webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px);
   box-shadow:inset 0 0 0 1px rgba(255,255,255,.66),0 10px 30px rgba(30,34,40,.08);
 }
@@ -977,7 +977,7 @@ body::after{
   .share-note{color:rgba(234,232,227,.88);background:rgba(34,37,42,.9);box-shadow:0 4px 14px rgba(0,0,0,.28)}
   .share-note.bad{color:#ffb4a4;background:rgba(62,32,28,.94);box-shadow:0 4px 14px rgba(0,0,0,.3),inset 0 0 0 1px rgba(255,150,130,.25)}
   .by-hand{color:var(--ink);background:rgba(42,45,51,.9);border-color:rgba(255,255,255,.12);box-shadow:0 6px 18px rgba(0,0,0,.3)}
-  .share-opts,.share-link{background:rgba(26,29,34,.84);box-shadow:inset 0 0 0 1px rgba(255,255,255,.09),0 10px 30px rgba(0,0,0,.32)}
+  .share-opts,.share-link{background:rgba(26,29,34,.96);box-shadow:inset 0 0 0 1px rgba(255,255,255,.09),0 10px 30px rgba(0,0,0,.32)}
   .chip{color:rgba(234,232,227,.72);background:rgba(255,255,255,.08);box-shadow:inset 0 0 0 1px rgba(255,255,255,.12)}
   .chip.is-on{color:#1b1d20;background:rgba(234,232,227,.92);box-shadow:0 4px 12px rgba(0,0,0,.3)}
   .pass-toggle{color:rgba(234,232,227,.3)}
@@ -1199,3 +1199,21 @@ body::after{
 @media (max-width:899px){
   .finish{right:auto;left:0}
 }
+
+/* v72: 分享面板不透明、藏滚动条、手机紧凑不压树干 */
+.share{scrollbar-width:none}
+.share::-webkit-scrollbar{display:none}
+.verify-hint{font-size:11px;line-height:1.7;color:var(--ink-soft);text-align:center;max-width:300px;margin:0}
+.verify-hint:empty{display:none}
+.verify-btn.verify-fallback{color:#2e6b47;border:1px solid rgba(46,107,71,.4)}
+.photo-tools{width:min(92vw,360px)}
+.photo-slider span{overflow:hidden;text-overflow:ellipsis}
+@media (max-width:640px){
+  .share{bottom:max(10px,env(safe-area-inset-bottom));gap:8px}
+  .share-opts,.share-link{gap:7px;padding:10px 12px}
+  .share .pill{height:38px}
+  .chip{height:28px}
+}
+@media (prefers-color-scheme:dark){.verify-btn.verify-fallback{color:#86d3a6;border-color:rgba(134,211,166,.45)}}
+/* 计数器弱化：无垫底、小字淡色 */
+.writing .counts{background:transparent;padding:0;opacity:.55;font-size:8.5px}

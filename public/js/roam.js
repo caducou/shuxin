@@ -12,9 +12,9 @@
 import {
   clamp, rng, TREE_PALETTES,
   leafShade, leafDir, leafSize, leafCap, drawLeaf, drawLeafCap,
-} from './tree.js?v=71';
-import { t, setLocale } from './i18n.js?v=71';
-import { createTelemetry } from './telemetry.js?v=71';
+} from './tree.js?v=72';
+import { t, setLocale } from './i18n.js?v=72';
+import { createTelemetry } from './telemetry.js?v=72';
 const { reportClientError } = createTelemetry({ toast: () => {} });
 
 // 漫游文案走 i18n 词条；默认中文，仅当用户显式存了语言偏好才切换
@@ -631,8 +631,9 @@ function pickTree(px, py) {
     if (!tree.letter || !tree.screen) continue;
     const s = tree.screen;
     const inEnv = s.env && Math.hypot(px - s.env.x, py - s.env.y) <= s.env.r + 8;
-    const inTree = px >= s.x + s.w * .14 && px <= s.x + s.w * .86 &&
-      py >= s.y && py <= s.groundY;
+    const pad = Math.max(14, s.w * .12);
+    const inTree = px >= s.x - pad && px <= s.x + s.w + pad &&
+      py >= s.y - pad && py <= s.groundY + pad;
     if (!inEnv && !inTree) continue;
     const score = s.rz - (inEnv ? 30 : 0);
     if (score < bestScore) { bestScore = score; best = tree; }

@@ -12,7 +12,7 @@
 <style>
   @font-face{
     font-family:"Fusion Pixel";
-    src:url("/fonts/fusion-pixel-12-hans.woff2?v=71") format("woff2");
+    src:url("/fonts/fusion-pixel-12-hans.woff2?v=72") format("woff2");
     font-display:swap;
   }
   *{box-sizing:border-box}
@@ -155,7 +155,7 @@
 
     <h2>六、基础设施与第三方</h2>
     <p>本站托管在 Cloudflare（Workers、KV、Durable Object 与静态资源），请求会经过 Cloudflare 网络，Cloudflare 可能按其自身政策记录基础访问日志，并可能注入其无 Cookie 的聚合访问统计信标（Cloudflare Web Analytics）；生成链接前的人机验证使用 Cloudflare Turnstile（详见上文“管理员能看到什么”中的说明）。</p>
-    <p>页面顶部“见信如树”右侧的一言短句来自一言开发者中心的公开接口（hitokoto.cn，请求地址 <code>https://v1.hitokoto.cn</code>）：每次打开页面会向该接口请求一次，请求只携带常规 HTTP 头，不包含任何信件内容、姓名或本站身份信息，但一言服务器会像其他网站一样看到你的 IP 地址与浏览器基础信息；成功取到的句子会按日期缓存在当前标签页的 <code>sessionStorage</code> 中，弱网时先用当天缓存句；请求超时、失败或返回为空时，标题旁改用当天缓存句或站内内置的默认句子，不会空着，也不影响使用。除上述 Cloudflare 与一言接口外，本站不接入第三方统计、广告或跟踪脚本，字体、脚本和图片均自托管。除法律要求或必要的安全处置外，不会主动向第三方提供信件内容。</p>
+    <p>页面顶部“见信如树”右侧的短句是站长寄语，只在本站本地轮播，不向第三方请求。除 Cloudflare 外，本站不接入第三方统计、广告或跟踪脚本，字体、脚本和图片均自托管。除法律要求或必要的安全处置外，不会主动向第三方提供信件内容。</p>
 
     <div class="note">如果这份说明有更新，会直接修改本页面并更新顶部日期；继续使用即表示你了解上述数据处理方式。</div>
 

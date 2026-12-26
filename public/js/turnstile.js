@@ -1,15 +1,15 @@
 /* 见信如树 — 人机验证（Cloudflare Turnstile）流程（从 app.js 拆出）
    生成链接前先弹一张小卡片确认是不是机器人；token 由服务端用 siteverify 校验，
    没通过不会创建信件。站点未配置 Turnstile 时 /api/config 返回 null，流程直接跳过。 */
-import { t } from './i18n.js?v=71';
+import { t } from './i18n.js?v=72';
 
 const TURNSTILE_SRC = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit&hl=zh-cn';
 // 验证通过后先让用户看到“验证通过”的反馈，短暂停留再生成链接；
 // 托管模式下 Turnstile 会无感通过，如果立刻关卡片，看起来就像没验证直接生成了。
 const VERIFY_OK_HOLD = 650;
 
-export function createTurnstileVerifier({ els, openModal, closeModal, trapTab, fetchWithTimeout, reportClientError, onVerified }) {
-  const { verifyPanel, verifyTitle, turnstileSlot, verifyOk, verifyErr, verifyCancelBtn, verifyRetryBtn, makeLinkBtn } = els;
+export function createTurnstileVerifier({ els, openModal, closeModal, trapTab, fetchWithTimeout, reportClientError, onVerified, onFallback }) {
+  const { verifyPanel, verifyTitle, turnstileSlot, verifyOk, verifyErr, verifyCancelBtn, verifyRetryBtn, verifyFallbackBtn, verifyHint, makeLinkBtn } = els;
   let siteKey = '';
   let configLoaded = false;
   let configFailed = false;
@@ -20,6 +20,26 @@ export function createTurnstileVerifier({ els, openModal, closeModal, trapTab, f
   let verifySeq = 0;
   let verifyDone = false;
   let verifyCommitTimer = 0;
+  let fallbackTimer = 0;
+  let countdownTimer = 0;
+  const FALLBACK_AFTER = 14000;
+  function stopFallbackClock() { clearTimeout(fallbackTimer); clearInterval(countdownTimer); fallbackTimer = 0; countdownTimer = 0; }
+  function showFallback() {
+    stopFallbackClock();
+    if (verifyHint) verifyHint.textContent = t('verify.fallback_hint');
+    if (verifyFallbackBtn) verifyFallbackBtn.hidden = false;
+  }
+  function startFallbackClock() {
+    stopFallbackClock();
+    if (verifyFallbackBtn) verifyFallbackBtn.hidden = true;
+    let left = Math.round(FALLBACK_AFTER / 1000);
+    if (verifyHint) verifyHint.textContent = t('verify.waiting', { n: left });
+    countdownTimer = setInterval(() => {
+      left--;
+      if (left > 0 && verifyHint && !verifyPanel.hidden) verifyHint.textContent = t('verify.waiting', { n: left });
+    }, 1000);
+    fallbackTimer = setTimeout(() => { if (!verifyPanel.hidden && !verifyDone) showFallback(); }, FALLBACK_AFTER);
+  }
 
   function loadConfig() {
     if (configLoaded) return Promise.resolve(siteKey);
@@ -82,6 +102,7 @@ export function createTurnstileVerifier({ els, openModal, closeModal, trapTab, f
     verifyErr.hidden = !msg;
     verifyErr.textContent = msg || '';
     verifyRetryBtn.hidden = !msg;
+    if (msg) showFallback();
   }
 
   function resetVerifyView() {
@@ -93,10 +114,15 @@ export function createTurnstileVerifier({ els, openModal, closeModal, trapTab, f
     verifyRetryBtn.hidden = true;
     verifyErr.hidden = true;
     verifyErr.textContent = '';
+    if (verifyFallbackBtn) verifyFallbackBtn.hidden = true;
+    if (verifyHint) verifyHint.textContent = '';
   }
 
   function setVerifySuccess() {
-    setVerifyError('');
+    stopFallbackClock();
+    if (verifyHint) verifyHint.textContent = '';
+    if (verifyFallbackBtn) verifyFallbackBtn.hidden = true;
+    verifyErr.hidden = true; verifyErr.textContent = ''; verifyRetryBtn.hidden = true;
     verifyTitle.textContent = t('verify.passed');
     verifyOk.hidden = false;
     verifyRetryBtn.hidden = true;
@@ -106,6 +132,7 @@ export function createTurnstileVerifier({ els, openModal, closeModal, trapTab, f
   }
 
   function cancelVerify() {
+    stopFallbackClock();
     if (verifyPanel.hidden) return;
     verifySeq++;
     verifyDone = true;
@@ -121,6 +148,7 @@ export function createTurnstileVerifier({ els, openModal, closeModal, trapTab, f
     const myRender = ++verifySeq;
     verifyDone = false;
     resetVerifyView();
+    startFallbackClock();
     turnstileSlot.textContent = t('verify.loading');
     loadTurnstile().then(ts => {
       if (verifyPanel.hidden || myRender !== verifySeq) return;
@@ -186,12 +214,21 @@ export function createTurnstileVerifier({ els, openModal, closeModal, trapTab, f
 
   verifyCancelBtn.addEventListener('click', cancelVerify);
   verifyRetryBtn.addEventListener('click', () => {
-    resetVerifyView();
+    // 重试不清空卡片：标题/按钮/提示都留着，只换验证组件
     verifyDone = false;
+    verifyErr.hidden = true; verifyErr.textContent = '';
+    verifyRetryBtn.hidden = false;
+    startFallbackClock();
     if (tsWidget !== null && window.turnstile) {
       try { window.turnstile.reset(tsWidget); return; } catch { /* ignore */ }
     }
     renderVerifyWidget();
+  });
+  if (verifyFallbackBtn) verifyFallbackBtn.addEventListener('click', () => {
+    stopFallbackClock();
+    verifySeq++; verifyDone = true;
+    closeModal(verifyPanel, false);
+    if (onFallback) onFallback(verifyPass);
   });
   verifyPanel.addEventListener('keydown', e => {
     if (e.key === 'Escape') { e.preventDefault(); cancelVerify(); return; }

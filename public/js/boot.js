@@ -40,6 +40,10 @@
         try { localStorage.setItem('shuxin-roam-bubble-seen', '1'); } catch { /* ignore */ }
       };
       roamLink.addEventListener('click', dismiss);
+      ['letter', 'toName', 'fromName'].forEach(function (id) {
+        var el = document.getElementById(id);
+        if (el) el.addEventListener('input', dismiss);
+      });
       bubble.addEventListener('click', dismiss);
       setTimeout(dismiss, 9000);
     }

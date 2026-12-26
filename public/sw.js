@@ -4,24 +4,24 @@
    预缓存只放首页首屏必需且带版本号的资源（漫游页/写信页走运行时缓存，打开过才缓存）：单个失败不拖垮整次安装，
    也不再预缓存页面 og 图等非首屏大图；匹配严格带上 ?v=，避免 immutable 旧缓存串版本。 */
 
-const CACHE = 'shuxin-v56';
+const CACHE = 'shuxin-v57';
 const MARKER = './__precache-complete-v41';
 const PRECACHE = [
   './',
   './index.html',
   './privacy.html',
-  './style.css?v=71',
-  './js/app.js?v=71',
-  './js/art.js?v=71',
-  './js/tree.js?v=71',
-  './js/boot.js?v=71',
-  './js/boot-legacy.js?v=71',
-  './js/i18n.js?v=71',
-  './js/ui.js?v=71',
-  './js/telemetry.js?v=71',
-  './js/turnstile.js?v=71',
-  './js/qr.js?v=71',
-  './fonts/fusion-pixel-12-hans.woff2?v=71',
+  './style.css?v=72',
+  './js/app.js?v=72',
+  './js/art.js?v=72',
+  './js/tree.js?v=72',
+  './js/boot.js?v=72',
+  './js/boot-legacy.js?v=72',
+  './js/i18n.js?v=72',
+  './js/ui.js?v=72',
+  './js/telemetry.js?v=72',
+  './js/turnstile.js?v=72',
+  './js/qr.js?v=72',
+  './fonts/fusion-pixel-12-hans.woff2?v=72',
   './manifest.webmanifest',
   './icon-180.png',
   './icon-192.png',

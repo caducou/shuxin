@@ -246,7 +246,7 @@ npx wrangler kv namespace create LETTERS
 ```bash
 npm ci                 # 按 package-lock.json 安装（wrangler 版本固定为 4.42.0）
 npx wrangler dev       # http://127.0.0.1:8788，KV 用本地模拟，不需要登录
-npm test               # Worker 单测（1061 条断言，含漫游空间公开信/审核/加载占位/草稿/遥测等第二十至二十三轮）…
+npm test               # Worker 单测（1070 条断言，含漫游空间公开信/审核/加载占位/草稿/遥测等第二十至二十三轮）…
 npm run check          # 发版自检：版本号一致性、关键文件、字体体积（≤300KB）、前后端主题清单/文案一致、PWA manifest、SW 预缓存覆盖、安全头（含 COOP）、Wrangler 配置与各轮工程断言
 npm run lint           # ESLint 9：Worker、public/js、Service Worker、E2E 与配置（未使用变量/空 catch/事件名/DOM 竞态等）
 npm run test:e2e       # Playwright（本地自动拉起 Turnstile mock 8788、Worker 8787、Turnstile Worker 8789）

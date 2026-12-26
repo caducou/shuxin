@@ -1,9 +1,9 @@
-import { CARD, byId, paintCover, paintSwatch, paintPaper, pixelatePhoto } from './art.js?v=71';
-import { t } from './i18n.js?v=71';
-import { toast, pop, setStagger, replay } from './ui.js?v=71';
-import { createTelemetry } from './telemetry.js?v=71';
-import { createTurnstileVerifier } from './turnstile.js?v=71';
-import { makeQrSvg } from './qr.js?v=71';
+import { CARD, byId, paintCover, paintSwatch, paintPaper, pixelatePhoto } from './art.js?v=72';
+import { t } from './i18n.js?v=72';
+import { toast, pop, setStagger, replay } from './ui.js?v=72';
+import { createTelemetry } from './telemetry.js?v=72';
+import { createTurnstileVerifier } from './turnstile.js?v=72';
+import { makeQrSvg } from './qr.js?v=72';
 
 const $ = s => document.querySelector(s);
 const app = $('#app');
@@ -28,6 +28,8 @@ const verifyOk = $('#verifyOk');
 const verifyErr = $('#verifyErr');
 const verifyCancelBtn = $('#verifyCancelBtn');
 const verifyRetryBtn = $('#verifyRetryBtn');
+const verifyFallbackBtn = $('#verifyFallbackBtn');
+const verifyHint = $('#verifyHint');
 const shareUrl = $('#shareUrl');
 const shareNote = $('#shareNote');
 const dock = $('#dock');
@@ -68,7 +70,7 @@ const fxQueue = [];
 function ensureFx() {
   if (fxReal) return Promise.resolve(fxReal);
   if (!fxLoading) {
-    fxLoading = import('./tree.js?v=71').then(mod => {
+    fxLoading = import('./tree.js?v=72').then(mod => {
       fxReal = new mod.Fx($('#fx'), $('#fx2'));
       const q = fxQueue.splice(0);
       for (const [name, args] of q) {
@@ -168,7 +170,7 @@ function hasUnsavedWork() {
   if (state.phase === 'tree' || state.phase === 'done') return true;
   // 只有填了实质内容（正文/姓名/照片/分享密码）才算未发送，翻到空白信纸不拦截
   const pass = $('#sharePass') ? $('#sharePass').value.trim() : '';
-  return !!(letter.value.trim() || (toName.textContent || '').trim() || (fromName.textContent || '').trim() || state.photo || pass);
+  return !!(letter.value.trim() || (toName.textContent || '').trim() || (fromName.textContent || '').trim() || pass); // 只换封面照片不算未寄出
 }
 function hasDraftContent() {
   if (state.mode !== 'compose' || state.remote) return false;
@@ -313,10 +315,22 @@ lockPanel.addEventListener('keydown', e => trapTab(lockPanel, e));
 verifier = createTurnstileVerifier({
   els: {
     verifyPanel, verifyTitle, turnstileSlot, verifyOk, verifyErr,
-    verifyCancelBtn, verifyRetryBtn, makeLinkBtn: $('#makeLinkBtn'),
+    verifyCancelBtn, verifyRetryBtn, verifyFallbackBtn, verifyHint, makeLinkBtn: $('#makeLinkBtn'),
   },
   openModal, closeModal, trapTab, fetchWithTimeout, reportClientError,
   onVerified: (pass, token) => generateLink(pass, token),
+  onFallback: pass => {
+    // 验证卡住的退路：无密码直接降级长链接；有密码长链接带不了密码，说明白
+    const btn = $('#makeLinkBtn');
+    if (btn) { btn.disabled = false; btn.textContent = '生成链接'; }
+    if (pass) {
+      shareNote.classList.add('bad');
+      shareNote.textContent = t('verify.fallback_locked');
+      return;
+    }
+    state.remote = null;
+    showLink(makeLink(), null, false, true);
+  },
 });
 
 /* 姓名/正文和前后端同一口径：NFC 规范化、去掉零宽等不可见格式字符，再去首尾空白、折叠空白 */
@@ -685,11 +699,10 @@ letter.addEventListener('paste', e => {
   const start = letter.selectionStart == null ? letter.value.length : letter.selectionStart;
   const end = letter.selectionEnd == null ? start : letter.selectionEnd;
   const baseLen = charCount(letter.value) - charCount(letter.value.slice(start, end));
-  if (baseLen + charCount(text) > MAX_BODY) {
-    warnLimit('letter', '正文最多 ' + MAX_BODY + ' 字，还能再写 ' + Math.max(0, MAX_BODY - baseLen) + ' 字');
-    return;
-  }
-  letter.setRangeText(text, start, end, 'end');
+  const room = Math.max(0, MAX_BODY - baseLen);
+  const clipped = Array.from(text).slice(0, room).join('');
+  if (clipped.length < text.length) warnLimit('letter', '正文最多 ' + MAX_BODY + ' 字，已截取前 ' + room + ' 字');
+  letter.setRangeText(clipped, start, end, 'end');
   syncLetter(true);
   scheduleDraftSave();
 });
@@ -763,11 +776,10 @@ function insertPlainText(el, text) {
     text = text.replace(/[\r\n]+/g, ' ').replace(/\s+/g, ' ');
     const sel = window.getSelection && window.getSelection();
     const selLen = sel && sel.rangeCount && el.contains(sel.anchorNode) ? charCount(sel.toString()) : 0;
-    if (charCount(el.textContent || '') - selLen + charCount(text) > MAX_NAME) {
-      warnLimit(key, label + '最多 ' + MAX_NAME + ' 个字');
-      return;
-    }
-    insertPlainText(el, text);
+    const room = Math.max(0, MAX_NAME - (charCount(el.textContent || '') - selLen));
+    const clipped = Array.from(text).slice(0, room).join('');
+    if (clipped.length < text.length) warnLimit(key, label + '最多 ' + MAX_NAME + ' 个字，已截取');
+    insertPlainText(el, clipped);
     syncName(true);
   });
 });
@@ -2910,7 +2922,7 @@ function randomSeed() {
   } catch { return ((Math.random() * 1000000) | 0) + 1; }
 }
 
-/* 顶部字标右侧的一句一言（hitokoto.cn 公开接口）：纯装饰，请求失败就保持空白，不阻塞启动。
+/* 顶部字标右侧站长寄语（本地轮播，无第三方请求）：纯装饰，不阻塞启动。
    短句放得下就静态显示；超出可用宽度时复制一份首尾相接，匀速向左循环滚动。 */
 let wordmarkQuoteText = '';
 let wordmarkQuoteRaf = 0;
@@ -2957,14 +2969,16 @@ function scheduleFitWordmarkQuote() {
 }
 window.addEventListener('resize', scheduleFitWordmarkQuote);
 
-/* 内置兜底句：外部一言超时、失败或返回空时也有句子可显示，标题区不会空着 */
+/* 站长寄语 */
 const FALLBACK_QUOTES = [
-  '见字如面，纸短情长。',
-  '风从林间来，信往心里去。',
-  '慢慢写，字会自己找到路。',
-  '愿这封信抵达时，你正好有空。',
-  '树在长，话在纸上，都在等你来读。',
-  '把想说的话种下去，等它长出回声。',
+  '有些话当面说不出口，写下来就轻了。',
+  '你只管写，剩下的交给树。',
+  '信寄出去，树就替你记着。',
+  '不用写得很长，三两句就够了。',
+  '愿你想说的话，都有人听见。',
+  '时间会带走很多东西，种下的信会一直等。',
+  '谢谢你走进这片林子。',
+  '每一棵树，都曾是一封没说出口的话。',
 ];
 function localQuote() {
   // 按日期取一句：同一天刷新保持稳定，第二天换一句
@@ -2988,57 +3002,8 @@ function applyWordmarkQuote(raw) {
 function applyFallbackQuote() {
   return applyWordmarkQuote(localQuote());
 }
-/* 今日一言本地缓存：成功拿到的句子按日期存进 sessionStorage，
-   弱网或接口失败时先用同一天的缓存句子，不必每次等外部响应；下一天自动失效。 */
-const QUOTE_CACHE_KEY = 'shuxin-quote-v1';
-function quoteDay() {
-  const d = new Date();
-  return d.getFullYear() + '-' + (d.getMonth() + 1) + '-' + d.getDate();
-}
-function readCachedQuote() {
-  try {
-    const raw = sessionStorage.getItem(QUOTE_CACHE_KEY);
-    if (!raw) return '';
-    const d = JSON.parse(raw);
-    if (!d || d.day !== quoteDay() || typeof d.q !== 'string') return '';
-    const text = normalizeBody(d.q).replace(/\s+/g, ' ').trim();
-    return text.slice(0, 48);
-  } catch { return ''; }
-}
-function cacheQuote(text) {
-  const clean = normalizeBody(text == null ? '' : text).replace(/\s+/g, ' ').trim().slice(0, 48);
-  if (!clean) return;
-  try { sessionStorage.setItem(QUOTE_CACHE_KEY, JSON.stringify({ day: quoteDay(), q: clean })); } catch { /* ignore */ }
-}
-async function loadWordmarkQuote() {
-  const box = document.getElementById('wordmarkQuote');
-  if (!box) return;
-  // 先显示当天缓存（若有），没有再用内置兜底句；都不等外部接口
-  const cached = readCachedQuote();
-  if (!(cached && applyWordmarkQuote(cached))) applyFallbackQuote();
-  if (typeof fetch !== 'function') return;
-  const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
-  const timer = ctrl ? setTimeout(() => { try { ctrl.abort(); } catch { /* ignore */ } }, 6000) : 0;
-  try {
-    const res = await fetch('https://v1.hitokoto.cn/?encode=json&charset=utf-8&max_length=32', {
-      signal: ctrl ? ctrl.signal : undefined,
-      credentials: 'omit',
-      referrerPolicy: 'no-referrer',
-      cache: 'no-store',
-    });
-    if (!res.ok) { reportClientError('quote_failed'); return; }
-    const data = await res.json();
-    const raw = data && typeof data.hitokoto === 'string' ? data.hitokoto : '';
-    // 返回为空/只有格式字符时保留已有句子（缓存或内置），不把标题区清空
-    if (applyWordmarkQuote(raw)) cacheQuote(wordmarkQuoteText);
-    else if (!wordmarkQuoteText) applyFallbackQuote();
-  } catch (err) {
-    // 超时/被用户隐藏页面时不计入故障；其余网络失败记为 quote_failed
-    if (!(err && err.name === 'AbortError' && document.hidden)) reportClientError('quote_failed');
-    if (!wordmarkQuoteText) applyFallbackQuote();
-  }
-  finally { if (timer) clearTimeout(timer); }
-}
+/* 站长寄语本地轮播：按日期取一句，不向第三方请求 */
+function loadWordmarkQuote() { applyFallbackQuote(); }
 
 /* 启动 */
 function markBooted() {
@@ -3056,6 +3021,10 @@ if (updateDismiss) updateDismiss.addEventListener('click', () => { if (updateBar
 
 verifier.loadConfig();
 loadWordmarkQuote();
+/* 已打开标签里粘贴 #l= 长链接回车：hash 变了就重读（只处理长链接，短链路径不变） */
+window.addEventListener('hashchange', () => {
+  if (/#l=/.test(location.hash)) location.reload();
+});
 
 (async function boot() {
   // 二次打开走本地缓存，字体（几百 KB）不用再下一次；检测到新版本时显示刷新条。
