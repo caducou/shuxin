@@ -235,6 +235,18 @@ ok(worker.includes('viewsApproximate: !(countersBound && countersReachable)') &&
 ok(adminPageSrc.includes('配置 Durable Object 时为<b>原子计数</b>') && adminPageSrc.includes('不作为精确审计依据'), '后台页面缺少原子计数口径或审计提示');
 ok(read('privacy.html').includes('不作为精确审计依据') && !/密码|密文|加密信|解密/.test(read('privacy.html')),
   '隐私政策缺少近似计数口径或仍含信件密码/密文说明');
+ok(read('privacy.html').includes('不能读取信件详情') && read('privacy.html').includes('GPG（AES-256）') &&
+  read('privacy.html').includes('备份副本') && read('privacy.html').includes('90 天') &&
+  read('privacy.html').includes('180 天') && !/密码|密文|加密|解密/.test(read('privacy.html')),
+  '隐私说明缺少只读角色边界或备份保留期限，或仍含密码类旧文案');
+ok(read('worker/admin-page.js').includes('admin_unconfigured') &&
+  read('worker/admin-page.js').includes('bad_origin') &&
+  read('worker/admin-page.js').includes("rowView.classList.add('mod-only')") &&
+  read('worker/admin-page.js').includes("rowRevoke.classList.add('admin-only')"),
+  '后台缺少登录 503 细分/来源错误文案或只读角色行操作隐藏');
+ok(read('worker/index.js').includes('预览只读环境只统计积压条数') &&
+  read('worker/index.js').includes("prefix: 'admin:purgeq:', limit: 100"),
+  '预览只读统计缺少待清理队列的只读积压统计');
 ok(html.includes('class="help-foot"') && !html.includes('加了密码的信件') && !html.includes('只存密文') &&
   !html.includes('密码不会离开你的浏览器'), '帮助弹窗不应再描述密码或密文');
 ok(/property="og:image" content="https:\/\/caducous\.indevs\.in\/og\.png"/.test(html), '首页 og:image 应指向 PNG 兜底图');
@@ -456,12 +468,12 @@ ok(admin13.includes('id="healthCard"') && admin13.includes('id="healthRefresh"')
   '后台缺少运行健康视图或 Turnstile 未启用提示');
 ok(html.includes('id="shareRisk"') && html.includes('id="updateBar"') && html.includes('id="updateBtn"') &&
   !html.includes('js/tree.js?v=') && app.includes('function ensureFx') &&
-  app.includes("import('./tree.js?v=65')") && app.includes('function scheduleTreeLoad'),
+  app.includes("import('./tree.js?v=66')") && app.includes('function scheduleTreeLoad'),
   '首页缺少分享前提示/更新条，或 tree.js 未改为按需加载');
 ok(app.includes('QUOTE_CACHE_KEY') && app.includes('readCachedQuote') && app.includes('flushTelemetry') &&
   app.includes("fetch('/api/telemetry'") && app.includes('updatefound') && app.includes('unlock_failed') &&
   app.includes('font_failed') && app.includes('long_link_fallback'), '前端缺少一言缓存/遥测/更新检测');
-ok(read('public/sw.js').includes('shuxin-v50') && read('public/sw.js').includes('OFFLINE_HTML') &&
+ok(read('public/sw.js').includes('shuxin-v51') && read('public/sw.js').includes('OFFLINE_HTML') &&
   read('public/sw.js').includes("statusText: 'offline'"), 'Service Worker 缺少离线降级');
 ok(read('privacy.html').includes('短代码计数') && read('privacy.html').includes('sessionStorage'),
   '隐私说明缺少客户端上报或一言缓存口径');

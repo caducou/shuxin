@@ -2398,7 +2398,7 @@ async function testRound10ReviewTier1() {
   const health = await call(envH, '/api/health');
   await eq(health.status, 200, '/api/health 应 200');
   const hj = await health.json();
-  ok(hj.ok === true && hj.kv === true && String(hj.version) === '65', '健康检查返回 ok/kv/version');
+  ok(hj.ok === true && hj.kv === true && String(hj.version) === '66', '健康检查返回 ok/kv/version');
   ok((await call(envH, '/api/health', { method: 'POST' })).status === 405, '/api/health 仅允许 GET');
   const offEnv = makeEnv();
   offEnv.LETTERS.get = async () => { throw new Error('kv down'); };
@@ -2647,7 +2647,7 @@ async function testRound13ReviewOps() {
 
   // 5) 运行健康：Turnstile 未启用/DO/索引/错误指标/清理队列，以及配置接口字段
   const cfg = await (await call(env, '/api/config')).json();
-  ok(cfg.counters === true && cfg.version === '65', '/api/config 应返回计数模块状态与版本');
+  ok(cfg.counters === true && cfg.version === '66', '/api/config 应返回计数模块状态与版本');
   await eq((await call(env, '/admin/api/health')).status, 401, '健康接口需管理员登录');
   await env.LETTERS.put('metric:client:' + day + ':unlock_failed', '60', { expirationTtl: 600 });
   const st = await (await call(env, '/admin/api/stats', { headers: H })).json();
@@ -2706,14 +2706,14 @@ async function testRound13ReviewOps() {
     appSrc.includes("reportClientError('unlock_failed')") && appSrc.includes("reportClientError('font_failed')") &&
     appSrc.includes("reportClientError('sw_updated')") && appSrc.includes("reportClientError('counters_degraded')") &&
     appSrc.includes("reportClientError('offline_start')"), '前端错误可观测性代码不完整');
-  ok(appSrc.includes('function ensureFx') && appSrc.includes("import('./tree.js?v=65')") &&
+  ok(appSrc.includes('function ensureFx') && appSrc.includes("import('./tree.js?v=66')") &&
     appSrc.includes('function scheduleTreeLoad') && !html.includes('js/tree.js?v='),
     'tree.js 应改为按需动态加载且不在首页预加载');
   ok(css.includes('@media (min-width:640px) and (min-height:900px)') && css.includes('.card-box{top:50%}') &&
     css.includes('.read-dock{bottom:max(96px'), '高屏桌面阅读纵向节奏未进一步收紧');
   ok(html.includes('id="updateBar"') && html.includes('id="updateBtn"') && css.includes('.update-bar{') &&
     appSrc.includes("reg.addEventListener('updatefound'") && swSrc.includes('OFFLINE_HTML') &&
-    swSrc.includes('shuxin-v50') && swSrc.includes("statusText: 'offline'"), 'SW 离线降级/新版本提示条不完整');
+    swSrc.includes('shuxin-v51') && swSrc.includes("statusText: 'offline'"), 'SW 离线降级/新版本提示条不完整');
   ok(adminSrc.includes('id="healthCard"') && adminSrc.includes('id="healthRefresh"') &&
     adminSrc.includes('function renderHealth') && adminSrc.includes('当前未启用 Turnstile') &&
     adminSrc.includes('indexMetaMaxId') && adminSrc.includes('clientErrors'), '后台缺少运行健康视图');
@@ -2813,7 +2813,7 @@ async function testRound14EngineeringAndDr() {
     '前端应展示预览只读提示并在 localhost 启用 SW');
   ok(workerSrc.includes('function isPreviewHost') && workerSrc.includes('INDEX_SCALE_WARN') &&
     workerSrc.includes('index_scale_near_limit'), 'Worker 缺少预览只读保护或扩容阈值提示');
-  ok(swSrc.includes('shuxin-v50'), 'SW 缓存版本应升级到 shuxin-v50');
+  ok(swSrc.includes('shuxin-v51'), 'SW 缓存版本应升级到 shuxin-v51');
 }
 
 /* ---------- 第十五轮：后台 N+1 优化 / 多管理员角色 ---------- */
@@ -2993,9 +2993,9 @@ async function testRound15AdminPerfAndRoles() {
     htmlSrc.includes('id="photoTools"') && htmlSrc.includes('id="photoRotateL"') && htmlSrc.includes('id="photoFocus"'),
     '首页应包含二维码、回一封与照片调整控件');
   ok(frontSrc.includes('makeQrSvg') && frontSrc.includes('renderPhotoFromSource') && frontSrc.includes('replyTo') &&
-    frontSrc.includes("import('./tree.js?v=65')") && frontSrc.includes("from './i18n.js"),
+    frontSrc.includes("import('./tree.js?v=66')") && frontSrc.includes("from './i18n.js"),
     '前端模块应接入二维码/照片调整/i18n 与按需加载');
-  ok(swSrc.includes("'./js/qr.js?v=65'") && swSrc.includes("'./js/i18n.js?v=65'") && swSrc.includes("'./js/turnstile.js?v=65'"),
+  ok(swSrc.includes("'./js/qr.js?v=66'") && swSrc.includes("'./js/i18n.js?v=66'") && swSrc.includes("'./js/turnstile.js?v=66'"),
     'SW 预缓存应包含拆分后的新模块');
   const robotsSrc = readFileSync(new URL('../public/robots.txt', import.meta.url), 'utf8');
   ok(robotsSrc.includes('Sitemap: https://caducous.indevs.in/sitemap.xml'), 'robots.txt 应声明 sitemap');
@@ -3084,6 +3084,9 @@ async function testRound18Hardening() {
   const pvCookie = (lgPv.headers.get('set-cookie') || '').split(';')[0];
   const pvStats = await callAt(pvBase, envPv, '/admin/api/stats', { headers: { cookie: pvCookie } });
   await eq(pvStats.status, 200, '预览只读 GET 统计应 200');
+  const pvStatsBody = await pvStats.json();
+  await eq(pvStatsBody.pendingPurges, 1, '预览只读统计应只读显示待清理队列积压而不重试');
+  await eq(pvStatsBody.purgeRetried, 0, '预览只读统计不应重试清理队列');
   ok(!!(await envPv.LETTERS.get('letter:' + idPv)), '预览只读统计不得重试清理删除信件');
   ok(!!(await envPv.LETTERS.get('admin:purgeq:' + idPv)), '预览只读统计不得消费待清理队列');
   ok(!(await envPv.LETTERS.get('admin:health:snapshot')), '预览只读统计不得写入健康快照');
@@ -3212,10 +3215,10 @@ async function testRound18Hardening() {
     frontSrc.includes("state.revoked") && frontSrc.includes('function confirmAgain') &&
     frontSrc.includes("t('reply.draft_kept'") && frontSrc.includes("t('read.wait_slow')") &&
     frontSrc.includes('window.XMLSerializer'), '前端应包含状态兜底、撤回闭锁、再写确认、回一封提示与加载慢网指引');
-  ok(tsSrc.includes("from './i18n.js?v=65'") && tsSrc.includes('configFailed'),
+  ok(tsSrc.includes("from './i18n.js?v=66'") && tsSrc.includes('configFailed'),
     'Turnstile 模块应带版本号 import 并区分配置失败');
   ok(swSrc.includes('MARKER') && !/cache:\s*['"]reload['"]/.test(swSrc) &&
-    swSrc.includes("'./js/i18n.js?v=65'") && swSrc.includes('shuxin-v50'),
+    swSrc.includes("'./js/i18n.js?v=66'") && swSrc.includes('shuxin-v51'),
     'SW 应去重预缓存、按完成标记保留旧缓存且模块 import 带版本号');
   ok(workerSrc.includes('admin_unconfigured') && workerSrc.includes('dummyAdminVerify') &&
     workerSrc.includes('bad_origin') && workerSrc.includes('async scheduled') &&
@@ -3250,12 +3253,12 @@ async function testRound19Regressions() {
     !frontSrc.includes("letter.style.fontSize = '12px'"),
     'fitText 应按 zoom 反推字号（iOS 实际 16→12px），不能内联写死 12px');
   // 2) 字体与 QR vendor 带版本号，老用户能拿到子集字体/新 vendor
-  ok(htmlSrc.includes('/fonts/fusion-pixel-12-hans.woff2?v=65') &&
-    cssSrc.includes('fonts/fusion-pixel-12-hans.woff2?v=65') &&
-    swSrc.includes("'./fonts/fusion-pixel-12-hans.woff2?v=65'") &&
-    privacySrc.includes('/fonts/fusion-pixel-12-hans.woff2?v=65') &&
-    frontSrc.includes("'./js/vendor/qrcode.js?v=65'"),
-    '字体（preload/CSS/SW/隐私页）与 QR vendor 应统一带 ?v=65');
+  ok(htmlSrc.includes('/fonts/fusion-pixel-12-hans.woff2?v=66') &&
+    cssSrc.includes('fonts/fusion-pixel-12-hans.woff2?v=66') &&
+    swSrc.includes("'./fonts/fusion-pixel-12-hans.woff2?v=66'") &&
+    privacySrc.includes('/fonts/fusion-pixel-12-hans.woff2?v=66') &&
+    frontSrc.includes("'./js/vendor/qrcode.js?v=66'"),
+    '字体（preload/CSS/SW/隐私页）与 QR vendor 应统一带 ?v=66');
   // 3) 树停帧后 resize 补绘
   ok(/if \(this\.scene && this\.mode === 'tree'\) \{[^}]*this\.paintOnce\(\);/.test(treeSrc) &&
     !treeSrc.includes('if (this.reduce) this.paintOnce();\n    }\n    for (const m of this.motes)'),
@@ -3279,6 +3282,21 @@ async function testRound19Regressions() {
     !htmlSrc.includes('id="photoNote"') && !cssSrc.includes('.value-prop') &&
     !cssSrc.includes('.guide-line') && !cssSrc.includes('.photo-note'),
     '首页极简后 valueProp/guideLine/photoNote 元素与样式应全部移除');
+  // 8) 第二十轮自查补丁：预览只读积压显示、后台角色行操作与错误细分、隐私口径同步
+  const workerSrc20 = readFileSync(new URL('./index.js', import.meta.url), 'utf8');
+  const adminSrc20 = readFileSync(new URL('./admin-page.js', import.meta.url), 'utf8');
+  ok(workerSrc20.includes('预览只读环境只统计积压条数') && workerSrc20.includes("prefix: 'admin:purgeq:', limit: 100"),
+    '预览只读统计应只读统计待清理队列积压而不重试');
+  ok(adminSrc20.includes("rowView.classList.add('mod-only')") &&
+    adminSrc20.includes("rowFlag.classList.add('mod-only')") &&
+    adminSrc20.includes("rowNote.classList.add('mod-only')") &&
+    adminSrc20.includes("rowRevoke.classList.add('admin-only')") &&
+    adminSrc20.includes('admin_unconfigured') && adminSrc20.includes('bad_origin'),
+    '后台应按角色隐藏行内操作并细分登录/来源错误提示');
+  ok(privacySrc.includes('不能读取信件详情') && privacySrc.includes('GPG（AES-256）') &&
+    privacySrc.includes('备份副本') && privacySrc.includes('90 天') && privacySrc.includes('180 天') &&
+    !/密码|密文|加密|解密/.test(privacySrc),
+    '隐私说明应写明只读角色看不到详情/正文/照片及备份保留期限，且不得含密码类旧文案');
 }
 
 /* ---------- 跑 ---------- */

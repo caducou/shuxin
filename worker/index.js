@@ -28,7 +28,7 @@ const EXPORT_MAX = 1000;         // 一次最多导出多少封
 const ADMIN_EXPORT_COOLDOWN = 30; // 同一后台会话两次导出最短间隔（秒）
 const ADMIN_BATCH_COOLDOWN = 5;   // 同一后台会话两次批量操作最短间隔（秒）
 const HSTS = 'max-age=31536000; includeSubDomains';
-const APP_VERSION = '65'; // 与 public/index.html 的 ?v= 保持一致，/api/health 与发版冒烟用
+const APP_VERSION = '66'; // 与 public/index.html 的 ?v= 保持一致，/api/health 与发版冒烟用
 
 // 启动脚本已移到 js/boot.js，公开页不再需要 script-src 'unsafe-inline'
 const PUBLIC_CSP =
@@ -3372,7 +3372,13 @@ async function adminStats(env, ctx, readonly = false) {
   // 预览只读环境不跑补索引/清理重试（GET 不能产生副作用）；正常后台保持原行为
   const indexing = readonly ? await backfillStatus(env) : await ensureAdminBoot(env, ctx);
   let purgeQueue = { retried: 0, pending: 0 };
-  if (!readonly) {
+  if (readonly) {
+    // 预览只读环境只统计积压条数，不触发重试/删除等副作用
+    try {
+      const q = await env.LETTERS.list({ prefix: 'admin:purgeq:', limit: 100 });
+      purgeQueue = { retried: 0, pending: ((q && q.keys) || []).length };
+    } catch { /* ignore */ }
+  } else {
     try { purgeQueue = await retryPendingPurges(env, 5); } catch { /* ignore */ }
   }
   let cursorIn;
@@ -3482,6 +3488,7 @@ async function adminStats(env, ctx, readonly = false) {
     indexMetaMaxId,
     indexMetaBudget: KV_META_LIMIT,
     pendingPurges: purgeQueue.pending,
+    purgeRetried: purgeQueue.retried,
     backfill: await backfillStatus(env),
     errors,
     errorsDate,
@@ -3748,7 +3755,7 @@ function managePage(_id) {
   <button class="ghost" id="back">回到首页</button>
   <p class="msg" id="msg" role="status"></p>
 </div>
-<script src="/js/manage.js?v=65"></script>
+<script src="/js/manage.js?v=66"></script>
 </body></html>`;
   return new Response(html, {
     headers: {

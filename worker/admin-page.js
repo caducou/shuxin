@@ -67,7 +67,12 @@ export function loginPage(nonce) {
             ? '尝试次数有点多，请 ' + wait + ' 秒后再试。'
             : '尝试次数有点多，请过一会儿再试。';
         }
-        else if (r.status === 503) err.textContent = '后台尚未配置管理员凭证。';
+        else if (r.status === 503) {
+          err.textContent = d.error === 'admin_unconfigured'
+            ? '后台尚未配置登录密钥（ADMIN_SESSION_SECRET）。'
+            : (d.error === 'internal' ? '服务暂时不可用，请稍后再试。' : '后台暂时不可用，请稍后再试。');
+        }
+        else if (r.status === 403) err.textContent = '请从后台登录页提交。';
         else err.textContent = '密码不对。';
         busy = false; go.disabled = false; pw.select();
       });
@@ -514,7 +519,7 @@ export function adminPage(nonce) {
   function errLabel(e){
     if (!e) return '请求失败';
     if (e.code === 'rate_limited') return '操作太频繁，请 ' + (e.retryAfter ? e.retryAfter + ' 秒后' : '稍后') + '再试';
-    var map = { audit_failed: '审计写入失败，请重试', note_too_long: '备注合并后超过 1000 字', not_found: '未找到', bad_ids: '选择中包含无效信件', forbidden: '没有权限', bad_note: '备注内容无效或为空', bad_mode: '备注保存方式无效', bad_risk: '风险等级无效', bad_action: '批量动作无效', method_not_allowed: '请求方法不对，刷新页面再试', internal: '内部错误', timeout: '请求超时，请稍后重试', network: '网络没接通，请检查连接后重试', partial: '主体已清理，部分残留已进入待清理队列，稍后自动重试' };
+    var map = { audit_failed: '审计写入失败，请重试', note_too_long: '备注合并后超过 1000 字', not_found: '未找到', bad_ids: '选择中包含无效信件', forbidden: '没有权限', bad_note: '备注内容无效或为空', bad_mode: '备注保存方式无效', bad_risk: '风险等级无效', bad_action: '批量动作无效', method_not_allowed: '请求方法不对，刷新页面再试', bad_origin: '请求来源校验失败，请刷新后台页面后重试', internal: '内部错误', timeout: '请求超时，请稍后重试', network: '网络没接通，请检查连接后重试', partial: '主体已清理，部分残留已进入待清理队列，稍后自动重试' };
     return map[e.code] || e.message || '请求失败';
   }
   function clearSelection(){
@@ -824,10 +829,17 @@ export function adminPage(nonce) {
       if (it.adminNote) note.title = it.adminNote;
       tr.appendChild(note);
       var ops = el('td', 'ops');
-      ops.appendChild(btn('查看', function(){ openDetail(it.id); }, '查看信件 ' + it.id));
-      ops.appendChild(btn('标记', function(){ openDetail(it.id).then(function(){ $('#riskSel').focus(); }); }, '标记风险 ' + it.id));
-      ops.appendChild(btn('备注', function(){ openDetail(it.id).then(function(){ $('#noteInput').focus(); }); }, '编辑备注 ' + it.id));
+      var rowView = btn('查看', function(){ openDetail(it.id); }, '查看信件 ' + it.id);
+      rowView.classList.add('mod-only');
+      ops.appendChild(rowView);
+      var rowFlag = btn('标记', function(){ openDetail(it.id).then(function(){ $('#riskSel').focus(); }); }, '标记风险 ' + it.id);
+      rowFlag.classList.add('mod-only');
+      ops.appendChild(rowFlag);
+      var rowNote = btn('备注', function(){ openDetail(it.id).then(function(){ $('#noteInput').focus(); }); }, '编辑备注 ' + it.id);
+      rowNote.classList.add('mod-only');
+      ops.appendChild(rowNote);
       var rowRevoke = btn('撤回', function(){ revoke(it.id, it.revoked, rowRevoke); }, '撤回信件 ' + it.id);
+      rowRevoke.classList.add('admin-only');
       if (it.revoked) rowRevoke.disabled = true;
       ops.appendChild(rowRevoke);
       ops.appendChild(btn('审计', function(){
