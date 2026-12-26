@@ -164,6 +164,9 @@ export function adminPage(nonce) {
   .badge.low{background:#eef4e4;color:#5c6f2a}
   .badge.medium{background:#fdf1dd;color:#8c5a12}
   .badge.high{background:#f8e2df;color:#a42c21}
+  .badge.roam{background:#e3f0e8;color:#1f6b38}
+  .kind-tabs{display:inline-flex;gap:4px;margin-left:12px;vertical-align:middle}
+  .kind-tabs .btn[aria-pressed="true"]{background:#2f4636;color:#fff;border-color:#2f4636}
   .pager{display:flex;gap:10px;align-items:center;justify-content:flex-end;margin-top:10px;font-size:12px;color:rgba(35,38,43,.6)}
   .batch-bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:0 0 10px}
   .batch-bar select,.batch-bar input[type=text]{height:30px;padding:0 8px;border:1px solid rgba(35,38,43,.16);border-radius:8px;background:#fafbfc;font-size:12px;min-width:0}
@@ -297,9 +300,13 @@ export function adminPage(nonce) {
 
   <section class="panel" aria-label="信件列表">
     <div class="panel-head">
-      <h2>信件列表</h2>
+      <h2>信件列表<span class="kind-tabs" role="group" aria-label="信件类型">
+        <button class="btn ghost sm" id="kindPrivate" type="button" aria-pressed="true">私密信</button>
+        <button class="btn ghost sm mod-only" id="kindRoam" type="button" aria-pressed="false">漫游公开信</button>
+      </span></h2>
       <button class="btn ghost sm admin-only" id="backfillBtn" type="button">补建旧信索引</button>
     </div>
+    <p class="idx-note" id="roamNotice" hidden>漫游公开信是用户在漫游空间种下的公开信，每个进入漫游空间的人都能读；删除后立即从路上消失。下方筛选中的关键词/收件人/署名/主题对公开信同样生效（本地过滤最新 200 封）。</p>
     <p class="idx-note" id="idxNotice" hidden>旧信索引正在后台生成，列表可能暂时不完整；完成后会自动刷新。</p>
     <div class="batch-bar admin-only" id="batchBar">
       <span class="muted" id="selInfo">已选 0 封（当前页）</span>
@@ -408,6 +415,7 @@ export function adminPage(nonce) {
         <option value="note_added">添加备注</option>
         <option value="letter_revoked_by_admin">管理员撤回</option>
         <option value="letter_purged">物理清理</option>
+        <option value="roam_delete">删除漫游公开信</option>
         <option value="batch_completed">批量操作汇总</option>
         <option value="data_exported">导出数据</option>
       </select>
@@ -453,10 +461,11 @@ export function adminPage(nonce) {
     note_added:'添加备注',
     risk_changed:'调整风险',
     letter_purged:'物理清理',
+    roam_delete:'删除漫游公开信',
     batch_completed:'批量操作汇总',
     data_exported:'导出数据'
   };
-  var state = { stack: [null], nextCursor: null, detail: null, detailId: null, detailSeq: 0, listSeq: 0, auditSeq: 0, statsSeq: 0, indexing: false, idxTimer: 0, selected: new Set(), pageItems: [], role: null, adminsLoaded: false, audit: { letterId: '', action: '', cursor: null, count: 0, seen: {}, loading: false } };
+  var state = { stack: [null], nextCursor: null, detail: null, detailId: null, detailSeq: 0, listSeq: 0, auditSeq: 0, statsSeq: 0, indexing: false, idxTimer: 0, selected: new Set(), pageItems: [], role: null, adminsLoaded: false, kind: 'private', audit: { letterId: '', action: '', cursor: null, count: 0, seen: {}, loading: false } };
 
   function apiOnce(path, opts){
     var o = {};
@@ -728,7 +737,112 @@ export function adminPage(nonce) {
     return p;
   }
 
+  function setKind(kind){
+    state.kind = kind;
+    state.stack = [null];
+    state.nextCursor = null;
+    clearSelection();
+    $('#kindPrivate').setAttribute('aria-pressed', kind === 'private' ? 'true' : 'false');
+    $('#kindRoam').setAttribute('aria-pressed', kind === 'roam' ? 'true' : 'false');
+    $('#roamNotice').hidden = kind !== 'roam';
+    $('#batchBar').style.display = kind === 'roam' ? 'none' : '';
+    $('#backfillBtn').style.display = kind === 'roam' ? 'none' : '';
+    $('#prevBtn').disabled = true;
+    $('#nextBtn').disabled = true;
+    loadList(null);
+  }
+
+  function loadRoamList(){
+    var seq = ++state.listSeq;
+    return api('/admin/api/roam/letters').then(function(d){
+      if (seq !== state.listSeq) return;
+      var items = d.letters || [];
+      var q = $('#q').value.trim().toLowerCase();
+      var fTo = $('#fTo').value.trim();
+      var fFrom = $('#fFrom').value.trim();
+      var fTheme = $('#fTheme').value;
+      items = items.filter(function(it){
+        if (fTo && (it.to || '').indexOf(fTo) < 0) return false;
+        if (fFrom && (it.from || '').indexOf(fFrom) < 0) return false;
+        if (fTheme && it.theme !== fTheme) return false;
+        if (q && ((it.id + ' ' + (it.to || '') + ' ' + (it.from || '') + ' ' + (it.body || '')).toLowerCase().indexOf(q) < 0)) return false;
+        return true;
+      });
+      renderRoamRows(items);
+      $('#pageInfo').textContent = '漫游公开信共 ' + (d.total != null ? d.total : items.length) + ' 封 · 当前显示 ' + items.length + ' 封（最新在前）';
+      say('listMsg', '');
+    }).catch(function(e){
+      if (seq === state.listSeq) say('listMsg', '漫游公开信加载失败：' + errLabel(e), true);
+    });
+  }
+
+  function renderRoamRows(items){
+    var body = $('#rows');
+    body.textContent = '';
+    state.pageItems = [];
+    updateSelInfo();
+    if (!items.length) {
+      var tr0 = el('tr');
+      var td0 = el('td', 'muted', '没有符合条件的漫游公开信');
+      td0.colSpan = 15;
+      tr0.appendChild(td0);
+      body.appendChild(tr0);
+      return;
+    }
+    items.forEach(function(it){
+      var tr = el('tr');
+      tr.appendChild(el('td', 'muted', '—'));
+      var idTd = el('td', 'mono');
+      idTd.appendChild(el('span', '', it.id));
+      idTd.appendChild(document.createTextNode(' '));
+      idTd.appendChild(badge('漫游公开', 'roam'));
+      tr.appendChild(idTd);
+      tr.appendChild(el('td', '', fmt(it.createdAt)));
+      tr.appendChild(el('td', '', '公开中'));
+      tr.appendChild(el('td', '', '否'));
+      tr.appendChild(el('td', '', THEME[it.theme] || it.theme || '—'));
+      tr.appendChild(el('td', 'clip', it.to || ''));
+      tr.appendChild(el('td', 'clip', it.from || ''));
+      var snip = el('td', 'clip', it.body || '');
+      if (it.body) snip.title = it.body;
+      tr.appendChild(snip);
+      tr.appendChild(el('td', '', '—'));
+      var st = el('td');
+      st.appendChild(badge('公开', 'roam'));
+      tr.appendChild(st);
+      tr.appendChild(el('td', 'muted', '—'));
+      tr.appendChild(el('td', 'muted', '—'));
+      tr.appendChild(el('td', 'muted', '—'));
+      var ops = el('td', 'ops');
+      var del = btn('删除', function(){ deleteRoam(it, del); }, '删除漫游公开信 ' + it.id);
+      del.classList.add('mod-only');
+      ops.appendChild(del);
+      ops.appendChild(btn('审计', function(){
+        $('#auditFilter').value = it.id;
+        $('#auditAction').value = '';
+        loadAudit(it.id, '');
+        $('#auditList').scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }, '查看审计日志 ' + it.id));
+      tr.appendChild(ops);
+      body.appendChild(tr);
+    });
+  }
+
+  function deleteRoam(it, btnEl){
+    if (!confirm('确定删除这封漫游公开信吗？删除后立即从漫游空间的路上消失，无法恢复。')) return;
+    btnEl.disabled = true;
+    api('/admin/api/roam/letters/' + encodeURIComponent(it.id), { method: 'DELETE' }).then(function(){
+      say('listMsg', '已删除漫游公开信 ' + it.id);
+      loadRoamList();
+      loadAudit(it.id, $('#auditAction').value);
+    }).catch(function(e){
+      btnEl.disabled = false;
+      say('listMsg', '删除失败：' + errLabel(e), true);
+    });
+  }
+
   function loadList(cursor){
+    if (state.kind === 'roam') return loadRoamList();
     var p = queryParams();
     p.set('limit', '20');
     if (cursor) p.set('cursor', cursor);
@@ -1367,6 +1481,8 @@ export function adminPage(nonce) {
     loadList(null);
     loadStats();
   }
+  $('#kindPrivate').addEventListener('click', function(){ if (state.kind !== 'private') setKind('private'); });
+  $('#kindRoam').addEventListener('click', function(){ if (state.kind !== 'roam') setKind('roam'); });
   $('#searchBtn').addEventListener('click', runSearch);
   $('#filterForm').addEventListener('submit', function(ev){ ev.preventDefault(); runSearch(); });
   $('#resetBtn').addEventListener('click', function(){

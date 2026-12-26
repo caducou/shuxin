@@ -4,15 +4,15 @@
    预渲染成精灵图，逐帧只做透视投影与缩放，不引第三方 3D 库
    （CSP 只允许同源脚本，且伪 3D 足够闭环、体积小）。
 
-   信件数据对接点：优先请求 GET /api/roam/letters，期望返回
-   { letters: [{ to, from, body, theme }] }（theme 为六种封面主题之一）。
-   现有接口只有按 id 读单封信、没有公开列表，接口未上线时（404/失败）
-   自动退回下面的站长寄语，并在页面左下角注明。 */
+   信件数据：站长寄语常驻，用户公开信走 GET /api/roam/letters
+   { letters: [{ id, to, from, body, theme, createdAt }] }，与寄语交错合并；
+   接口失败时只显示站长寄语。「种下自己的树」跳独立写信页 /roam/write，
+   那里明确告知提交即公开，与首页私密写信分开。 */
 
 import {
   clamp, rng, TREE_PALETTES,
   leafShade, leafDir, leafSize, leafCap, drawLeaf, drawLeafCap,
-} from './tree.js?v=67';
+} from './tree.js?v=68';
 
 const THEME_NAMES = {
   leaves: '绿叶', petals: '粉樱', ginkgo: '银杏',
@@ -35,8 +35,11 @@ const SAMPLE_LETTERS = [
   { theme: 'wave', to: '路过的你', from: '站长', body: '海浪会把话带远，树会把话留住。\n你留下的这一句，值得被留住。' },
 ];
 
-/* ---------- 数据 ---------- */
+/* ---------- 数据 ----------
+   站长寄语常驻；用户公开信从 GET /api/roam/letters 拉取后与寄语交错合并，
+   接口失败/为空时只显示站长寄语。公开信是所有人都能读的，页面左下角注明来源。 */
 async function loadLetters() {
+  let userLetters = [];
   try {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 3500);
@@ -44,18 +47,29 @@ async function loadLetters() {
     clearTimeout(timer);
     if (res.ok) {
       const data = await res.json().catch(() => null);
-      const list = data && Array.isArray(data.letters) ? data.letters : null;
-      const clean = (list || []).filter(l => l && typeof l.body === 'string' && l.body.trim())
+      const list = data && Array.isArray(data.letters) ? data.letters : [];
+      userLetters = list.filter(l => l && typeof l.body === 'string' && l.body.trim())
         .map(l => ({
+          id: typeof l.id === 'string' ? l.id : '',
           to: String(l.to || '路过的人').slice(0, 14),
           from: String(l.from || '种树的人').slice(0, 14),
           body: String(l.body).slice(0, 300),
           theme: THEME_IDS.includes(l.theme) ? l.theme : 'leaves',
+          public: true,
         }));
-      if (clean.length) return { letters: clean, sample: false };
     }
-  } catch { /* 接口未上线/不通：退回站长寄语 */ }
-  return { letters: SAMPLE_LETTERS, sample: true };
+  } catch { /* 接口不通：只显示站长寄语 */ }
+  if (!userLetters.length) return { letters: SAMPLE_LETTERS, sample: true };
+  // 刚种下的树排最前面，回来就能找到；其余公开信与站长寄语交错
+  const plantedId = new URLSearchParams(location.search).get('planted') || '';
+  userLetters.sort((a, b) => (b.id === plantedId) - (a.id === plantedId));
+  const merged = [];
+  const max = Math.max(userLetters.length, SAMPLE_LETTERS.length);
+  for (let i = 0; i < max; i++) {
+    if (userLetters[i]) merged.push(userLetters[i]);
+    if (SAMPLE_LETTERS[i]) merged.push(SAMPLE_LETTERS[i]);
+  }
+  return { letters: merged, sample: false, plantedId };
 }
 
 /* ---------- 树精灵：与首页树冠同一套叶片绘制 ---------- */
@@ -586,9 +600,19 @@ function frame(now) {
   requestAnimationFrame(frame);
 }
 
-const { letters, sample } = await loadLetters();
+const { letters, sample, plantedId } = await loadLetters();
 buildWorld(letters);
-if (sample) document.getElementById('dataNote').hidden = false;
+const note = document.getElementById('dataNote');
+note.textContent = sample ? '路边挂的是站长的话' : '路边有站长的话，也有路人种下的公开信';
+note.hidden = false;
+if (plantedId) {
+  const mine = trees.find(t => t.letter && t.letter.id === plantedId);
+  if (mine) {
+    document.getElementById('hint').textContent = '你的树种好了，就在前面';
+    player.z = Math.max(0, mine.z - 9);
+    setTimeout(() => goToTree(mine), 350);
+  }
+}
 // 供本地自测/截图定位最近的树（只读句柄，不含信件以外的信息）
 window.__roam = { player, trees: () => trees, goToTree, openLetter };
 requestAnimationFrame(frame);

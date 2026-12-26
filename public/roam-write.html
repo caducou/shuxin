@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="color-scheme" content="light dark" />
+<meta name="theme-color" content="#dfe8dc" media="(prefers-color-scheme: light)" />
+<meta name="theme-color" content="#141a16" media="(prefers-color-scheme: dark)" />
+<title>种下自己的树 · 信的漫游空间</title>
+<meta name="description" content="在信的漫游空间种下一棵树：信件将公开挂在路边，每个进入漫游空间的人都能看到。" />
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%23d9dbdd'/%3E%3Cpath d='M16 27V13M16 17C16 17 9 16 8 9c6-1 8 5 8 5M16 20c0 0 7-1 8-8-6-1-8 5-8 5' stroke='%232f4a2c' stroke-width='2.5' fill='none'/%3E%3C/svg%3E" />
+<link rel="preload" href="/fonts/fusion-pixel-12-hans.woff2?v=68" as="font" type="font/woff2" crossorigin />
+<link rel="stylesheet" href="/roam.css?v=68" />
+</head>
+<body class="write-page">
+<main class="write">
+  <header class="write-top">
+    <a class="hud-btn" href="/roam">← 回漫游空间</a>
+    <h1 class="write-title">种下自己的树</h1>
+    <span class="write-top-spacer" aria-hidden="true"></span>
+  </header>
+
+  <section class="public-notice" role="note" aria-label="公开告知">
+    <p class="public-notice-head">先说清楚：这封信是公开的</p>
+    <ul>
+      <li>提交后，信会<strong>公开种在漫游空间的路上</strong>，每个点进来的人都能走近、点开、读到全文。</li>
+      <li>这里<strong>不是</strong>首页那种只给一个人看的私密信件，<strong>没有密码、不能只给某个人看</strong>。</li>
+      <li>请不要写真实姓名、电话、住址、学校班级等个人信息，也不要写只想对一个人说的话。</li>
+      <li>想私密地寄给一个人，请回<a href="/">首页写信</a>，那里的信只有拿到链接的人能打开。</li>
+    </ul>
+  </section>
+
+  <form id="roamWriteForm" novalidate>
+    <label class="field">
+      <span>写给谁（会公开显示）</span>
+      <input id="toInput" name="to" type="text" maxlength="14" placeholder="路过的你" autocomplete="off" />
+    </label>
+    <label class="field">
+      <span>署名（会公开显示，可用昵称）</span>
+      <input id="fromInput" name="from" type="text" maxlength="14" placeholder="种树的人" autocomplete="off" />
+    </label>
+
+    <fieldset class="field themes">
+      <legend>选一棵树的样子</legend>
+      <div class="theme-row" role="radiogroup" aria-label="树的主题">
+        <label><input type="radio" name="theme" value="leaves" checked /><span class="swatch sw-leaves"></span>绿叶</label>
+        <label><input type="radio" name="theme" value="petals" /><span class="swatch sw-petals"></span>粉樱</label>
+        <label><input type="radio" name="theme" value="ginkgo" /><span class="swatch sw-ginkgo"></span>银杏</label>
+        <label><input type="radio" name="theme" value="maple" /><span class="swatch sw-maple"></span>枫红</label>
+        <label><input type="radio" name="theme" value="snow" /><span class="swatch sw-snow"></span>雪林</label>
+        <label><input type="radio" name="theme" value="wave" /><span class="swatch sw-wave"></span>海浪</label>
+      </div>
+    </fieldset>
+
+    <label class="field">
+      <span>信的内容（所有人都能读到）</span>
+      <textarea id="bodyInput" name="body" rows="6" maxlength="300"
+        placeholder="写一句想留在这条路上的话吧。三两句就够了。"></textarea>
+      <span class="counter" id="bodyCounter">0 / 300</span>
+    </label>
+
+    <div id="turnstileSlot" class="turnstile-slot" hidden></div>
+
+    <label class="ack">
+      <input type="checkbox" id="ackInput" />
+      <span>我知道这封信会<strong>公开</strong>种在漫游空间的路上，<strong>每个进入的人都能看到</strong>，里面没有我的个人信息。</span>
+    </label>
+
+    <p class="form-error" id="formError" role="alert" hidden></p>
+    <button class="submit" id="submitBtn" type="submit" disabled>公开种下这棵树</button>
+    <p class="write-foot">提交即公开。违规或引流内容会被站长删除；每小时最多可种 5 棵。</p>
+  </form>
+
+  <noscript>
+    <div class="boot-fail">
+      <p>种树需要启用 JavaScript。</p>
+      <p><a href="/roam">回到漫游空间</a></p>
+    </div>
+  </noscript>
+</main>
+<script type="module" src="/js/roam-write.js?v=68"></script>
+</body>
+</html>

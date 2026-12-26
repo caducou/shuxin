@@ -19,10 +19,10 @@ test('Service Worker 缓存首屏，离线回退缓存，缓存缺失时返回�
   await expect(page.locator('html')).toHaveAttribute('data-booted', '1');
   await expect(page.locator('#app')).toHaveAttribute('data-ready', '1');
   expect(await page.evaluate(() => !!navigator.serviceWorker.controller)).toBe(true);
-  expect(await page.evaluate(() => caches.keys())).toContain('shuxin-v52');
+  expect(await page.evaluate(() => caches.keys())).toContain('shuxin-v53');
   expect(await page.evaluate(async () => {
-    const c = await caches.open('shuxin-v52');
-    return !!(await c.match('./index.html')) && !!(await c.match('./js/app.js?v=67'));
+    const c = await caches.open('shuxin-v53');
+    return !!(await c.match('./index.html')) && !!(await c.match('./js/app.js?v=68'));
   })).toBe(true);
 
   // 离线时已缓存的首页仍能打开
@@ -91,12 +91,12 @@ test('预缓存部分失败时离线回退到保留的旧版缓存（含旧 ?v= 
     await old.put('./index.html', new Response('<!doctype html><title>old</title>旧版首页兜底', { headers: { 'content-type': 'text/html; charset=utf-8' } }));
     await old.put('./', new Response('<!doctype html><title>old</title>旧版首页兜底', { headers: { 'content-type': 'text/html; charset=utf-8' } }));
     await old.put('./style.css?v=55', new Response('/* old css */', { headers: { 'content-type': 'text/css' } }));
-    await caches.delete('shuxin-v52');
+    await caches.delete('shuxin-v53');
   });
   await context.setOffline(true);
-  // 新版 ?v=67 样式离线时应命中旧缓存的 ?v=55（ignoreSearch 兜底），而不是 503
+  // 新版 ?v=68 样式离线时应命中旧缓存的 ?v=55（ignoreSearch 兜底），而不是 503
   const css = await page.evaluate(async () => {
-    const r = await fetch('/style.css?v=67');
+    const r = await fetch('/style.css?v=68');
     return { status: r.status, text: await r.text() };
   });
   expect(css.status).toBe(200);

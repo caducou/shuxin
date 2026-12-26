@@ -28,7 +28,7 @@ const EXPORT_MAX = 1000;         // 一次最多导出多少封
 const ADMIN_EXPORT_COOLDOWN = 30; // 同一后台会话两次导出最短间隔（秒）
 const ADMIN_BATCH_COOLDOWN = 5;   // 同一后台会话两次批量操作最短间隔（秒）
 const HSTS = 'max-age=31536000; includeSubDomains';
-const APP_VERSION = '67'; // 与 public/index.html 的 ?v= 保持一致，/api/health 与发版冒烟用
+const APP_VERSION = '68'; // 与 public/index.html 的 ?v= 保持一致，/api/health 与发版冒烟用
 
 // 启动脚本已移到 js/boot.js，公开页不再需要 script-src 'unsafe-inline'
 const PUBLIC_CSP =
@@ -1522,6 +1522,148 @@ async function createLetter(req, env, ctx) {
       } catch { /* ignore */ }
     }
   }
+}
+
+/* ---------- 信的漫游空间：公开信 ----------
+   与首页私密信件完全分开：这里的信提交即公开，种在漫游空间的路上，
+   每个进入漫游空间的人都能点开读。独立写信页必须醒目告知这一点，
+   服务端也要求 publicAck=true 才收，避免绕过告知直接投稿。
+   存储：KV 前缀 roam:，key 用反转时间戳让 list() 天然最新在前；
+   值只存 to/from/body/theme/createdAt，不存 IP/UA/设备信息。
+   防滥用：Turnstile（配置时）+ 同 IP 每小时限量 + 敏感词/外链/联系方式基础过滤；
+   管理员可在后台接口删除（moderator 及以上），删除记审计。 */
+const ROAM_RATE_LIMIT = 5;       // 同一 IP 每小时最多在漫游空间种 5 棵
+const ROAM_LIST_LIMIT = 60;      // 漫游页一次最多带回最新 60 封公开信
+const ROAM_PREFIX = 'roam:';
+const pendingRoamCreates = new Map();
+// 基础敏感词：只挡明显违规/引流，宁可漏过靠管理员删，也不误伤正常信件
+const ROAM_BLOCKED = [
+  '赌博', '博彩', '彩票代购', '色情', '裸聊', '约炮', '刷单', '兼职赚钱',
+  '加微信', '加qq', '加QQ', '微信号', 'qq号', 'QQ号', '私聊我', '扫码进群',
+  '代开发票', '办证', '贷款秒批', '信用卡套现',
+];
+function roamContentBlocked(text) {
+  const s = String(text || '');
+  const lower = s.toLowerCase();
+  for (const w of ROAM_BLOCKED) if (lower.includes(w.toLowerCase())) return true;
+  // 外链与联系方式：公开信不许引流，也不许把手机号/身份证号挂到路上
+  if (/https?:\/\/|www\.|[a-z0-9-]+\.(com|cn|net|org|io|xyz|top|vip)\b/i.test(s)) return true;
+  if (/1[3-9]\d{9}/.test(s.replace(/[\s-]/g, ''))) return true;
+  if (/\d{17}[\dXx]/.test(s.replace(/[\s-]/g, ''))) return true;
+  return false;
+}
+function roamKey(nowMs, id) {
+  return ROAM_PREFIX + String(9999999999999 - nowMs).padStart(13, '0') + ':' + id;
+}
+async function listRoamLetters(env, limit = ROAM_LIST_LIMIT) {
+  const out = [];
+  let cursor;
+  for (let page = 0; page < 3 && out.length < limit; page++) {
+    const r = await env.LETTERS.list({ prefix: ROAM_PREFIX, limit: 200, cursor });
+    const keys = (r && r.keys) || [];
+    for (const k of keys) {
+      if (out.length >= limit) break;
+      try {
+        const raw = await env.LETTERS.get(k.name);
+        if (!raw) continue;
+        const d = JSON.parse(raw);
+        if (!d || typeof d.body !== 'string' || !d.body.trim()) continue;
+        out.push({
+          id: String(d.id || k.name.split(':').pop() || ''),
+          to: normalizeName(d.to || '路过的人').slice(0, MAX_NAME) || '路过的人',
+          from: normalizeName(d.from || '种树的人').slice(0, MAX_NAME) || '种树的人',
+          body: normalizeBody(d.body).slice(0, MAX_BODY),
+          theme: THEMES.has(d.theme) ? d.theme : 'leaves',
+          createdAt: Number(d.createdAt) || 0,
+          _key: k.name,
+        });
+      } catch { /* 坏记录跳过，不拖垮列表 */ }
+    }
+    if (!r || r.list_complete || !r.cursor) break;
+    cursor = r.cursor;
+  }
+  return out;
+}
+async function roamLettersList(env) {
+  const letters = (await listRoamLetters(env)).map(({ _key, ...rest }) => rest);
+  return json({ letters }, 200, { 'cache-control': 'public, max-age=30' });
+}
+async function createRoamLetter(req, env, ctx) {
+  const fail = (code, status = 400, extra = {}) => {
+    bumpErrorMetric(env, ctx, 'roam.' + code);
+    return json({ error: code }, status, extra);
+  };
+  const parsed = await readBody(req, 16384);
+  if (parsed.tooLarge) return fail('too_large', 413);
+  const body = parsed.body;
+  if (!body || typeof body !== 'object') return fail('bad_request');
+  // 必须确认已知晓公开：前端独立写信页勾选后才带这个字段
+  if (body.publicAck !== true) return fail('public_ack_required');
+  if (typeof body.body !== 'string' || !normalizeBody(body.body).trim()) return fail('bad_request');
+  if ([...normalizeBody(body.body).trim()].length > MAX_BODY) return fail('too_long');
+  if (body.to !== undefined && !validName(body.to)) return fail('bad_name');
+  if (body.from !== undefined && !validName(body.from)) return fail('bad_name');
+  const theme = body.theme === undefined ? 'leaves' : body.theme;
+  if (typeof theme !== 'string' || !THEMES.has(theme)) return fail('bad_theme');
+  const to = normalizeName(body.to || '') || '路过的人';
+  const from = normalizeName(body.from || '') || '种树的人';
+  const text = normalizeBody(body.body).trim();
+  if (roamContentBlocked(to + '\n' + from + '\n' + text)) return fail('sensitive_content', 422);
+
+  const ipRaw = req.headers.get('cf-connecting-ip') || 'local';
+  const ip = await purposeHash(env, 'roam-ip', ipRaw);
+  const bucket = 'rl:roam:' + ip + ':' + new Date().toISOString().slice(0, 13);
+  const limit = Number(env.ROAM_RATE_LIMIT) || ROAM_RATE_LIMIT;
+  const hour = Math.floor(Date.now() / 3600000);
+  const retry = () => String(Math.max(1, (hour + 1) * 3600 - Math.floor(Date.now() / 1000)));
+  const usedBefore = Number(await env.LETTERS.get(bucket)) || 0;
+  if (usedBefore + (pendingRoamCreates.get(ip) || 0) >= limit) {
+    return fail('rate_limited', 429, { 'retry-after': retry() });
+  }
+  if (turnstileSettings(env)) {
+    const tsToken = typeof body.turnstileToken === 'string' && body.turnstileToken
+      ? body.turnstileToken
+      : (req.headers.get('cf-turnstile-response') || '');
+    const turnstile = await verifyTurnstile(env, tsToken, ipRaw);
+    if (!turnstile.ok) {
+      if (turnstile.error === 'turnstile_unavailable') return fail('turnstile_unavailable', 503, { 'retry-after': '5' });
+      return fail(turnstile.error, 403);
+    }
+  }
+  const used = Number(await env.LETTERS.get(bucket)) || 0;
+  const pending = pendingRoamCreates.get(ip) || 0;
+  if (used + pending >= limit) return fail('rate_limited', 429, { 'retry-after': retry() });
+  pendingRoamCreates.set(ip, pending + 1);
+  let created = false;
+  try {
+    const nowMs = Date.now();
+    const id = randomId(10);
+    const rec = { id, to, from, body: text, theme, createdAt: Math.floor(nowMs / 1000) };
+    await env.LETTERS.put(roamKey(nowMs, id), JSON.stringify(rec));
+    created = true;
+    return json({ ok: true, letter: rec, url: '/roam?planted=' + id });
+  } finally {
+    const left = (pendingRoamCreates.get(ip) || 1) - 1;
+    if (left > 0) pendingRoamCreates.set(ip, left); else pendingRoamCreates.delete(ip);
+    if (created) {
+      try {
+        const cur = Number(await env.LETTERS.get(bucket)) || 0;
+        await env.LETTERS.put(bucket, String(Math.max(cur, used + pending + 1)), { expirationTtl: 3600 * 2 });
+      } catch { /* ignore */ }
+    }
+  }
+}
+async function adminRoamLetters(env) {
+  const letters = (await listRoamLetters(env, 200)).map(({ _key, ...rest }) => rest);
+  return adminJson({ letters, total: letters.length });
+}
+async function adminDeleteRoamLetter(id, env, actor) {
+  const letters = await listRoamLetters(env, 500);
+  const hit = letters.find(l => l.id === id);
+  if (!hit) return adminJson({ error: 'missing' }, 404);
+  await env.LETTERS.delete(hit._key);
+  await audit(env, { action: 'roam_delete', result: 'ok', actor, letterId: id, detail: '漫游空间公开信已删除' });
+  return adminJson({ ok: true, id });
 }
 
 /* ---------- 读取 ----------
@@ -3578,6 +3720,16 @@ async function handleAdminApi(req, env, url, ctx) {
   if (p === '/admin/api/stats' && req.method === 'GET') return adminStats(env, ctx, previewReadonly);
   if (p === '/admin/api/health' && req.method === 'GET') return adminHealth(env);
   if (p === '/admin/api/letters' && req.method === 'GET') return adminListLetters(env, url, ctx, previewReadonly);
+  if (p === '/admin/api/roam/letters' && req.method === 'GET') {
+    if (!roleAtLeast(admin.role, 'moderator')) return forbidden();
+    return adminRoamLetters(env);
+  }
+  m = p.match(/^\/admin\/api\/roam\/letters\/([a-z0-9]{6,16})\/?$/);
+  if (m) {
+    if (!roleAtLeast(admin.role, 'moderator')) return forbidden();
+    if (req.method !== 'DELETE' && req.method !== 'POST') return adminJson({ error: 'method_not_allowed' }, 405);
+    return adminDeleteRoamLetter(m[1], env, actor);
+  }
   if (p === '/admin/api/audit' && req.method === 'GET') return adminAuditList(env, url);
   if (p === '/admin/api/export' && req.method === 'GET') {
     if (!roleAtLeast(admin.role, 'admin')) return forbidden();
@@ -3755,7 +3907,7 @@ function managePage(_id) {
   <button class="ghost" id="back">回到首页</button>
   <p class="msg" id="msg" role="status"></p>
 </div>
-<script src="/js/manage.js?v=67"></script>
+<script src="/js/manage.js?v=68"></script>
 </body></html>`;
   return new Response(html, {
     headers: {
@@ -3848,6 +4000,22 @@ async function handlePublicFetch(req, env, ctx, url) {
       return new Response(res.body, { status: res.status, headers: h });
     }
 
+    if (p === '/roam/write' || p === '/roam/write/') {
+      if (req.method !== 'GET' && req.method !== 'HEAD') return methodNotAllowed();
+      const res = await env.ASSETS.fetch(new URL('/roam-write.html', url));
+      const h = new Headers(res.headers);
+      h.set('content-type', 'text/html; charset=utf-8');
+      h.set('cache-control', 'public, max-age=300');
+      h.set('content-security-policy', PUBLIC_CSP);
+      h.set('referrer-policy', 'no-referrer');
+      h.set('x-content-type-options', 'nosniff');
+      h.set('x-frame-options', 'SAMEORIGIN');
+      h.set('permissions-policy', 'camera=(), microphone=(), geolocation=()');
+      h.set('strict-transport-security', HSTS);
+      h.set('cross-origin-opener-policy', 'same-origin');
+      return new Response(res.body, { status: res.status, headers: h });
+    }
+
     if (p === '/privacy' || p === '/privacy/') {
       if (req.method !== 'GET' && req.method !== 'HEAD') return methodNotAllowed();
       const res = await env.ASSETS.fetch(new URL('/privacy.html', url));
@@ -3919,6 +4087,11 @@ async function handlePublicFetch(req, env, ctx, url) {
     if (p === '/api/telemetry') {
       if (req.method !== 'POST') return allowOnly('POST');
       return clientTelemetry(req, env, ctx);
+    }
+    if (p === '/api/roam/letters') {
+      if (req.method === 'GET' || req.method === 'HEAD') return roamLettersList(env);
+      if (req.method === 'POST') return createRoamLetter(req, env, ctx);
+      return allowOnly('GET, HEAD, POST');
     }
     if (p === '/api/letters') {
       if (req.method === 'POST') return createLetter(req, env, ctx);
