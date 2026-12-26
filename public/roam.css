@@ -1,7 +1,7 @@
 /* 见信如树 — 信的漫游空间 */
 @font-face{
   font-family:"Fusion Pixel";
-  src:url("fonts/fusion-pixel-12-hans.woff2?v=69") format("woff2");
+  src:url("fonts/fusion-pixel-12-hans.woff2?v=70") format("woff2");
   font-display:swap;
 }
 :root{
@@ -206,7 +206,7 @@ body.write-page{overflow:auto;-webkit-user-select:auto;user-select:auto;
 }
 @media (max-width:480px){.write-top-spacer{display:none}.write-title{letter-spacing:.18em;text-indent:0}}
 
-/* ---------- 举报/自删/上一封下一封/信件列表/重试 ---------- */
+/* ---------- 举报/自删/信件列表/重试 ---------- */
 .hud-retry{position:absolute;z-index:6;left:max(12px,env(safe-area-inset-left));
   bottom:max(38px,calc(env(safe-area-inset-bottom) + 34px));min-height:36px;padding:0 14px;
   border-radius:18px;font-size:11px;background:rgba(255,244,214,.94);color:#6b4e12;
@@ -220,10 +220,6 @@ body.write-page{overflow:auto;-webkit-user-select:auto;user-select:auto;
 .letter-list ul{list-style:none}
 .letter-list button{display:block;width:100%;text-align:left;padding:8px 6px;font-size:12px;
   border-bottom:1px solid rgba(38,40,44,.1)}
-.letter-nav{display:flex;align-items:center;justify-content:space-between;margin-top:22px}
-.letter-step{min-height:36px;padding:0 12px;border-radius:18px;font-size:11px;
-  background:rgba(38,40,44,.06);box-shadow:inset 0 0 0 1px rgba(38,40,44,.1)}
-.letter-pos{font-size:11px;color:var(--ink-soft)}
 .letter-subactions{display:flex;gap:14px;justify-content:center;margin-top:14px}
 .letter-report,.letter-delete{font-size:11px;color:rgba(38,40,44,.62);text-decoration:underline;
   text-underline-offset:3px;min-height:32px;padding:0 6px}
@@ -233,5 +229,4 @@ body.write-page{overflow:auto;-webkit-user-select:auto;user-select:auto;
 @media (prefers-color-scheme:dark){
   .letter-list:focus-within{background:rgba(34,40,34,.95);color:#eae8e3}
   .letter-list button{border-bottom-color:rgba(255,255,255,.12)}
-  .letter-step{background:rgba(255,255,255,.08);box-shadow:inset 0 0 0 1px rgba(255,255,255,.14)}
 }

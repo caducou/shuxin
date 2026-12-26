@@ -1,9 +1,9 @@
-import { CARD, byId, paintCover, paintSwatch, paintPaper, pixelatePhoto } from './art.js?v=69';
-import { t } from './i18n.js?v=69';
-import { toast, pop, setStagger, replay } from './ui.js?v=69';
-import { createTelemetry } from './telemetry.js?v=69';
-import { createTurnstileVerifier } from './turnstile.js?v=69';
-import { makeQrSvg } from './qr.js?v=69';
+import { CARD, byId, paintCover, paintSwatch, paintPaper, pixelatePhoto } from './art.js?v=70';
+import { t } from './i18n.js?v=70';
+import { toast, pop, setStagger, replay } from './ui.js?v=70';
+import { createTelemetry } from './telemetry.js?v=70';
+import { createTurnstileVerifier } from './turnstile.js?v=70';
+import { makeQrSvg } from './qr.js?v=70';
 
 const $ = s => document.querySelector(s);
 const app = $('#app');
@@ -51,7 +51,6 @@ const flipHint = $('#flipHint');
 const flipLabel = $('#flipLabel');
 const shareClose = $('#shareClose');
 const reopenShare = $('#reopenShare');
-const skipGrow = $('#skipGrow');
 const readWaitText = $('#readWaitText');
 const manageBox = $('#manageBox');
 const qrSave = $('#qrSave');
@@ -71,7 +70,7 @@ const fxQueue = [];
 function ensureFx() {
   if (fxReal) return Promise.resolve(fxReal);
   if (!fxLoading) {
-    fxLoading = import('./tree.js?v=69').then(mod => {
+    fxLoading = import('./tree.js?v=70').then(mod => {
       fxReal = new mod.Fx($('#fx'), $('#fx2'));
       const q = fxQueue.splice(0);
       for (const [name, args] of q) {
@@ -1239,11 +1238,8 @@ async function commit() {
   // 卡片落进碎纸机、碎成像素、堆成小丘、从丘里长成树
   try {
     await fx.shred({ rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height }, source: shot, theme: byId(state.theme), seed: randomSeed() });
-    setGrowSkip(true);
     await fx.grow({ theme: byId(state.theme), seed: randomSeed(), photo: state.photo ? state.photo.canvas : null, fromHeap: true });
-    setGrowSkip(false);
   } catch {
-    setGrowSkip(false);
     recoverFromCommit();
     return;
   }
@@ -1940,7 +1936,6 @@ function backToEdit() {
   if (flipHint) flipHint.hidden = true;
   if (shareClose) shareClose.hidden = true;
   if (reopenShare) reopenShare.hidden = true;
-  if (skipGrow) skipGrow.hidden = true;
   state.revoked = false;
   setReadWait(false);
   cardBox.classList.remove('drop-ok');
@@ -2009,7 +2004,6 @@ function resetCompose() {
   shareLink.hidden = true;
   if (shareClose) shareClose.hidden = true;
   if (reopenShare) reopenShare.hidden = true;
-  if (skipGrow) skipGrow.hidden = true;
   if (manageBox) manageBox.hidden = true;
   clearShareLinkDom();
   linkMeta.hidden = true;
@@ -2081,14 +2075,6 @@ if (reopenShare) reopenShare.addEventListener('click', () => {
   reopenShare.hidden = true;
   openModal(sharePanel, '#copyBtn');
 });
-if (skipGrow) skipGrow.addEventListener('click', () => {
-  try { if (fx.scene && typeof fx.skipGrow === 'function' && !fx.scene.grownAt) fx.skipGrow(); } catch { /* ignore */ }
-  skipGrow.hidden = true;
-});
-function setGrowSkip(on) {
-  if (!skipGrow) return;
-  skipGrow.hidden = !(on && !still());
-}
 if (qrSave) qrSave.addEventListener('click', () => {
   const svg = $('#shareQrBox svg');
   if (!svg) return;
@@ -2162,7 +2148,6 @@ function showGone(kind) {
   readDock.hidden = true;
   hint.hidden = true;
   if (flipHint) flipHint.hidden = true;
-  if (skipGrow) skipGrow.hidden = true;
   if (shareClose) shareClose.hidden = true;
   if (reopenShare) reopenShare.hidden = true;
   setReadWait(false);
@@ -2381,12 +2366,7 @@ async function growReader() {
   const bx = landscape ? window.innerWidth * .32 : window.innerWidth / 2;
   // 每次打开/再长一次都用新的种子，树形在受控范围内随机变化
   setReadWait(true);
-  setGrowSkip(true);
-  try {
-    await fx.grow({ theme: th, seed: randomSeed(), baseX: bx, baseY: window.innerHeight * .93, photo: state.photo ? state.photo.canvas : null });
-  } finally {
-    setGrowSkip(false);
-  }
+  await fx.grow({ theme: th, seed: randomSeed(), baseX: bx, baseY: window.innerHeight * .93, photo: state.photo ? state.photo.canvas : null });
   resetDrag();
   cancelTilt();
   card.classList.remove('gone');

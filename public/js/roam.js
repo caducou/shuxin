@@ -12,9 +12,9 @@
 import {
   clamp, rng, TREE_PALETTES,
   leafShade, leafDir, leafSize, leafCap, drawLeaf, drawLeafCap,
-} from './tree.js?v=69';
-import { t, setLocale } from './i18n.js?v=69';
-import { createTelemetry } from './telemetry.js?v=69';
+} from './tree.js?v=70';
+import { t, setLocale } from './i18n.js?v=70';
+import { createTelemetry } from './telemetry.js?v=70';
 const { reportClientError } = createTelemetry({ toast: () => {} });
 
 // 漫游文案走 i18n 词条；默认中文，仅当用户显式存了语言偏好才切换
@@ -161,14 +161,6 @@ function makeTreeSprite(themeId, seed) {
       drawLeafCap(ctx, l.x, l.y, l.s, 1.7);
     }
   }
-  // 树脚碎叶堆：与树冠同一套叶形/渐变
-  for (let i = 0; i < 90; i++) {
-    const x = cx + (R() - .5) * 130;
-    const y = groundY - R() * R() * 12;
-    const shade = leafShade(.55 + R() * .45, (x - cx) / 70, (R() - .5) * .9);
-    ctx.fillStyle = palette[shade];
-    drawLeaf(ctx, Math.round(x), Math.round(y), leafSize(.9, R()), Math.floor(R() * 4), 1.4);
-  }
   return cv;
 }
 
@@ -204,15 +196,16 @@ function spriteFor(themeId, variant) {
   }
   return sprites.get(key) || null;
 }
+const spriteSeedBase = Math.floor(Math.random() * 1e9); // 每次打开树形都不同
 function buildOneSprite() {
   const q = spriteQueue.shift();
-  if (q) sprites.set(q.key, makeTreeSprite(q.themeId, q.variant + 1));
+  if (q) sprites.set(q.key, makeTreeSprite(q.themeId, spriteSeedBase + q.variant));
 }
 
 let trees = [];
 function buildWorld(letters) {
   trees = [];
-  const R = rng(20261226);
+  const R = rng(Math.floor(Math.random() * 1e9)); // 每次打开位置/主题分布随机
   let i = 0;
   for (let z = 8; z < WORLD_LEN; z += TREE_GAP, i++) {
     for (const side of [-1, 1]) {
@@ -523,7 +516,7 @@ function draw(t, dt) {
 }
 
 /* ---------- 读信 ---------- */
-let letterSeq = [];      // 当前可读信件序列（去重，供上一封/下一封与列表）
+let letterSeq = [];      // 当前可读信件序列（供读屏列表）
 let letterIndex = -1;
 
 function ownTokens() {
@@ -544,8 +537,6 @@ function showLetterAt(index) {
   document.getElementById('letterTo').textContent = '亲爱的' + l.to + '，';
   document.getElementById('letterBody').textContent = l.body;
   document.getElementById('letterFrom').textContent = '—— ' + l.from;
-  document.getElementById('letterPos').textContent =
-    (letterIndex + 1) + ' / ' + letterSeq.length;
   const reportBtn = document.getElementById('letterReport');
   const deleteBtn = document.getElementById('letterDelete');
   const feedback = document.getElementById('letterFeedback');
@@ -565,8 +556,6 @@ function openLetter(tree) {
   document.getElementById('letterClose').focus();
 }
 document.getElementById('letterClose').addEventListener('click', () => dialog.close());
-document.getElementById('letterPrev').addEventListener('click', () => showLetterAt(letterIndex - 1));
-document.getElementById('letterNext').addEventListener('click', () => showLetterAt(letterIndex + 1));
 document.getElementById('letterReport').addEventListener('click', async e => {
   const l = letterSeq[letterIndex];
   if (!l || !l.id) return;
@@ -771,10 +760,15 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
     cancelAnimationFrame(rafId);
     rafId = 0;
-  } else if (!rafId) {
+  } else {
+    // 切后台时手机浏览器会回收离屏 canvas 的像素，精灵图回来变空白、
+    // 只剩影子信封。回前台清掉缓存重建，并按当前尺寸重绘。
+    sprites.clear();
+    spriteQueue.length = 0;
+    resize();
     last = performance.now();
     markActivity();
-    rafId = requestAnimationFrame(frame);
+    if (!rafId) rafId = requestAnimationFrame(frame);
   }
 });
 
@@ -785,16 +779,14 @@ async function boot() {
   const loadingNote = document.getElementById('dataNote');
   loadingNote.textContent = t('roam.loading');
   loadingNote.hidden = false;
-  const { letters, sample, plantedId, failed } = await loadLetters();
+  const { letters, plantedId, failed } = await loadLetters();
   if (failed) reportClientError('roam_load_failed');
   buildWorld(letters);
   letterSeq = letters;
   buildLetterList();
   const note = document.getElementById('dataNote');
-  note.textContent = failed
-    ? t('roam.note.failed')
-    : (sample ? t('roam.note.station') : t('roam.note.mixed'));
-  note.hidden = false;
+  note.textContent = failed ? t('roam.note.failed') : '';
+  note.hidden = !failed;
   document.getElementById('retryLetters').hidden = !failed;
   if (plantedId) {
     const mine = trees.find(t => t.letter && t.letter.id === plantedId);
@@ -809,7 +801,6 @@ document.getElementById('retryLetters').addEventListener('click', async e => {
   e.currentTarget.hidden = true;
   await boot();
 });
-// 注：note 文案含「路人种下的公开信」口径，词条在 i18n.js roam.note.mixed
 // 供本地自测/截图定位最近的树（只读句柄，不含信件以外的信息）
 window.__roam = { player, trees: () => trees, goToTree, openLetter };
 rafId = requestAnimationFrame(frame);

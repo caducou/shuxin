@@ -26,8 +26,8 @@
 <meta name="twitter:image" content="https://caducous.indevs.in/og.png" />
 <meta name="twitter:image:alt" content="一张白卡纸，上面是像素画的小树，写着见信如树" />
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%23d9dbdd'/%3E%3Cpath d='M16 27V13M16 17C16 17 9 16 8 9c6-1 8 5 8 5M16 20c0 0 7-1 8-8-6-1-8 5-8 5' stroke='%232f4a2c' stroke-width='2.5' fill='none'/%3E%3C/svg%3E" />
-<link rel="preload" href="/fonts/fusion-pixel-12-hans.woff2?v=69" as="font" type="font/woff2" crossorigin />
-<link rel="stylesheet" href="/roam.css?v=69" />
+<link rel="preload" href="/fonts/fusion-pixel-12-hans.woff2?v=70" as="font" type="font/woff2" crossorigin />
+<link rel="stylesheet" href="/roam.css?v=70" />
 </head>
 <body>
 <main class="roam" id="roam">
@@ -41,7 +41,7 @@
   </header>
 
   <p class="hud-hint" id="hint">WASD / 方向键行走 · 拖拽转头 · 点一棵树，读它挂着的信</p>
-  <p class="hud-note" id="dataNote" role="status" hidden>路边挂的是站长的话</p>
+  <p class="hud-note" id="dataNote" role="status" hidden></p>
   <button class="hud-retry" id="retryLetters" type="button" hidden>公开信没加载出来，点这里重试</button>
   <!-- 读屏/键盘替代路径：信件列表（视觉隐藏，聚焦时可见） -->
   <nav class="letter-list" aria-label="路边信件列表">
@@ -61,11 +61,6 @@
     <h2 class="letter-to" id="letterTo"></h2>
     <p class="letter-body" id="letterBody"></p>
     <p class="letter-from" id="letterFrom"></p>
-    <div class="letter-nav">
-      <button class="letter-step" id="letterPrev" type="button" aria-label="上一封信">← 上一封</button>
-      <span class="letter-pos" id="letterPos" aria-live="polite"></span>
-      <button class="letter-step" id="letterNext" type="button" aria-label="下一封信">下一封 →</button>
-    </div>
     <div class="letter-actions">
       <a class="letter-plant" href="/roam/write">种下自己的树</a>
       <button class="letter-close" id="letterClose" type="button">继续漫游</button>
@@ -84,6 +79,6 @@
     </div>
   </noscript>
 </main>
-<script type="module" src="/js/roam.js?v=69"></script>
+<script type="module" src="/js/roam.js?v=70"></script>
 </body>
 </html>

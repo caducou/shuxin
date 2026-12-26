@@ -1,6 +1,6 @@
 @font-face{
   font-family:"Fusion Pixel";
-  src:url("fonts/fusion-pixel-12-hans.woff2?v=69") format("woff2");
+  src:url("fonts/fusion-pixel-12-hans.woff2?v=70") format("woff2");
   font-display:swap;
 }
 
@@ -1097,11 +1097,7 @@ body::after{
   font-size:13px;letter-spacing:.08em;text-indent:0;background:var(--frost-strong);color:var(--ink)}
 .under .pill.under-flip svg{flex:none}
 
-/* 跳过长树动画 / 收起分享面板后回来 / 分享面板关闭出口 */
-.skip-grow{position:absolute;z-index:9;left:50%;bottom:max(88px,calc(env(safe-area-inset-bottom) + 76px));
-  height:34px;padding:0 14px;font-size:12px;letter-spacing:.08em;text-indent:.08em;
-  transform:translateX(-50%);background:var(--frost-strong);color:var(--ink)}
-.skip-grow:active{transform:translateX(-50%) scale(.97)}
+/* 收起分享面板后回来 / 分享面板关闭出口 */
 .reopen-share{position:absolute;z-index:9;right:max(16px,env(safe-area-inset-right));
   top:calc(max(12px,env(safe-area-inset-top)) + 54px);height:36px;padding:0 16px;
   font-size:13px;letter-spacing:.08em;text-indent:.08em}
@@ -1164,7 +1160,7 @@ body::after{
   .pass-hint,.link-meta,.lock-hint{color:rgba(234,232,227,.74)}
   .opt-title{color:rgba(234,232,227,.8)}
   .under .pill.under-flip{background:var(--frost-strong);color:var(--ink)}
-  .skip-grow,.reopen-share{background:rgba(234,232,227,.92);color:#1b1d20}
+  .reopen-share{background:rgba(234,232,227,.92);color:#1b1d20}
   .share-close{color:rgba(234,232,227,.8);background:rgba(42,45,51,.9);
     box-shadow:inset 0 0 0 1px rgba(255,255,255,.12),0 4px 12px rgba(0,0,0,.3)}
   .share-close:hover{background:rgba(58,62,70,.96);color:#fff}
@@ -1209,3 +1205,8 @@ body::after{
   .roam-bubble{color:#d8e8cf;background:rgba(40,52,40,.96)}
 }
 @media (prefers-reduced-motion:reduce){.roam-bubble{animation:none}}
+
+/* 写信页「写好了」避开右上角漫游/问号图标：窄屏改到卡片左上方 */
+@media (max-width:899px){
+  .finish{right:auto;left:0}
+}

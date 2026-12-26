@@ -733,27 +733,8 @@ export class Fx {
     };
   }
 
-  /* 丘脚边缘碎叶（装饰层）：小叶块 + 偶发高光点 */
-  drawFlecks(ctx, reveal = 1) {
-    const h = this.heapInfo;
-    if (!h || !h.flecks || reveal <= .01) return;
-    const pal = TREE_PALETTES[h.theme && h.theme.id] || TREE_PALETTES.leaves;
-    // 碎片落定后才渐显：按比例逐片出现并淡入，写信/碎纸开始前不显示
-    const shown = Math.ceil(h.flecks.length * clamp(reveal));
-    ctx.save();
-    ctx.globalAlpha = clamp(reveal * 1.6);
-    for (let i = 0; i < shown; i++) {
-      const f = h.flecks[i];
-      ctx.fillStyle = f.c;
-      drawLeaf(ctx, Math.round(f.x), Math.round(f.y), f.s, f.dir, 2.4);
-    }
-    ctx.fillStyle = pal[0];
-    for (let i = 0; i < shown; i++) {
-      const f = h.flecks[i];
-      if (f.cap) drawLeafCap(ctx, Math.round(f.x), Math.round(f.y), f.s, 2.4);
-    }
-    ctx.restore();
-  }
+  /* 丘脚固定小点已按站长要求删除，不再绘制 */
+  drawFlecks() {}
 
   /* 碎叶堆叶子三遍绘制，与树冠一致：主体 → 底部阴影条 → pal[0] 高光帽。
      pick 决定画哪些碎片（碎纸阶段 heap / 长树阶段 heap+ground+vanish）。 */
