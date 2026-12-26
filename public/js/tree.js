@@ -48,7 +48,7 @@ function roundRectPath(ctx, x, y, w, h, r) {
   ctx.closePath();
 }
 
-function rng(seed) {
+export function rng(seed) {
   let a = (seed * 2654435761) >>> 0;
   return function () {
     a = (a + 0x6d2b79f5) | 0;
@@ -59,7 +59,7 @@ function rng(seed) {
 }
 
 /* 五档强垂直渐变：顶档近白高光、中档鲜亮、底档压深，各主题同一明暗逻辑 */
-const TREE_PALETTES = {
+export const TREE_PALETTES = {
   leaves: ['#e9f4c4', '#aed97e', '#7fbc55', '#47823c', '#21482a'],
   petals: ['#fff2f6', '#f9c3d5', '#ec87a9', '#bd4a74', '#77203f'],
   ginkgo: ['#fffbe0', '#f6e19a', '#e2ba45', '#ad7d1d', '#66460f'],
@@ -70,25 +70,25 @@ const TREE_PALETTES = {
 
 /* 树冠与碎叶堆共用同一套叶子参数：下一幕树上什么样，碎叶堆就什么样。
    hgt 0=顶 1=底，dx -1..1 左到右，noise 为 -0.45..0.45 的明暗抖动。 */
-function leafShade(hgt, dx, noise) {
+export function leafShade(hgt, dx, noise) {
   return clamp(Math.round(Math.pow(clamp(hgt), .85) * 4.7 + dx * .55 + noise - .25), 0, 4);
 }
-function leafDir(dx, dy, noise) {
+export function leafDir(dx, dy, noise) {
   const ang = Math.atan2(dy, dx) + noise;
   return ((Math.round(ang / (Math.PI / 2)) % 4) + 4) % 4;
 }
-function leafSize(rr, rand, size = 0) {
+export function leafSize(rr, rand, size = 0) {
   let s = size || (rand < .35 ? 1 : 2);
   if (rr > .82 && rand < .65) s = 1;
   else if (rr < .45 && rand < .22) s = Math.min(3, s + 1);
   return s;
 }
-function leafCap(themeId, shade, hgt, rand) {
+export function leafCap(themeId, shade, hgt, rand) {
   return shade <= 1 && hgt < .38 && rand < (themeId === 'snow' ? .42 : .3);
 }
 /* 叶形模板（两块拼斜叶/垂叶/上尖叶，小叶 2x2 缺一角）：树冠与碎叶堆同一绘制，
    scale 只放大碎叶堆的碎片尺寸，模板比例不变。 */
-function drawLeaf(ctx, x, y, s, dir, scale = 1) {
+export function drawLeaf(ctx, x, y, s, dir, scale = 1) {
   if (s <= 1) {
     const u = Math.max(1, Math.round(scale));
     ctx.fillRect(x, y, 2 * u, u);
@@ -111,7 +111,7 @@ function drawLeaf(ctx, x, y, s, dir, scale = 1) {
     ctx.fillRect(x, y + a, w2, h2 - a);
   }
 }
-function drawLeafCap(ctx, x, y, s, scale = 1) {
+export function drawLeafCap(ctx, x, y, s, scale = 1) {
   ctx.fillRect(x, y, Math.max(2, Math.round((s * 2 - 2) * scale)), Math.max(1, Math.round(scale)));
 }
 

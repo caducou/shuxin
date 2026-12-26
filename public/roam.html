@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="color-scheme" content="light dark" />
+<meta name="theme-color" content="#dfe8dc" media="(prefers-color-scheme: light)" />
+<meta name="theme-color" content="#141a16" media="(prefers-color-scheme: dark)" />
+<title>信的漫游空间 · 见信如树</title>
+<meta name="description" content="沿着一条大路漫游，路边每棵树上都挂着一封信，走近点开它；也可以种下自己的树。" />
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%23d9dbdd'/%3E%3Cpath d='M16 27V13M16 17C16 17 9 16 8 9c6-1 8 5 8 5M16 20c0 0 7-1 8-8-6-1-8 5-8 5' stroke='%232f4a2c' stroke-width='2.5' fill='none'/%3E%3C/svg%3E" />
+<link rel="preload" href="/fonts/fusion-pixel-12-hans.woff2?v=67" as="font" type="font/woff2" crossorigin />
+<link rel="stylesheet" href="/roam.css?v=67" />
+</head>
+<body>
+<main class="roam" id="roam">
+  <canvas id="scene" tabindex="0" role="img"
+    aria-label="信的漫游空间：一条大路通向远方，路边长着许多挂着信件的树。用 W A S D 或方向键行走，拖拽转头，点击一棵树读它挂着的信。"></canvas>
+
+  <header class="hud hud-top">
+    <a class="hud-btn" href="/" aria-label="回到见信如树首页">← 见信如树</a>
+    <h1 class="hud-title">信的漫游空间</h1>
+    <a class="hud-btn hud-plant" href="/" aria-label="种下自己的树：去写一封信">种下自己的树</a>
+  </header>
+
+  <p class="hud-hint" id="hint">WASD / 方向键行走 · 拖拽转头 · 点一棵树，读它挂着的信</p>
+  <p class="hud-note" id="dataNote" hidden>路边挂的是站长的话</p>
+
+  <div class="pad" role="group" aria-label="移动">
+    <button type="button" data-move="left" aria-label="向左走">←</button>
+    <button type="button" data-move="forward" aria-label="向前走">↑</button>
+    <button type="button" data-move="back" aria-label="向后走">↓</button>
+    <button type="button" data-move="right" aria-label="向右走">→</button>
+  </div>
+
+  <dialog class="letter" id="letterDialog" aria-labelledby="letterTo">
+    <p class="letter-theme" id="letterTheme"></p>
+    <h2 class="letter-to" id="letterTo"></h2>
+    <p class="letter-body" id="letterBody"></p>
+    <p class="letter-from" id="letterFrom"></p>
+    <div class="letter-actions">
+      <a class="letter-plant" href="/">种下自己的树</a>
+      <button class="letter-close" id="letterClose" type="button">继续漫游</button>
+    </div>
+  </dialog>
+
+  <noscript>
+    <div class="boot-fail">
+      <p>漫游空间需要启用 JavaScript 才能走动和读信。</p>
+      <p><a href="/">回到见信如树写一封信</a></p>
+    </div>
+  </noscript>
+</main>
+<script type="module" src="/js/roam.js?v=67"></script>
+</body>
+</html>

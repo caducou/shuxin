@@ -4,24 +4,27 @@
    预缓存只放首屏必需且带版本号的资源：单个失败不拖垮整次安装，
    也不再预缓存页面 og 图等非首屏大图；匹配严格带上 ?v=，避免 immutable 旧缓存串版本。 */
 
-const CACHE = 'shuxin-v51';
+const CACHE = 'shuxin-v52';
 const MARKER = './__precache-complete-v41';
 const PRECACHE = [
   './',
   './index.html',
   './privacy.html',
-  './style.css?v=66',
-  './js/app.js?v=66',
-  './js/art.js?v=66',
-  './js/tree.js?v=66',
-  './js/boot.js?v=66',
-  './js/boot-legacy.js?v=66',
-  './js/i18n.js?v=66',
-  './js/ui.js?v=66',
-  './js/telemetry.js?v=66',
-  './js/turnstile.js?v=66',
-  './js/qr.js?v=66',
-  './fonts/fusion-pixel-12-hans.woff2?v=66',
+  './roam.html',
+  './roam.css?v=67',
+  './js/roam.js?v=67',
+  './style.css?v=67',
+  './js/app.js?v=67',
+  './js/art.js?v=67',
+  './js/tree.js?v=67',
+  './js/boot.js?v=67',
+  './js/boot-legacy.js?v=67',
+  './js/i18n.js?v=67',
+  './js/ui.js?v=67',
+  './js/telemetry.js?v=67',
+  './js/turnstile.js?v=67',
+  './js/qr.js?v=67',
+  './fonts/fusion-pixel-12-hans.woff2?v=67',
   './manifest.webmanifest',
   './icon-180.png',
   './icon-192.png',

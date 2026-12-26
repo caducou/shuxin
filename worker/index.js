@@ -28,7 +28,7 @@ const EXPORT_MAX = 1000;         // 一次最多导出多少封
 const ADMIN_EXPORT_COOLDOWN = 30; // 同一后台会话两次导出最短间隔（秒）
 const ADMIN_BATCH_COOLDOWN = 5;   // 同一后台会话两次批量操作最短间隔（秒）
 const HSTS = 'max-age=31536000; includeSubDomains';
-const APP_VERSION = '66'; // 与 public/index.html 的 ?v= 保持一致，/api/health 与发版冒烟用
+const APP_VERSION = '67'; // 与 public/index.html 的 ?v= 保持一致，/api/health 与发版冒烟用
 
 // 启动脚本已移到 js/boot.js，公开页不再需要 script-src 'unsafe-inline'
 const PUBLIC_CSP =
@@ -3755,7 +3755,7 @@ function managePage(_id) {
   <button class="ghost" id="back">回到首页</button>
   <p class="msg" id="msg" role="status"></p>
 </div>
-<script src="/js/manage.js?v=66"></script>
+<script src="/js/manage.js?v=67"></script>
 </body></html>`;
   return new Response(html, {
     headers: {
@@ -3830,6 +3830,22 @@ async function handlePublicFetch(req, env, ctx, url) {
     }
     if (p.startsWith('/admin/')) {
       return new Response('Not Found', { status: 404, headers: { ...ADMIN_HEADERS, 'content-type': 'text/plain; charset=utf-8' } });
+    }
+
+    if (p === '/roam' || p === '/roam/') {
+      if (req.method !== 'GET' && req.method !== 'HEAD') return methodNotAllowed();
+      const res = await env.ASSETS.fetch(new URL('/roam.html', url));
+      const h = new Headers(res.headers);
+      h.set('content-type', 'text/html; charset=utf-8');
+      h.set('cache-control', 'public, max-age=300');
+      h.set('content-security-policy', PUBLIC_CSP);
+      h.set('referrer-policy', 'no-referrer');
+      h.set('x-content-type-options', 'nosniff');
+      h.set('x-frame-options', 'SAMEORIGIN');
+      h.set('permissions-policy', 'camera=(), microphone=(), geolocation=()');
+      h.set('strict-transport-security', HSTS);
+      h.set('cross-origin-opener-policy', 'same-origin');
+      return new Response(res.body, { status: res.status, headers: h });
     }
 
     if (p === '/privacy' || p === '/privacy/') {

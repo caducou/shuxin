@@ -1,6 +1,6 @@
 @font-face{
   font-family:"Fusion Pixel";
-  src:url("fonts/fusion-pixel-12-hans.woff2?v=66") format("woff2");
+  src:url("fonts/fusion-pixel-12-hans.woff2?v=67") format("woff2");
   font-display:swap;
 }
 
@@ -65,7 +65,7 @@ body::after{
   position:absolute;z-index:6;pointer-events:none;
   top:max(12px,env(safe-area-inset-top));
   left:max(18px,env(safe-area-inset-left));
-  right:calc(max(12px,env(safe-area-inset-right)) + 42px);
+  right:calc(max(12px,env(safe-area-inset-right)) + 196px);
   display:flex;align-items:center;
   font-size:13px;font-weight:400;line-height:1.4;
   color:rgba(38,40,44,.42);
@@ -1176,4 +1176,23 @@ body::after{
     box-shadow:inset 0 0 0 1px rgba(240,205,133,.32)}
   .pill.manage-link:hover{background:rgba(255,255,255,.13);color:#ffe2a8}
   .qr-save{color:var(--ink);background:rgba(50,54,60,.94);box-shadow:inset 0 0 0 1px rgba(255,255,255,.12)}
+}
+
+/* ---------- 右上角入口：漫游空间 + 怎么玩 ---------- */
+.corner-nav{position:absolute;z-index:6;display:flex;align-items:center;gap:2px;
+  top:max(10px,env(safe-area-inset-top));right:max(12px,env(safe-area-inset-right))}
+.corner-nav .corner-about{position:static}
+.quiet.corner-roam{width:auto;min-width:44px;height:36px;padding:0 10px;border-radius:18px;
+  display:inline-flex;align-items:center;justify-content:center;gap:4px}
+.corner-roam .about-label{font-size:11px;line-height:1;letter-spacing:.05em;color:rgba(38,40,44,.72)}
+@media (prefers-color-scheme:dark){
+  .corner-roam .about-label{color:rgba(234,232,227,.74)}
+}
+@media (max-width:380px){
+  .corner-roam .about-label{display:none}
+  .quiet.corner-roam{padding:0 8px}
+}
+@media (max-width:560px){
+  .wordmark{right:calc(max(12px,env(safe-area-inset-right)) + 196px)}
+  .wordmark-quote{max-width:72px}
 }

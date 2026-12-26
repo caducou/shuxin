@@ -1,0 +1,137 @@
+/* 见信如树 — 信的漫游空间 */
+@font-face{
+  font-family:"Fusion Pixel";
+  src:url("fonts/fusion-pixel-12-hans.woff2?v=67") format("woff2");
+  font-display:swap;
+}
+:root{
+  color-scheme:light dark;
+  --ink:#26282c;
+  --ink-soft:rgba(38,40,44,.72);
+  --frost:rgba(255,255,255,.78);
+  --frost-edge:rgba(255,255,255,.7);
+  --serif:"Fusion Pixel","PingFang SC","Hiragino Sans GB","Microsoft YaHei","Noto Sans CJK SC",system-ui,-apple-system,"Songti SC",sans-serif;
+}
+*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
+a{color:inherit;text-decoration:none}
+[hidden]{display:none!important}
+html,body{height:100%}
+body{
+  font-family:var(--serif);color:var(--ink);overflow:hidden;overscroll-behavior:none;
+  -webkit-font-smoothing:antialiased;-webkit-user-select:none;user-select:none;
+  background:#dfe8dc;
+}
+.roam{position:fixed;inset:0}
+#scene{position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:none;cursor:grab}
+#scene:active{cursor:grabbing}
+#scene:focus-visible{outline:2px solid rgba(47,74,44,.7);outline-offset:-2px}
+
+/* ---------- HUD ---------- */
+.hud-top{
+  position:absolute;z-index:5;left:0;right:0;
+  top:max(10px,env(safe-area-inset-top));
+  padding:0 max(12px,env(safe-area-inset-right)) 0 max(12px,env(safe-area-inset-left));
+  display:flex;align-items:center;justify-content:space-between;gap:8px;pointer-events:none;
+}
+.hud-title{font-size:14px;font-weight:400;letter-spacing:.34em;text-indent:.34em;
+  color:rgba(38,40,44,.78);text-shadow:0 1px 0 rgba(255,255,255,.55);white-space:nowrap}
+.hud-btn{
+  pointer-events:auto;display:inline-flex;align-items:center;min-height:36px;padding:0 14px;
+  border-radius:18px;font-size:12px;letter-spacing:.06em;white-space:nowrap;
+  background:var(--frost);box-shadow:inset 0 0 0 1px var(--frost-edge),0 6px 18px rgba(30,34,28,.12);
+  -webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px);
+  transition:transform .18s ease,background .18s ease;
+}
+.hud-btn:hover{background:rgba(255,255,255,.94)}
+.hud-btn:active{transform:scale(.97)}
+.hud-plant{background:rgba(47,74,44,.92);color:#f2f6ec;box-shadow:0 8px 22px rgba(30,50,28,.3)}
+.hud-plant:hover{background:rgba(47,74,44,1)}
+.hud-hint{
+  position:absolute;z-index:5;left:50%;transform:translateX(-50%);
+  bottom:max(14px,calc(env(safe-area-inset-bottom) + 10px));
+  padding:7px 16px;border-radius:16px;font-size:11px;letter-spacing:.08em;white-space:nowrap;
+  color:var(--ink-soft);background:rgba(255,255,255,.6);
+  -webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px);
+  box-shadow:inset 0 0 0 1px rgba(255,255,255,.55);pointer-events:none;
+  max-width:calc(100vw - 24px);overflow:hidden;text-overflow:ellipsis;
+}
+.hud-note{
+  position:absolute;z-index:5;left:max(12px,env(safe-area-inset-left));
+  bottom:max(14px,calc(env(safe-area-inset-bottom) + 10px));
+  font-size:10px;letter-spacing:.06em;color:rgba(38,40,44,.55);pointer-events:none;
+}
+
+/* ---------- 移动端方向键 ---------- */
+.pad{
+  position:absolute;z-index:5;display:none;gap:6px;
+  right:max(12px,env(safe-area-inset-right));
+  bottom:max(52px,calc(env(safe-area-inset-bottom) + 46px));
+}
+.pad button{
+  width:46px;height:46px;border-radius:50%;font-size:16px;line-height:1;
+  background:rgba(255,255,255,.72);box-shadow:inset 0 0 0 1px rgba(255,255,255,.65),0 6px 16px rgba(30,34,28,.14);
+  -webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px);touch-action:none;
+}
+.pad button:active{background:rgba(255,255,255,.95)}
+@media (pointer:coarse){
+  .pad{display:flex}
+  .hud-hint{display:none}
+  .hud-note{bottom:max(14px,calc(env(safe-area-inset-bottom) + 10px))}
+}
+
+/* ---------- 信件弹窗 ---------- */
+.letter{
+  border:0;border-radius:6px;padding:34px 34px 26px;width:min(380px,calc(100vw - 36px));
+  margin:auto;background:#fdfcf8;color:#2b2d31;
+  box-shadow:0 30px 80px rgba(24,30,22,.35),inset 0 0 0 1px rgba(24,26,28,.08);
+  font-family:var(--serif);
+}
+.letter::backdrop{background:rgba(26,32,24,.34);-webkit-backdrop-filter:blur(3px);backdrop-filter:blur(3px)}
+.letter[open]{animation:letterIn .42s cubic-bezier(.16,1,.3,1) both}
+@keyframes letterIn{from{opacity:0;transform:translateY(14px) scale(.98)}}
+.letter-theme{font-size:10px;letter-spacing:.28em;color:rgba(47,74,44,.66);margin-bottom:14px}
+.letter-to{font-size:15px;font-weight:400;letter-spacing:.06em;margin-bottom:16px}
+.letter-body{font-size:13px;line-height:2.1;letter-spacing:.04em;white-space:pre-wrap;
+  -webkit-user-select:text;user-select:text}
+.letter-from{margin-top:20px;text-align:right;font-size:12px;letter-spacing:.06em;color:rgba(38,40,44,.78)}
+.letter-actions{display:flex;gap:8px;margin-top:26px}
+.letter-plant,.letter-close{
+  flex:1;display:inline-flex;align-items:center;justify-content:center;height:42px;border-radius:21px;
+  font-size:12px;letter-spacing:.1em;text-indent:.1em;transition:transform .18s ease,background .18s ease;
+}
+.letter-plant{background:#2f4a2c;color:#f2f6ec}
+.letter-plant:hover{background:#385a34}
+.letter-close{background:rgba(38,40,44,.07);box-shadow:inset 0 0 0 1px rgba(38,40,44,.1)}
+.letter-close:hover{background:rgba(38,40,44,.12)}
+.letter-plant:active,.letter-close:active{transform:scale(.97)}
+:where(button,a):focus-visible{outline:2px solid rgba(47,74,44,.65);outline-offset:2px}
+
+.boot-fail{
+  position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);z-index:9;
+  padding:28px 32px;border-radius:16px;background:rgba(255,255,255,.92);
+  font-size:13px;line-height:2;text-align:center;box-shadow:0 20px 50px rgba(30,34,28,.2);
+}
+.boot-fail a{border-bottom:1px solid rgba(38,40,44,.35)}
+
+@media (prefers-color-scheme:dark){
+  body{background:#141a16}
+  .hud-title{color:rgba(234,232,227,.85);text-shadow:0 1px 0 rgba(0,0,0,.4)}
+  .hud-btn{background:rgba(34,40,34,.82);color:#eae8e3;box-shadow:inset 0 0 0 1px rgba(255,255,255,.14),0 6px 18px rgba(0,0,0,.35)}
+  .hud-btn:hover{background:rgba(44,52,44,.92)}
+  .hud-plant{background:rgba(122,168,110,.92);color:#16210f}
+  .hud-plant:hover{background:rgba(140,186,126,1)}
+  .hud-hint{color:rgba(234,232,227,.78);background:rgba(28,34,28,.62);box-shadow:inset 0 0 0 1px rgba(255,255,255,.12)}
+  .hud-note{color:rgba(234,232,227,.55)}
+  .pad button{background:rgba(34,40,34,.8);color:#eae8e3;box-shadow:inset 0 0 0 1px rgba(255,255,255,.14),0 6px 16px rgba(0,0,0,.35)}
+  .pad button:active{background:rgba(52,62,52,.95)}
+  .letter::backdrop{background:rgba(0,0,0,.55)}
+}
+@media (prefers-reduced-motion:reduce){
+  .letter[open]{animation:none}
+  .hud-btn,.letter-plant,.letter-close{transition:none}
+}
+@media (max-width:480px){
+  .hud-title{display:none}
+  .letter{padding:28px 24px 22px}
+}
