@@ -3329,6 +3329,10 @@ async function testRound20Roam() {
   const swSrc = readFileSync(new URL('../public/sw.js', import.meta.url), 'utf8');
   ok(swSrc.includes("'./roam.html'") && swSrc.includes("'./js/roam.js?v=67'"),
     'SW 预缓存应包含漫游空间页面与脚本');
+  const wxVerify = readFileSync(
+    new URL('../public/b1d1b85bc11ee0d7b671a80eceddb691.txt', import.meta.url), 'utf8');
+  ok(wxVerify.trim() === '4d237860619c3693c59932817ce3b046f79fe727',
+    '微信域名验证文件内容应准确');
 }
 
 /* ---------- 跑 ---------- */
