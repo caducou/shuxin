@@ -8,9 +8,27 @@
 <meta name="theme-color" content="#141a16" media="(prefers-color-scheme: dark)" />
 <title>种下自己的树 · 信的漫游空间</title>
 <meta name="description" content="在信的漫游空间种下一棵树：信件将公开挂在路边，每个进入漫游空间的人都能看到。" />
+<meta name="robots" content="noindex" />
+<link rel="canonical" href="https://caducous.indevs.in/roam/write" />
+<meta property="og:url" content="https://caducous.indevs.in/roam/write" />
+<meta property="og:site_name" content="见信如树" />
+<meta property="og:locale" content="zh_CN" />
+<meta property="og:title" content="种下自己的树 · 信的漫游空间" />
+<meta property="og:description" content="在信的漫游空间种下一棵树：信件将公开挂在路边，每个进入漫游空间的人都能看到。" />
+<meta property="og:type" content="website" />
+<meta property="og:image" content="https://caducous.indevs.in/og.png" />
+<meta property="og:image:width" content="1200" />
+<meta property="og:image:height" content="630" />
+<meta property="og:image:alt" content="一张白卡纸，上面是像素画的小树，写着见信如树" />
+<meta property="og:image:type" content="image/png" />
+<meta name="twitter:card" content="summary_large_image" />
+<meta name="twitter:title" content="种下自己的树 · 信的漫游空间" />
+<meta name="twitter:description" content="在信的漫游空间种下一棵树：信件将公开挂在路边，每个进入漫游空间的人都能看到。" />
+<meta name="twitter:image" content="https://caducous.indevs.in/og.png" />
+<meta name="twitter:image:alt" content="一张白卡纸，上面是像素画的小树，写着见信如树" />
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%23d9dbdd'/%3E%3Cpath d='M16 27V13M16 17C16 17 9 16 8 9c6-1 8 5 8 5M16 20c0 0 7-1 8-8-6-1-8 5-8 5' stroke='%232f4a2c' stroke-width='2.5' fill='none'/%3E%3C/svg%3E" />
-<link rel="preload" href="/fonts/fusion-pixel-12-hans.woff2?v=68" as="font" type="font/woff2" crossorigin />
-<link rel="stylesheet" href="/roam.css?v=68" />
+<link rel="preload" href="/fonts/fusion-pixel-12-hans.woff2?v=69" as="font" type="font/woff2" crossorigin />
+<link rel="stylesheet" href="/roam.css?v=69" />
 </head>
 <body class="write-page">
 <main class="write">
@@ -27,6 +45,7 @@
       <li>这里<strong>不是</strong>首页那种只给一个人看的私密信件，<strong>没有密码、不能只给某个人看</strong>。</li>
       <li>请不要写真实姓名、电话、住址、学校班级等个人信息，也不要写只想对一个人说的话。</li>
       <li>想私密地寄给一个人，请回<a href="/">首页写信</a>，那里的信只有拿到链接的人能打开。</li>
+      <li>公开信会在路上保留 <strong>180 天</strong>，到期自动清理；种错了可以在漫游空间里删掉自己的树。</li>
     </ul>
   </section>
 
@@ -54,9 +73,9 @@
 
     <label class="field">
       <span>信的内容（所有人都能读到）</span>
-      <textarea id="bodyInput" name="body" rows="6" maxlength="300"
+      <textarea id="bodyInput" name="body" rows="6" maxlength="300" aria-describedby="bodyCounter formError"
         placeholder="写一句想留在这条路上的话吧。三两句就够了。"></textarea>
-      <span class="counter" id="bodyCounter">0 / 300</span>
+      <span class="counter" id="bodyCounter" aria-live="polite">0 / 300</span>
     </label>
 
     <div id="turnstileSlot" class="turnstile-slot" hidden></div>
@@ -66,9 +85,9 @@
       <span>我知道这封信会<strong>公开</strong>种在漫游空间的路上，<strong>每个进入的人都能看到</strong>，里面没有我的个人信息。</span>
     </label>
 
-    <p class="form-error" id="formError" role="alert" hidden></p>
+    <p class="form-error" id="formError" role="alert" aria-live="assertive" hidden></p>
     <button class="submit" id="submitBtn" type="submit" disabled>公开种下这棵树</button>
-    <p class="write-foot">提交即公开。违规或引流内容会被站长删除；每小时最多可种 5 棵。</p>
+    <p class="write-foot">提交即公开，保留 180 天。违规或引流内容会被站长删除；每小时最多可种 5 棵。</p>
   </form>
 
   <noscript>
@@ -78,6 +97,6 @@
     </div>
   </noscript>
 </main>
-<script type="module" src="/js/roam-write.js?v=68"></script>
+<script type="module" src="/js/roam-write.js?v=69"></script>
 </body>
 </html>

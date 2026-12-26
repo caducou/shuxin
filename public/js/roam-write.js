@@ -3,6 +3,8 @@
    所有人都能读。页面醒目告知 + 勾选确认后才能提交，服务端同样校验
    publicAck；配置了 Turnstile 时先完成人机验证再提交。 */
 
+import { createTelemetry } from './telemetry.js?v=69';
+const { reportClientError } = createTelemetry({ toast: () => {} });
 const form = document.getElementById('roamWriteForm');
 const toInput = document.getElementById('toInput');
 const fromInput = document.getElementById('fromInput');
@@ -28,6 +30,27 @@ function refresh(done) {
   submitBtn.disabled = submitting || !ackInput.checked || !bodyInput.value.trim() ||
     (turnstileRequired && !turnstileToken);
 }
+const DRAFT_KEY = 'shuxin-roam-draft';
+function saveDraft() {
+  try {
+    sessionStorage.setItem(DRAFT_KEY, JSON.stringify({
+      to: toInput.value, from: fromInput.value, body: bodyInput.value,
+      theme: (form.querySelector('input[name="theme"]:checked') || {}).value || 'leaves',
+      ack: ackInput.checked,
+    }));
+  } catch { /* ignore */ }
+}
+try {
+  const d = JSON.parse(sessionStorage.getItem(DRAFT_KEY) || 'null');
+  if (d) {
+    toInput.value = d.to || ''; fromInput.value = d.from || '';
+    bodyInput.value = d.body || ''; ackInput.checked = !!d.ack;
+    const radio = form.querySelector(`input[name="theme"][value="${d.theme}"]`);
+    if (radio) radio.checked = true;
+  }
+} catch { /* ignore */ }
+form.addEventListener('input', saveDraft);
+form.addEventListener('change', saveDraft);
 bodyInput.addEventListener('input', refresh);
 ackInput.addEventListener('change', refresh);
 
@@ -76,8 +99,9 @@ const ERRORS = {
   too_long: '信太长了，最多 300 字。',
   bad_name: '收件人或署名太长了，最多 14 字。',
   bad_theme: '选的树不对，重新选一个。',
-  sensitive_content: '内容里有不适合公开挂在路边的话（外链、联系方式或违规词），改一改再种。',
-  rate_limited: '种得太快了，每小时最多 5 棵，过一会儿再来。',
+  sensitive_content: '内容被拦下了：里面有外链、联系方式或违规词，不适合公开挂在路边。改一改再种。',
+  rate_limited: '种得太快了：你每小时最多种 5 棵，过一会儿再来。',
+  global_rate_limited: '今天路上新种的树已经够多了，全站名额用完，明天再来种吧。',
   turnstile_required: '请先完成人机验证。',
   turnstile_failed: '人机验证没通过，再试一次。',
   turnstile_unavailable: '人机验证服务暂时不可用，过一会儿再试。',
@@ -109,14 +133,30 @@ form.addEventListener('submit', async e => {
     });
     const data = await res.json().catch(() => null);
     if (!res.ok || !data || !data.ok) {
-      showError(ERRORS[data && data.error] || '没种上，网络或服务出了问题，再试一次。');
+      let msg = ERRORS[data && data.error] || '没种上，网络或服务出了问题，再试一次。';
+      const retryAfter = Number(res.headers.get('retry-after')) || 0;
+      if (data && data.error === 'rate_limited' && retryAfter > 0) {
+        msg += '约 ' + Math.max(1, Math.ceil(retryAfter / 60)) + ' 分钟后可以再种。';
+      }
+      reportClientError('roam_submit_failed');
+      showError(msg);
       submitBtn.textContent = '公开种下这棵树';
       refresh(true);
       return;
     }
+    try { sessionStorage.removeItem(DRAFT_KEY); } catch { /* ignore */ }
+    // 保存一次性自助删除凭证（只存本机），种错了可在漫游空间删自己的树
+    if (data.deleteToken && data.letter && data.letter.id) {
+      try {
+        const own = JSON.parse(localStorage.getItem('shuxin-roam-own') || '{}') || {};
+        own[data.letter.id] = data.deleteToken;
+        localStorage.setItem('shuxin-roam-own', JSON.stringify(own));
+      } catch { /* 存不下也不挡种树 */ }
+    }
     // 种好了：回漫游空间并定位到新种的树
     location.href = data.url || ('/roam?planted=' + encodeURIComponent(data.letter.id));
   } catch {
+    reportClientError('roam_submit_failed');
     showError('没种上，网络断了，再试一次。');
     submitBtn.textContent = '公开种下这棵树';
     refresh(true);

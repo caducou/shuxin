@@ -165,6 +165,7 @@ export function adminPage(nonce) {
   .badge.medium{background:#fdf1dd;color:#8c5a12}
   .badge.high{background:#f8e2df;color:#a42c21}
   .badge.roam{background:#e3f0e8;color:#1f6b38}
+  .badge.report{background:#fbe3da;color:#a03a24}
   .kind-tabs{display:inline-flex;gap:4px;margin-left:12px;vertical-align:middle}
   .kind-tabs .btn[aria-pressed="true"]{background:#2f4636;color:#fff;border-color:#2f4636}
   .pager{display:flex;gap:10px;align-items:center;justify-content:flex-end;margin-top:10px;font-size:12px;color:rgba(35,38,43,.6)}
@@ -768,6 +769,7 @@ export function adminPage(nonce) {
         if (q && ((it.id + ' ' + (it.to || '') + ' ' + (it.from || '') + ' ' + (it.body || '')).toLowerCase().indexOf(q) < 0)) return false;
         return true;
       });
+      items.sort(function(a, b){ return (b.reports || 0) - (a.reports || 0); });
       renderRoamRows(items);
       $('#pageInfo').textContent = '漫游公开信共 ' + (d.total != null ? d.total : items.length) + ' 封 · 当前显示 ' + items.length + ' 封（最新在前）';
       say('listMsg', '');
@@ -796,6 +798,10 @@ export function adminPage(nonce) {
       idTd.appendChild(el('span', '', it.id));
       idTd.appendChild(document.createTextNode(' '));
       idTd.appendChild(badge('漫游公开', 'roam'));
+      if (it.reports > 0) {
+        idTd.appendChild(document.createTextNode(' '));
+        idTd.appendChild(badge('举报 ' + it.reports, 'report'));
+      }
       tr.appendChild(idTd);
       tr.appendChild(el('td', '', fmt(it.createdAt)));
       tr.appendChild(el('td', '', '公开中'));

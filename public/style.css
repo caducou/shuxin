@@ -1,6 +1,6 @@
 @font-face{
   font-family:"Fusion Pixel";
-  src:url("fonts/fusion-pixel-12-hans.woff2?v=68") format("woff2");
+  src:url("fonts/fusion-pixel-12-hans.woff2?v=69") format("woff2");
   font-display:swap;
 }
 
@@ -65,7 +65,7 @@ body::after{
   position:absolute;z-index:6;pointer-events:none;
   top:max(12px,env(safe-area-inset-top));
   left:max(18px,env(safe-area-inset-left));
-  right:calc(max(12px,env(safe-area-inset-right)) + 196px);
+  right:max(18px,env(safe-area-inset-right));
   display:flex;align-items:center;
   font-size:13px;font-weight:400;line-height:1.4;
   color:rgba(38,40,44,.42);
@@ -113,7 +113,7 @@ body::after{
 .privacy-link{
   position:absolute;z-index:5;
   left:max(18px,env(safe-area-inset-left));
-  bottom:max(10px,calc(env(safe-area-inset-bottom) + 8px));
+  bottom:max(3px,env(safe-area-inset-bottom));
   font-size:11px;letter-spacing:.06em;color:rgba(38,40,44,.58);
   border-bottom:1px solid transparent;
   transition:color var(--dur-fast),border-color var(--dur-fast);
@@ -1034,7 +1034,7 @@ body::after{
 
 
 /* ---------- 怎么玩按钮 ---------- */
-.quiet.corner-about{width:auto;min-width:44px;height:36px;padding:0 10px;border-radius:18px;
+.quiet.corner-about{width:44px;min-width:44px;height:36px;padding:0;border-radius:18px;
   display:inline-flex;align-items:center;justify-content:center;gap:4px}
 .corner-about .about-label{font-size:11px;line-height:1;letter-spacing:.05em;color:rgba(38,40,44,.58)}
 
@@ -1146,7 +1146,7 @@ body::after{
 
 /* 触控热区：隐私说明链接与分享面板关闭按钮补足约 40px */
 @media (pointer:coarse){
-  .privacy-link{display:inline-flex;align-items:center;min-height:40px;padding:0 6px;margin-left:-6px}
+  .privacy-link{display:inline-flex;align-items:flex-end;min-height:40px;padding:0 6px 2px;margin-left:-6px}
   .share-close{min-height:36px;padding:0 14px}
 }
 
@@ -1180,7 +1180,7 @@ body::after{
 
 /* ---------- 右上角入口：漫游空间 + 怎么玩 ---------- */
 .corner-nav{position:absolute;z-index:6;display:flex;align-items:center;gap:2px;
-  top:max(10px,env(safe-area-inset-top));right:max(12px,env(safe-area-inset-right))}
+  top:calc(max(10px,env(safe-area-inset-top)) + 30px);right:max(12px,env(safe-area-inset-right))}
 .corner-nav .corner-about{position:static}
 .quiet.corner-roam{width:auto;min-width:44px;height:36px;padding:0 10px;border-radius:18px;
   display:inline-flex;align-items:center;justify-content:center;gap:4px}
@@ -1193,6 +1193,19 @@ body::after{
   .quiet.corner-roam{padding:0 8px}
 }
 @media (max-width:560px){
-  .wordmark{right:calc(max(12px,env(safe-area-inset-right)) + 196px)}
-  .wordmark-quote{max-width:72px}
+  .wordmark-quote{max-width:none}
 }
+
+/* 首次访问小芽（漫游入口）一次性气泡提示 */
+.roam-bubble{position:absolute;top:calc(100% + 8px);right:44px;z-index:7;white-space:nowrap;
+  font-size:11px;letter-spacing:.05em;padding:7px 12px;border-radius:14px;
+  color:#2f4a2c;background:rgba(255,252,240,.96);
+  box-shadow:0 10px 26px rgba(30,34,28,.18),inset 0 0 0 1px rgba(90,120,80,.3);
+  animation:roamBubbleIn .4s cubic-bezier(.16,1,.3,1) both}
+.roam-bubble::after{content:"";position:absolute;top:-5px;right:26px;width:10px;height:10px;
+  background:inherit;transform:rotate(45deg);box-shadow:inset 1px 1px 0 rgba(90,120,80,.3)}
+@keyframes roamBubbleIn{from{opacity:0;transform:translateY(-4px)}}
+@media (prefers-color-scheme:dark){
+  .roam-bubble{color:#d8e8cf;background:rgba(40,52,40,.96)}
+}
+@media (prefers-reduced-motion:reduce){.roam-bubble{animation:none}}

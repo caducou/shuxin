@@ -28,7 +28,7 @@ const EXPORT_MAX = 1000;         // 一次最多导出多少封
 const ADMIN_EXPORT_COOLDOWN = 30; // 同一后台会话两次导出最短间隔（秒）
 const ADMIN_BATCH_COOLDOWN = 5;   // 同一后台会话两次批量操作最短间隔（秒）
 const HSTS = 'max-age=31536000; includeSubDomains';
-const APP_VERSION = '68'; // 与 public/index.html 的 ?v= 保持一致，/api/health 与发版冒烟用
+const APP_VERSION = '69'; // 与 public/index.html 的 ?v= 保持一致，/api/health 与发版冒烟用
 
 // 启动脚本已移到 js/boot.js，公开页不再需要 script-src 'unsafe-inline'
 const PUBLIC_CSP =
@@ -1533,29 +1533,56 @@ async function createLetter(req, env, ctx) {
    防滥用：Turnstile（配置时）+ 同 IP 每小时限量 + 敏感词/外链/联系方式基础过滤；
    管理员可在后台接口删除（moderator 及以上），删除记审计。 */
 const ROAM_RATE_LIMIT = 5;       // 同一 IP 每小时最多在漫游空间种 5 棵
+const ROAM_GLOBAL_DAILY_LIMIT = 100; // 全站每天最多新种 100 棵，防换 IP 刷满列表
+const ROAM_REPORT_LIMIT = 10;    // 同一 IP 每小时最多举报 10 次
+const ROAM_TTL = 180 * 86400;    // 公开信保留 180 天，到期自动清理
 const ROAM_LIST_LIMIT = 60;      // 漫游页一次最多带回最新 60 封公开信
 const ROAM_PREFIX = 'roam:';
 const pendingRoamCreates = new Map();
-// 基础敏感词：只挡明显违规/引流，宁可漏过靠管理员删，也不误伤正常信件
+let pendingRoamGlobal = 0;
+// 基础敏感词：挡明显违规/引流；归一化后匹配，拆字/加符号/谐音写法也挡得住一部分，
+// 仍以管理员事后删除与举报为兜底，宁可漏过也不误伤正常信件
 const ROAM_BLOCKED = [
-  '赌博', '博彩', '彩票代购', '色情', '裸聊', '约炮', '刷单', '兼职赚钱',
-  '加微信', '加qq', '加QQ', '微信号', 'qq号', 'QQ号', '私聊我', '扫码进群',
-  '代开发票', '办证', '贷款秒批', '信用卡套现',
+  // 赌博博彩
+  '赌博', '博彩', '彩票代购', '赌球', '赌场', '六合彩', '时时彩', '网赌', 'dubo', 'bocai',
+  // 色情招嫖
+  '色情', '裸聊', '约炮', '嫖娼', '卖淫', '援交', '成人视频', '黄片', 'se情', 'luoliao',
+  // 诈骗引流
+  '刷单', '兼职赚钱', '日赚', '月入过万', '稳赚不赔', '投资理财群', '杀猪盘', '冒充客服',
+  '加微信', '微信号', '威信号', '薇信号', 'v信', 'vx号', '加qq', 'qq号', '私聊我', '扫码进群',
+  '加我好友', '私信我领', '免费领取', '点击领取', '点链接', '复制口令',
+  // 违法服务
+  '代开发票', '办证', '贷款秒批', '信用卡套现', '套现', '代写论文', '代考', '替考',
+  '出售身份证', '买卖银行卡', '跑分', '洗钱', '毒品', '冰毒', '大麻出售', '枪支',
+  // 辱骂骚扰（只挡最明显的）
+  '去死吧', '杀了你', '人肉搜索', '开盒挂人',
 ];
+function roamNormalize(text) {
+  // NFKC 折全角/兼容字 → 小写 → 去掉一切分隔符与标点，拆字加符号也拼得回来
+  return String(text || '')
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/[\u200b-\u200f\ufeff]/g, '')
+    .replace(/[^a-z0-9\u4e00-\u9fff]/g, '');
+}
 function roamContentBlocked(text) {
   const s = String(text || '');
-  const lower = s.toLowerCase();
-  for (const w of ROAM_BLOCKED) if (lower.includes(w.toLowerCase())) return true;
-  // 外链与联系方式：公开信不许引流，也不许把手机号/身份证号挂到路上
-  if (/https?:\/\/|www\.|[a-z0-9-]+\.(com|cn|net|org|io|xyz|top|vip)\b/i.test(s)) return true;
-  if (/1[3-9]\d{9}/.test(s.replace(/[\s-]/g, ''))) return true;
-  if (/\d{17}[\dXx]/.test(s.replace(/[\s-]/g, ''))) return true;
+  const norm = roamNormalize(s);
+  for (const w of ROAM_BLOCKED) if (norm.includes(roamNormalize(w))) return true;
+  // 外链与联系方式：公开信不许引流，也不许把手机号/身份证号挂到路上；
+  // 域名里夹空格/中文句号的写法一并挡
+  if (/https?\s*[:：]\s*\/\s*\//i.test(s)) return true;
+  if (/www\s*[.。．]/i.test(s)) return true;
+  if (/[a-z0-9-]+\s*[.。．]\s*(com|cn|net|org|io|xyz|top|vip|cc|me)\b/i.test(s)) return true;
+  const digits = s.replace(/\D/g, '');
+  if (/1[3-9]\d{9}/.test(digits)) return true;
+  if (/\d{17}[\dx]/i.test(s.replace(/[\s-]/g, ''))) return true;
   return false;
 }
 function roamKey(nowMs, id) {
   return ROAM_PREFIX + String(9999999999999 - nowMs).padStart(13, '0') + ':' + id;
 }
-async function listRoamLetters(env, limit = ROAM_LIST_LIMIT) {
+async function listRoamLetters(env, limit = ROAM_LIST_LIMIT, { reports = false } = {}) {
   const out = [];
   let cursor;
   for (let page = 0; page < 3 && out.length < limit; page++) {
@@ -1568,7 +1595,7 @@ async function listRoamLetters(env, limit = ROAM_LIST_LIMIT) {
         if (!raw) continue;
         const d = JSON.parse(raw);
         if (!d || typeof d.body !== 'string' || !d.body.trim()) continue;
-        out.push({
+        const rec = {
           id: String(d.id || k.name.split(':').pop() || ''),
           to: normalizeName(d.to || '路过的人').slice(0, MAX_NAME) || '路过的人',
           from: normalizeName(d.from || '种树的人').slice(0, MAX_NAME) || '种树的人',
@@ -1576,7 +1603,17 @@ async function listRoamLetters(env, limit = ROAM_LIST_LIMIT) {
           theme: THEMES.has(d.theme) ? d.theme : 'leaves',
           createdAt: Number(d.createdAt) || 0,
           _key: k.name,
-        });
+          _deleteHash: typeof d.deleteHash === 'string' ? d.deleteHash : '',
+        };
+        if (reports) {
+          let count = 0;
+          try {
+            const rep = JSON.parse(await env.LETTERS.get('roamrep:' + rec.id) || 'null');
+            count = Math.max(0, Number(rep && rep.count) || 0);
+          } catch { count = 0; }
+          rec.reports = count;
+        }
+        out.push(rec);
       } catch { /* 坏记录跳过，不拖垮列表 */ }
     }
     if (!r || r.list_complete || !r.cursor) break;
@@ -1585,7 +1622,7 @@ async function listRoamLetters(env, limit = ROAM_LIST_LIMIT) {
   return out;
 }
 async function roamLettersList(env) {
-  const letters = (await listRoamLetters(env)).map(({ _key, ...rest }) => rest);
+  const letters = (await listRoamLetters(env)).map(({ _key, _deleteHash, ...rest }) => rest);
   return json({ letters }, 200, { 'cache-control': 'public, max-age=30' });
 }
 async function createRoamLetter(req, env, ctx) {
@@ -1620,6 +1657,18 @@ async function createRoamLetter(req, env, ctx) {
   if (usedBefore + (pendingRoamCreates.get(ip) || 0) >= limit) {
     return fail('rate_limited', 429, { 'retry-after': retry() });
   }
+  // 全站日上限：换 IP 也刷不满列表，站长寄语另有固定占位（前端合并逻辑）
+  const dayBucket = 'rl:roam:global:' + new Date().toISOString().slice(0, 10);
+  const globalLimit = Number(env.ROAM_GLOBAL_DAILY_LIMIT) || ROAM_GLOBAL_DAILY_LIMIT;
+  const globalUsed = Number(await env.LETTERS.get(dayBucket)) || 0;
+  const retryTomorrow = () => {
+    const now = new Date();
+    const end = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1);
+    return String(Math.max(1, Math.floor((end - now.getTime()) / 1000)));
+  };
+  if (globalUsed + pendingRoamGlobal >= globalLimit) {
+    return fail('global_rate_limited', 429, { 'retry-after': retryTomorrow() });
+  }
   if (turnstileSettings(env)) {
     const tsToken = typeof body.turnstileToken === 'string' && body.turnstileToken
       ? body.turnstileToken
@@ -1634,27 +1683,42 @@ async function createRoamLetter(req, env, ctx) {
   const pending = pendingRoamCreates.get(ip) || 0;
   if (used + pending >= limit) return fail('rate_limited', 429, { 'retry-after': retry() });
   pendingRoamCreates.set(ip, pending + 1);
+  pendingRoamGlobal++;
   let created = false;
   try {
     const nowMs = Date.now();
     const id = randomId(10);
-    const rec = { id, to, from, body: text, theme, createdAt: Math.floor(nowMs / 1000) };
-    await env.LETTERS.put(roamKey(nowMs, id), JSON.stringify(rec));
+    // 一次性自助删除凭证：原文只在本次响应里返回一次，KV 只存哈希；
+    // 前端存 localStorage，种错了可自己删，不用等管理员
+    const deleteToken = randomId(24);
+    const rec = {
+      id, to, from, body: text, theme,
+      createdAt: Math.floor(nowMs / 1000),
+      deleteHash: await sha256hex(deleteToken),
+    };
+    await env.LETTERS.put(roamKey(nowMs, id), JSON.stringify(rec), { expirationTtl: ROAM_TTL });
     created = true;
-    return json({ ok: true, letter: rec, url: '/roam?planted=' + id });
+    const { deleteHash, ...pub } = rec;
+    return json({ ok: true, letter: pub, deleteToken, url: '/roam?planted=' + id });
   } finally {
     const left = (pendingRoamCreates.get(ip) || 1) - 1;
     if (left > 0) pendingRoamCreates.set(ip, left); else pendingRoamCreates.delete(ip);
+    pendingRoamGlobal = Math.max(0, pendingRoamGlobal - 1);
     if (created) {
       try {
         const cur = Number(await env.LETTERS.get(bucket)) || 0;
         await env.LETTERS.put(bucket, String(Math.max(cur, used + pending + 1)), { expirationTtl: 3600 * 2 });
       } catch { /* ignore */ }
+      try {
+        const cur = Number(await env.LETTERS.get(dayBucket)) || 0;
+        await env.LETTERS.put(dayBucket, String(Math.max(cur, globalUsed + 1)), { expirationTtl: 3600 * 36 });
+      } catch { /* ignore */ }
     }
   }
 }
 async function adminRoamLetters(env) {
-  const letters = (await listRoamLetters(env, 200)).map(({ _key, ...rest }) => rest);
+  const letters = (await listRoamLetters(env, 200, { reports: true }))
+    .map(({ _key, _deleteHash, ...rest }) => rest);
   return adminJson({ letters, total: letters.length });
 }
 async function adminDeleteRoamLetter(id, env, actor) {
@@ -1662,8 +1726,57 @@ async function adminDeleteRoamLetter(id, env, actor) {
   const hit = letters.find(l => l.id === id);
   if (!hit) return adminJson({ error: 'missing' }, 404);
   await env.LETTERS.delete(hit._key);
+  try { await env.LETTERS.delete('roamrep:' + id); } catch { /* ignore */ }
   await audit(env, { action: 'roam_delete', result: 'ok', actor, letterId: id, detail: '漫游空间公开信已删除' });
   return adminJson({ ok: true, id });
+}
+
+/* 自助删除：凭种树时返回的一次性凭证删自己的公开信 */
+async function deleteOwnRoamLetter(id, req, env, ctx) {
+  const parsed = await readBody(req, 4096);
+  const token = parsed.body && typeof parsed.body.deleteToken === 'string' ? parsed.body.deleteToken : '';
+  if (!token) return json({ error: 'bad_request' }, 400);
+  const letters = await listRoamLetters(env, 500);
+  const hit = letters.find(l => l.id === id);
+  if (!hit) return json({ error: 'missing' }, 404);
+  if (!hit._deleteHash || !timingSafeEqual(await sha256hex(token), hit._deleteHash)) {
+    bumpErrorMetric(env, ctx, 'roam.delete_forbidden');
+    return json({ error: 'forbidden' }, 403);
+  }
+  await env.LETTERS.delete(hit._key);
+  try { await env.LETTERS.delete('roamrep:' + id); } catch { /* ignore */ }
+  return json({ ok: true, id });
+}
+
+/* 举报：限频 + 同 IP 同信 24 小时只计一次；计数只进后台列表，不公开 */
+async function reportRoamLetter(id, req, env, ctx) {
+  const letters = await listRoamLetters(env, 500);
+  const hit = letters.find(l => l.id === id);
+  if (!hit) return json({ error: 'missing' }, 404);
+  const ipRaw = req.headers.get('cf-connecting-ip') || 'local';
+  const ip = await purposeHash(env, 'roam-report-ip', ipRaw);
+  const bucket = 'rl:roamrep:' + ip + ':' + new Date().toISOString().slice(0, 13);
+  const used = Number(await env.LETTERS.get(bucket)) || 0;
+  if (used >= ROAM_REPORT_LIMIT) {
+    bumpErrorMetric(env, ctx, 'roam.report_rate_limited');
+    return json({ error: 'rate_limited' }, 429, { 'retry-after': '3600' });
+  }
+  const dedupeKey = 'roamrepip:' + id + ':' + ip;
+  if (await env.LETTERS.get(dedupeKey)) return json({ ok: true, already: true });
+  await env.LETTERS.put(dedupeKey, '1', { expirationTtl: 86400 });
+  let count = 0;
+  try {
+    const rep = JSON.parse(await env.LETTERS.get('roamrep:' + id) || 'null');
+    count = Math.max(0, Number(rep && rep.count) || 0);
+  } catch { count = 0; }
+  count++;
+  await env.LETTERS.put('roamrep:' + id,
+    JSON.stringify({ count, lastAt: Math.floor(Date.now() / 1000) }),
+    { expirationTtl: ROAM_TTL });
+  try {
+    await env.LETTERS.put(bucket, String(used + 1), { expirationTtl: 3600 * 2 });
+  } catch { /* ignore */ }
+  return json({ ok: true, reports: count });
 }
 
 /* ---------- 读取 ----------
@@ -3907,7 +4020,7 @@ function managePage(_id) {
   <button class="ghost" id="back">回到首页</button>
   <p class="msg" id="msg" role="status"></p>
 </div>
-<script src="/js/manage.js?v=68"></script>
+<script src="/js/manage.js?v=69"></script>
 </body></html>`;
   return new Response(html, {
     headers: {
@@ -4093,6 +4206,15 @@ async function handlePublicFetch(req, env, ctx, url) {
       if (req.method === 'POST') return createRoamLetter(req, env, ctx);
       return allowOnly('GET, HEAD, POST');
     }
+    {
+      const rm = p.match(/^\/api\/roam\/letters\/([a-z0-9]{6,16})\/(report|delete)\/?$/);
+      if (rm) {
+        if (req.method !== 'POST') return allowOnly('POST');
+        return rm[2] === 'report'
+          ? reportRoamLetter(rm[1], req, env, ctx)
+          : deleteOwnRoamLetter(rm[1], req, env, ctx);
+      }
+    }
     if (p === '/api/letters') {
       if (req.method === 'POST') return createLetter(req, env, ctx);
       return allowOnly('POST');
@@ -4137,7 +4259,16 @@ async function handlePublicFetch(req, env, ctx, url) {
     if (p.startsWith('/api/')) return json({ error: 'not_found' }, 404);
 
     // 静态资源也套一层安全头；cache-control 等原有头保持不动
-    const res = await env.ASSETS.fetch(req);
+    let res = await env.ASSETS.fetch(req);
+    // 品牌化 404：页面类请求找不到时给一页能看懂的引导（回首页/漫游），
+    // 不再是空响应；带扩展名的资源请求保持原样 404，不冒充 HTML
+    if (res.status === 404 && (req.method === 'GET' || req.method === 'HEAD') &&
+        !/\.[a-z0-9]{2,5}$/i.test(p)) {
+      try {
+        const nf = await env.ASSETS.fetch(new URL('/404.html', url));
+        if (nf.ok) res = new Response(nf.body, { status: 404, statusText: 'Not Found', headers: nf.headers });
+      } catch { /* 兜底失败就返回原 404 */ }
+    }
     const h = new Headers(res.headers);
     h.set('referrer-policy', 'no-referrer');
     h.set('x-content-type-options', 'nosniff');

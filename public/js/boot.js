@@ -29,4 +29,19 @@
       show('试了两次都没下来。检查一下网络，或者换用系统浏览器打开。');
     }
   }, 6000);
+  /* 首次访问：小芽（漫游空间入口）一次性气泡，点过/看过就不再出现 */
+  try {
+    var bubble = document.getElementById('roamBubble');
+    var roamLink = document.querySelector('.corner-roam');
+    if (bubble && roamLink && !localStorage.getItem('shuxin-roam-bubble-seen')) {
+      setTimeout(function () { bubble.hidden = false; }, 1200);
+      var dismiss = function () {
+        bubble.hidden = true;
+        try { localStorage.setItem('shuxin-roam-bubble-seen', '1'); } catch { /* ignore */ }
+      };
+      roamLink.addEventListener('click', dismiss);
+      bubble.addEventListener('click', dismiss);
+      setTimeout(dismiss, 9000);
+    }
+  } catch { /* ignore */ }
 })();

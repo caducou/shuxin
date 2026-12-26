@@ -1,32 +1,27 @@
 /* 见信如树 — 静态资源缓存
    页面和脚本走 network-first（保证一改就能看到），
    字体和图片走 cache-first（它们最大、也最少变）。
-   预缓存只放首屏必需且带版本号的资源：单个失败不拖垮整次安装，
+   预缓存只放首页首屏必需且带版本号的资源（漫游页/写信页走运行时缓存，打开过才缓存）：单个失败不拖垮整次安装，
    也不再预缓存页面 og 图等非首屏大图；匹配严格带上 ?v=，避免 immutable 旧缓存串版本。 */
 
-const CACHE = 'shuxin-v53';
+const CACHE = 'shuxin-v54';
 const MARKER = './__precache-complete-v41';
 const PRECACHE = [
   './',
   './index.html',
   './privacy.html',
-  './roam.html',
-  './roam-write.html',
-  './js/roam-write.js?v=68',
-  './roam.css?v=68',
-  './js/roam.js?v=68',
-  './style.css?v=68',
-  './js/app.js?v=68',
-  './js/art.js?v=68',
-  './js/tree.js?v=68',
-  './js/boot.js?v=68',
-  './js/boot-legacy.js?v=68',
-  './js/i18n.js?v=68',
-  './js/ui.js?v=68',
-  './js/telemetry.js?v=68',
-  './js/turnstile.js?v=68',
-  './js/qr.js?v=68',
-  './fonts/fusion-pixel-12-hans.woff2?v=68',
+  './style.css?v=69',
+  './js/app.js?v=69',
+  './js/art.js?v=69',
+  './js/tree.js?v=69',
+  './js/boot.js?v=69',
+  './js/boot-legacy.js?v=69',
+  './js/i18n.js?v=69',
+  './js/ui.js?v=69',
+  './js/telemetry.js?v=69',
+  './js/turnstile.js?v=69',
+  './js/qr.js?v=69',
+  './fonts/fusion-pixel-12-hans.woff2?v=69',
   './manifest.webmanifest',
   './icon-180.png',
   './icon-192.png',

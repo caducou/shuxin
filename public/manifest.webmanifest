@@ -37,7 +37,24 @@
       "description": "打开就能写一封新信",
       "url": "/?write=1",
       "icons": [
-        { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png" }
+        {
+          "src": "/icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    },
+    {
+      "name": "漫游空间",
+      "short_name": "漫游空间",
+      "description": "去信的漫游空间走走，读路边的信",
+      "url": "/roam",
+      "icons": [
+        {
+          "src": "/icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
       ]
     }
   ]

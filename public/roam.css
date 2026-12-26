@@ -1,7 +1,7 @@
 /* 见信如树 — 信的漫游空间 */
 @font-face{
   font-family:"Fusion Pixel";
-  src:url("fonts/fusion-pixel-12-hans.woff2?v=68") format("woff2");
+  src:url("fonts/fusion-pixel-12-hans.woff2?v=69") format("woff2");
   font-display:swap;
 }
 :root{
@@ -157,6 +157,7 @@ body.write-page{overflow:auto;-webkit-user-select:auto;user-select:auto;
   font:inherit;font-size:14px;color:var(--ink);background:rgba(255,255,255,.9);
   border:1px solid rgba(47,74,44,.25);border-radius:10px;padding:12px 14px;width:100%}
 .field textarea{line-height:1.9;resize:vertical;min-height:130px}
+.field input::placeholder,.field textarea::placeholder{color:rgba(38,40,44,.42)}
 .field input:focus,.field textarea:focus{outline:2px solid rgba(47,74,44,.55);outline-offset:1px}
 .counter{align-self:flex-end;font-size:11px;color:var(--ink-soft)}
 .theme-row{display:flex;flex-wrap:wrap;gap:8px}
@@ -191,11 +192,46 @@ body.write-page{overflow:auto;-webkit-user-select:auto;user-select:auto;
   .public-notice-head{color:#e8c26a}
   .public-notice li{color:#e3d9bd}
   .public-notice a{color:#a8cc96;border-bottom-color:rgba(168,204,150,.5)}
+  .field>span,.field legend{color:rgba(234,232,227,.88)}
+  .counter,.turnstile-slot,.write-foot{color:rgba(234,232,227,.72)}
   .field input[type="text"],.field textarea{background:rgba(34,40,34,.9);color:#eae8e3;
     border-color:rgba(255,255,255,.18)}
+  .field input::placeholder,.field textarea::placeholder{color:rgba(234,232,227,.45)}
+  .theme-row label{color:#eae8e3}
+  .ack span{color:#eae8e3}
   .theme-row label{background:rgba(34,40,34,.85);box-shadow:inset 0 0 0 1px rgba(255,255,255,.14)}
   .ack{background:rgba(34,40,34,.85)}
   .form-error{background:rgba(60,28,22,.9);color:#f0b8ac}
   .submit{background:rgba(122,168,110,.95);color:#16210f}
 }
 @media (max-width:480px){.write-top-spacer{display:none}.write-title{letter-spacing:.18em;text-indent:0}}
+
+/* ---------- 举报/自删/上一封下一封/信件列表/重试 ---------- */
+.hud-retry{position:absolute;z-index:6;left:max(12px,env(safe-area-inset-left));
+  bottom:max(38px,calc(env(safe-area-inset-bottom) + 34px));min-height:36px;padding:0 14px;
+  border-radius:18px;font-size:11px;background:rgba(255,244,214,.94);color:#6b4e12;
+  box-shadow:inset 0 0 0 1px rgba(160,120,40,.4),0 6px 16px rgba(30,34,28,.16)}
+.letter-list{position:absolute;z-index:4;left:12px;top:64px;width:1px;height:1px;overflow:hidden;
+  clip-path:inset(50%);white-space:nowrap}
+.letter-list:focus-within{width:min(320px,calc(100vw - 24px));height:auto;max-height:60vh;overflow:auto;
+  clip-path:none;white-space:normal;background:var(--frost);border-radius:14px;padding:14px 16px;
+  box-shadow:0 16px 40px rgba(24,30,22,.25)}
+.letter-list-title{font-size:12px;letter-spacing:.2em;margin-bottom:8px}
+.letter-list ul{list-style:none}
+.letter-list button{display:block;width:100%;text-align:left;padding:8px 6px;font-size:12px;
+  border-bottom:1px solid rgba(38,40,44,.1)}
+.letter-nav{display:flex;align-items:center;justify-content:space-between;margin-top:22px}
+.letter-step{min-height:36px;padding:0 12px;border-radius:18px;font-size:11px;
+  background:rgba(38,40,44,.06);box-shadow:inset 0 0 0 1px rgba(38,40,44,.1)}
+.letter-pos{font-size:11px;color:var(--ink-soft)}
+.letter-subactions{display:flex;gap:14px;justify-content:center;margin-top:14px}
+.letter-report,.letter-delete{font-size:11px;color:rgba(38,40,44,.62);text-decoration:underline;
+  text-underline-offset:3px;min-height:32px;padding:0 6px}
+.letter-delete{color:#a03a24}
+.letter-report[disabled]{opacity:.5;text-decoration:none}
+.letter-feedback{margin-top:8px;text-align:center;font-size:11px;color:var(--ink-soft);min-height:1em}
+@media (prefers-color-scheme:dark){
+  .letter-list:focus-within{background:rgba(34,40,34,.95);color:#eae8e3}
+  .letter-list button{border-bottom-color:rgba(255,255,255,.12)}
+  .letter-step{background:rgba(255,255,255,.08);box-shadow:inset 0 0 0 1px rgba(255,255,255,.14)}
+}

@@ -12,7 +12,16 @@
 import {
   clamp, rng, TREE_PALETTES,
   leafShade, leafDir, leafSize, leafCap, drawLeaf, drawLeafCap,
-} from './tree.js?v=68';
+} from './tree.js?v=69';
+import { t, setLocale } from './i18n.js?v=69';
+import { createTelemetry } from './telemetry.js?v=69';
+const { reportClientError } = createTelemetry({ toast: () => {} });
+
+// 漫游文案走 i18n 词条；默认中文，仅当用户显式存了语言偏好才切换
+try {
+  const savedLocale = localStorage.getItem('shuxin-locale');
+  if (savedLocale) setLocale(savedLocale);
+} catch { /* ignore */ }
 
 const THEME_NAMES = {
   leaves: '绿叶', petals: '粉樱', ginkgo: '银杏',
@@ -40,11 +49,13 @@ const SAMPLE_LETTERS = [
    接口失败/为空时只显示站长寄语。公开信是所有人都能读的，页面左下角注明来源。 */
 async function loadLetters() {
   let userLetters = [];
+  let failed = false;
   try {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 3500);
     const res = await fetch('/api/roam/letters', { signal: ctrl.signal });
     clearTimeout(timer);
+    if (!res.ok) failed = true;
     if (res.ok) {
       const data = await res.json().catch(() => null);
       const list = data && Array.isArray(data.letters) ? data.letters : [];
@@ -58,18 +69,24 @@ async function loadLetters() {
           public: true,
         }));
     }
-  } catch { /* 接口不通：只显示站长寄语 */ }
-  if (!userLetters.length) return { letters: SAMPLE_LETTERS, sample: true };
-  // 刚种下的树排最前面，回来就能找到；其余公开信与站长寄语交错
+  } catch { failed = true; /* 接口不通：只显示站长寄语，并给重试入口 */ }
+  if (!userLetters.length) return { letters: SAMPLE_LETTERS, sample: true, failed };
+  // 刚种下的树排最前面，回来就能找到；站长寄语固定占位（每隔一棵必有一封寄语，
+  // 12 封全在前 24 个位置），公开信再多也挤不掉；展示的公开信封顶 36 封
   const plantedId = new URLSearchParams(location.search).get('planted') || '';
   userLetters.sort((a, b) => (b.id === plantedId) - (a.id === plantedId));
+  userLetters = userLetters.slice(0, 36);
   const merged = [];
   const max = Math.max(userLetters.length, SAMPLE_LETTERS.length);
   for (let i = 0; i < max; i++) {
-    if (userLetters[i]) merged.push(userLetters[i]);
     if (SAMPLE_LETTERS[i]) merged.push(SAMPLE_LETTERS[i]);
+    if (userLetters[i]) merged.push(userLetters[i]);
   }
-  return { letters: merged, sample: false, plantedId };
+  if (plantedId) {
+    const idx = merged.findIndex(l => l.id === plantedId);
+    if (idx > 0) merged.unshift(merged.splice(idx, 1)[0]);
+  }
+  return { letters: merged, sample: false, plantedId, failed };
 }
 
 /* ---------- 树精灵：与首页树冠同一套叶片绘制 ---------- */
@@ -179,10 +196,17 @@ window.addEventListener('resize', resize);
 resize();
 
 const sprites = new Map();
+const spriteQueue = [];
 function spriteFor(themeId, variant) {
   const key = themeId + ':' + variant;
-  if (!sprites.has(key)) sprites.set(key, makeTreeSprite(themeId, variant + 1));
-  return sprites.get(key);
+  if (!sprites.has(key) && !spriteQueue.some(q => q.key === key)) {
+    spriteQueue.push({ key, themeId, variant });
+  }
+  return sprites.get(key) || null;
+}
+function buildOneSprite() {
+  const q = spriteQueue.shift();
+  if (q) sprites.set(q.key, makeTreeSprite(q.themeId, q.variant + 1));
 }
 
 let trees = [];
@@ -197,7 +221,7 @@ function buildWorld(letters) {
         x: side * (TREE_X + R() * 2.6),
         z: z + (side > 0 ? TREE_GAP / 2 : 0) + (R() - .5) * 2,
         theme: letter.theme,
-        variant: Math.floor(R() * 3),
+        variant: Math.floor(R() * 2),
         scale: .88 + R() * .34,
         letter,
         phase: R() * Math.PI * 2,
@@ -211,7 +235,7 @@ function buildWorld(letters) {
       trees.push({
         x: side * (15 + R() * 13), z: z + R() * 4,
         theme: THEME_IDS[Math.floor(R() * THEME_IDS.length)],
-        variant: Math.floor(R() * 3), scale: 1 + R() * .7,
+        variant: Math.floor(R() * 2), scale: 1 + R() * .7,
         letter: null, phase: R() * Math.PI * 2, screen: null,
       });
     }
@@ -272,13 +296,19 @@ function stepPlayer(dt) {
 }
 
 /* ---------- 投影与绘制 ---------- */
+/* 焦距按宽高比取：竖屏若用 H*.92，水平半视角只有约 14°，
+   稍转头路面就整条出画（用户截图的断路）。竖屏放宽到约 28°，
+   横屏保持原值不变。 */
+function focal() {
+  return Math.min(H * .92, Math.max(W * .95, H * .42));
+}
 function project(x, z) {
   const dx = x - player.x, dz = z - player.z;
   const sin = Math.sin(player.yaw), cos = Math.cos(player.yaw);
   const rx = dx * cos - dz * sin;
   const rz = dx * sin + dz * cos;
   if (rz < .6) return null;
-  const f = H * .92;
+  const f = focal();
   const scale = f / rz;
   const horizon = H * (.44 + player.pitch);
   return {
@@ -316,6 +346,47 @@ function drawSky(dark) {
   return horizon;
 }
 
+/* 路面多边形先在相机空间按近裁剪面裁剪再投影。
+   旧做法四角任一在相机后（rz<.6）就整段丢弃：转头/横移后
+   脚下几段全被丢，路面只剩远处一小块三角、像断了一样。 */
+const NEAR_RZ = .35;
+function camSpace(x, z) {
+  const dx = x - player.x, dz = z - player.z;
+  const sin = Math.sin(player.yaw), cos = Math.cos(player.yaw);
+  return { rx: dx * cos - dz * sin, rz: dx * sin + dz * cos };
+}
+function clipNear(poly) {
+  const out = [];
+  for (let i = 0; i < poly.length; i++) {
+    const cur = poly[i], prev = poly[(i + poly.length - 1) % poly.length];
+    const curIn = cur.rz >= NEAR_RZ, prevIn = prev.rz >= NEAR_RZ;
+    if (curIn !== prevIn) {
+      const t = (NEAR_RZ - prev.rz) / (cur.rz - prev.rz);
+      out.push({ rx: prev.rx + (cur.rx - prev.rx) * t, rz: NEAR_RZ });
+    }
+    if (curIn) out.push(cur);
+  }
+  return out;
+}
+function fillGroundQuad(x1, x2, zFar, zNear, color) {
+  const poly = clipNear([
+    camSpace(x1, zFar), camSpace(x2, zFar),
+    camSpace(x2, zNear), camSpace(x1, zNear),
+  ]);
+  if (poly.length < 3) return;
+  const f = focal();
+  const horizonY = H * (.44 + player.pitch);
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  poly.forEach((p, i) => {
+    const scale = f / p.rz;
+    const sx = W / 2 + p.rx * scale;
+    const sy = horizonY + CAM_H * scale;
+    if (i === 0) ctx.moveTo(sx, sy); else ctx.lineTo(sx, sy);
+  });
+  ctx.closePath(); ctx.fill();
+}
+
 function drawGround(dark, horizon) {
   const grass = ctx.createLinearGradient(0, horizon, 0, H);
   if (dark) { grass.addColorStop(0, '#22352a'); grass.addColorStop(1, '#16241b'); }
@@ -323,36 +394,22 @@ function drawGround(dark, horizon) {
   ctx.fillStyle = grass;
   ctx.fillRect(0, horizon, W, H - horizon);
 
-  // 路面：逐段四边形，带像素石板纹理与中线
+  // 路面：逐段四边形（近裁剪后投影），带像素石板纹理与中线；
+  // 起点退到身后，保证转头/横移时脚下路面不断
   const seg = 3;
-  const zStart = Math.max(0, Math.floor((player.z - 4) / seg) * seg);
-  for (let z = zStart + seg * 42; z > zStart; z -= seg) {
-    const a = project(-ROAD_HALF, z), b = project(ROAD_HALF, z);
-    const c = project(ROAD_HALF, z - seg), d = project(-ROAD_HALF, z - seg);
-    if (!a || !b || !c || !d) continue;
+  const zStart = Math.floor((player.z - 15) / seg) * seg;
+  for (let z = zStart + seg * 48; z > zStart; z -= seg) {
     const band = Math.floor(z / seg) % 2 === 0;
-    ctx.fillStyle = dark ? (band ? '#4a4238' : '#443c33') : (band ? '#e6dcc4' : '#ded2b4');
-    ctx.beginPath();
-    ctx.moveTo(a.sx, a.groundY); ctx.lineTo(b.sx, b.groundY);
-    ctx.lineTo(c.sx, c.groundY); ctx.lineTo(d.sx, d.groundY);
-    ctx.closePath(); ctx.fill();
-    // 路缘
-    ctx.fillStyle = dark ? 'rgba(20,26,20,.5)' : 'rgba(90,110,70,.45)';
-    for (const [p, q] of [[a, d], [b, c]]) {
-      ctx.beginPath();
-      ctx.moveTo(p.sx, p.groundY); ctx.lineTo(q.sx, q.groundY);
-      ctx.lineTo(q.sx + (q.sx < W / 2 ? -3 : 3), q.groundY);
-      ctx.lineTo(p.sx + (p.sx < W / 2 ? -2 : 2), p.groundY);
-      ctx.closePath(); ctx.fill();
-    }
+    fillGroundQuad(-ROAD_HALF, ROAD_HALF, z, z - seg,
+      dark ? (band ? '#4a4238' : '#443c33') : (band ? '#e6dcc4' : '#ded2b4'));
+    // 路缘（世界单位宽，随透视缩放）
+    const edge = dark ? 'rgba(20,26,20,.5)' : 'rgba(90,110,70,.45)';
+    fillGroundQuad(-ROAD_HALF - .22, -ROAD_HALF, z, z - seg, edge);
+    fillGroundQuad(ROAD_HALF, ROAD_HALF + .22, z, z - seg, edge);
     // 中线石板缝
     if (band) {
-      const m1 = project(0, z), m2 = project(0, z - seg);
-      if (m1 && m2) {
-        ctx.strokeStyle = dark ? 'rgba(0,0,0,.25)' : 'rgba(120,105,70,.35)';
-        ctx.lineWidth = Math.max(1, m2.scale * .03);
-        ctx.beginPath(); ctx.moveTo(m1.sx, m1.groundY); ctx.lineTo(m2.sx, m2.groundY); ctx.stroke();
-      }
+      fillGroundQuad(-.07, .07, z, z - seg,
+        dark ? 'rgba(0,0,0,.25)' : 'rgba(120,105,70,.35)');
     }
   }
 }
@@ -439,7 +496,8 @@ function draw(t, dt) {
     const fog = clamp((s.rz - 45) / 85);
     ctx.globalAlpha = 1 - fog * .55;
     ctx.imageSmoothingEnabled = s.h < 320;
-    ctx.drawImage(spriteFor(tree.theme, tree.variant), s.x, s.y, s.w, s.h);
+    const sprite = spriteFor(tree.theme, tree.variant);
+    if (sprite) ctx.drawImage(sprite, s.x, s.y, s.w, s.h);
     ctx.globalAlpha = 1;
     if (tree.letter && s.rz < 70) {
       const envSize = clamp(s.h * .085, 7, 46);
@@ -465,18 +523,114 @@ function draw(t, dt) {
 }
 
 /* ---------- 读信 ---------- */
-function openLetter(tree) {
-  const l = tree.letter;
-  if (!l) return;
+let letterSeq = [];      // 当前可读信件序列（去重，供上一封/下一封与列表）
+let letterIndex = -1;
+
+function ownTokens() {
+  try { return JSON.parse(localStorage.getItem('shuxin-roam-own') || '{}') || {}; }
+  catch { return {}; }
+}
+function reportedIds() {
+  try { return JSON.parse(localStorage.getItem('shuxin-roam-reported') || '[]') || []; }
+  catch { return []; }
+}
+
+function showLetterAt(index) {
+  if (!letterSeq.length) return;
+  letterIndex = (index + letterSeq.length) % letterSeq.length;
+  const l = letterSeq[letterIndex];
   document.getElementById('letterTheme').textContent =
-    '挂在' + (THEME_NAMES[l.theme] || '绿叶') + '树上的信';
+    '挂在' + (THEME_NAMES[l.theme] || '绿叶') + '树上的信' + (l.public ? ' · 路人公开信' : ' · 站长的话');
   document.getElementById('letterTo').textContent = '亲爱的' + l.to + '，';
   document.getElementById('letterBody').textContent = l.body;
   document.getElementById('letterFrom').textContent = '—— ' + l.from;
+  document.getElementById('letterPos').textContent =
+    (letterIndex + 1) + ' / ' + letterSeq.length;
+  const reportBtn = document.getElementById('letterReport');
+  const deleteBtn = document.getElementById('letterDelete');
+  const feedback = document.getElementById('letterFeedback');
+  feedback.textContent = '';
+  reportBtn.hidden = !(l.public && l.id);
+  const already = l.id && reportedIds().includes(l.id);
+  reportBtn.disabled = !!already;
+  reportBtn.textContent = already ? '已举报，站长会看' : '举报这封信';
+  deleteBtn.hidden = !(l.public && l.id && ownTokens()[l.id]);
   if (!dialog.open) dialog.showModal();
+}
+function openLetter(tree) {
+  const l = tree.letter;
+  if (!l) return;
+  const idx = letterSeq.indexOf(l);
+  showLetterAt(idx >= 0 ? idx : 0);
   document.getElementById('letterClose').focus();
 }
 document.getElementById('letterClose').addEventListener('click', () => dialog.close());
+document.getElementById('letterPrev').addEventListener('click', () => showLetterAt(letterIndex - 1));
+document.getElementById('letterNext').addEventListener('click', () => showLetterAt(letterIndex + 1));
+document.getElementById('letterReport').addEventListener('click', async e => {
+  const l = letterSeq[letterIndex];
+  if (!l || !l.id) return;
+  const btn = e.currentTarget;
+  const feedback = document.getElementById('letterFeedback');
+  btn.disabled = true;
+  try {
+    const res = await fetch('/api/roam/letters/' + encodeURIComponent(l.id) + '/report', { method: 'POST' });
+    if (res.status === 429) { feedback.textContent = '举报得太快了，过一会儿再试。'; btn.disabled = false; return; }
+    if (!res.ok) throw new Error('report failed');
+    const ids = reportedIds();
+    if (!ids.includes(l.id)) ids.push(l.id);
+    try { localStorage.setItem('shuxin-roam-reported', JSON.stringify(ids.slice(-100))); } catch { /* ignore */ }
+    btn.textContent = '已举报，站长会看';
+    feedback.textContent = '谢谢提醒，站长会在后台看到这封信的举报。';
+  } catch {
+    btn.disabled = false;
+    feedback.textContent = '没举报成功，网络出了问题，再试一次。';
+  }
+});
+document.getElementById('letterDelete').addEventListener('click', async e => {
+  const l = letterSeq[letterIndex];
+  if (!l || !l.id) return;
+  if (!window.confirm('确定删掉你种的这棵树吗？删掉后这封公开信立即从路上消失，无法恢复。')) return;
+  const btn = e.currentTarget;
+  const feedback = document.getElementById('letterFeedback');
+  btn.disabled = true;
+  try {
+    const res = await fetch('/api/roam/letters/' + encodeURIComponent(l.id) + '/delete', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ deleteToken: ownTokens()[l.id] }),
+    });
+    if (!res.ok) throw new Error('delete failed');
+    const tokens = ownTokens();
+    delete tokens[l.id];
+    try { localStorage.setItem('shuxin-roam-own', JSON.stringify(tokens)); } catch { /* ignore */ }
+    letterSeq = letterSeq.filter(x => x !== l);
+    for (const t of trees) if (t.letter === l) t.letter = null;
+    buildLetterList();
+    feedback.textContent = '已经删掉了，这棵树从路上消失了。';
+    btn.hidden = true;
+    if (letterSeq.length) showLetterAt(letterIndex);
+    else dialog.close();
+  } catch {
+    btn.disabled = false;
+    feedback.textContent = '没删掉，网络出了问题，再试一次。';
+  }
+});
+function buildLetterList() {
+  const ul = document.getElementById('letterList');
+  if (!ul) return;
+  ul.textContent = '';
+  letterSeq.forEach((l, i) => {
+    const li = document.createElement('li');
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.textContent = '第 ' + (i + 1) + ' 封：写给' + l.to + '，' + l.from +
+      (l.public ? '（路人公开信）' : '（站长的话）');
+    btn.addEventListener('click', () => showLetterAt(i));
+    li.appendChild(btn);
+    ul.appendChild(li);
+  });
+}
 dialog.addEventListener('click', e => {
   const r = dialog.getBoundingClientRect();
   if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) dialog.close();
@@ -590,29 +744,73 @@ canvas.addEventListener('pointerup', e => {
 });
 canvas.addEventListener('pointercancel', () => { drag = null; });
 
-/* ---------- 主循环 ---------- */
+/* ---------- 主循环 ----------
+   切后台暂停 rAF（visibilitychange），静止 3 秒后降到约 12fps，
+   不空转耗电；一有输入/走动立刻恢复满帧。 */
 let last = performance.now();
+let lastDraw = 0;
+let lastActivity = performance.now();
+let rafId = 0;
+function markActivity() { lastActivity = performance.now(); }
+for (const evt of ['keydown', 'pointerdown', 'pointermove', 'touchstart']) {
+  window.addEventListener(evt, markActivity, { passive: true });
+}
 function frame(now) {
+  rafId = requestAnimationFrame(frame);
+  const idle = !moving && !walkTarget && !keys.size && !padHeld.size && !drag &&
+    now - lastActivity > 3000;
+  if (idle && now - lastDraw < 80) return;   // 静止降帧
   const dt = Math.min(.05, (now - last) / 1000);
   last = now;
+  lastDraw = now;
+  buildOneSprite();
   if (!dialog.open) stepPlayer(dt);
   draw(now / 1000, dt);
-  requestAnimationFrame(frame);
 }
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    cancelAnimationFrame(rafId);
+    rafId = 0;
+  } else if (!rafId) {
+    last = performance.now();
+    markActivity();
+    rafId = requestAnimationFrame(frame);
+  }
+});
 
-const { letters, sample, plantedId } = await loadLetters();
-buildWorld(letters);
-const note = document.getElementById('dataNote');
-note.textContent = sample ? '路边挂的是站长的话' : '路边有站长的话，也有路人种下的公开信';
-note.hidden = false;
-if (plantedId) {
-  const mine = trees.find(t => t.letter && t.letter.id === plantedId);
-  if (mine) {
-    document.getElementById('hint').textContent = '你的树种好了，就在前面';
-    player.z = Math.max(0, mine.z - 9);
-    setTimeout(() => goToTree(mine), 350);
+async function boot() {
+  buildWorld(SAMPLE_LETTERS);
+  letterSeq = SAMPLE_LETTERS;
+  buildLetterList();
+  const loadingNote = document.getElementById('dataNote');
+  loadingNote.textContent = t('roam.loading');
+  loadingNote.hidden = false;
+  const { letters, sample, plantedId, failed } = await loadLetters();
+  if (failed) reportClientError('roam_load_failed');
+  buildWorld(letters);
+  letterSeq = letters;
+  buildLetterList();
+  const note = document.getElementById('dataNote');
+  note.textContent = failed
+    ? t('roam.note.failed')
+    : (sample ? t('roam.note.station') : t('roam.note.mixed'));
+  note.hidden = false;
+  document.getElementById('retryLetters').hidden = !failed;
+  if (plantedId) {
+    const mine = trees.find(t => t.letter && t.letter.id === plantedId);
+    if (mine) {
+      document.getElementById('hint').textContent = t('roam.planted_hint');
+      player.z = Math.max(0, mine.z - 9);
+      setTimeout(() => goToTree(mine), 350);
+    }
   }
 }
+document.getElementById('retryLetters').addEventListener('click', async e => {
+  e.currentTarget.hidden = true;
+  await boot();
+});
+// 注：note 文案含「路人种下的公开信」口径，词条在 i18n.js roam.note.mixed
 // 供本地自测/截图定位最近的树（只读句柄，不含信件以外的信息）
 window.__roam = { player, trees: () => trees, goToTree, openLetter };
-requestAnimationFrame(frame);
+rafId = requestAnimationFrame(frame);
+boot();
