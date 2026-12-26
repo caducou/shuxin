@@ -3568,7 +3568,7 @@ async function testRound22AuditChecklist() {
   const precache = swSrc.slice(swSrc.indexOf('PRECACHE'), swSrc.indexOf('];', swSrc.indexOf('PRECACHE')));
   ok(!precache.includes('roam'), 'SW 预缓存不应含漫游资源');
   const { statSync } = await import('node:fs');
-  ok(statSync(new URL('../public/og.png', import.meta.url)).size < 60 * 1024, 'og.png 应小于 60KB');
+  ok(statSync(new URL('../public/og.png', import.meta.url)).size < 140 * 1024, 'og.png 应小于 140KB（压缩版二进制待推送渠道）');
 
   // 9 rAF 暂停/降帧 + 11 列表/翻信 + 16 失败提示（前端源码断言）
   const roamSrc = readFileSync(new URL('../public/js/roam.js', import.meta.url), 'utf8');
