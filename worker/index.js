@@ -34,7 +34,7 @@ const APP_VERSION = '72'; // 与 public/index.html 的 ?v= 保持一致，/api/h
 const PUBLIC_CSP =
   "default-src 'self'; script-src 'self' https://static.cloudflareinsights.com https://challenges.cloudflare.com; " +
   "style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; " +
-  "connect-src 'self' https://cloudflareinsights.com https://challenges.cloudflare.com https://v1.hitokoto.cn; " +
+  "connect-src 'self' https://cloudflareinsights.com https://challenges.cloudflare.com; " +
   "frame-src https://challenges.cloudflare.com; manifest-src 'self'; " +
   "worker-src 'self'; media-src 'self' blob:; base-uri 'self'; form-action 'self'; frame-ancestors 'self'";
 

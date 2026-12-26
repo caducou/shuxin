@@ -266,19 +266,19 @@ ok(app.includes('function openVerify') && app.includes('turnstileToken') && app.
 ok(worker.includes('function turnstileSettings') && worker.includes('async function verifyTurnstile') && worker.includes('TURNSTILE_SITE_KEY'), 'Worker 缺少 Turnstile 校验');
 ok(worker.includes("p === '/api/config'") && worker.includes('turnstile_required') && worker.includes('turnstile_unavailable'), 'Worker 缺少配置接口或 Turnstile 错误码');
 ok(/Content-Security-Policy:[^\n]*https:\/\/challenges\.cloudflare\.com/.test(headers) && /frame-src https:\/\/challenges\.cloudflare\.com/.test(headers), '_headers 的 CSP 未放行 Turnstile');
-ok(worker.includes('frame-src https://challenges.cloudflare.com') && worker.includes("connect-src 'self' https://cloudflareinsights.com https://challenges.cloudflare.com https://v1.hitokoto.cn"), 'Worker 兜底 CSP 未放行 Turnstile/一言');
-ok(/connect-src[^;]*https:\/\/v1\.hitokoto\.cn/.test(headers), '_headers 的 CSP 未放行一言接口');
+ok(worker.includes('frame-src https://challenges.cloudflare.com') && worker.includes("connect-src 'self' https://cloudflareinsights.com https://challenges.cloudflare.com"), 'Worker 兜底 CSP 未放行 Turnstile');
+ok(!headers.includes('hitokoto') && !worker.includes('hitokoto'), 'CSP 不应再放行一言接口');
 ok(html.includes('id="wordmarkQuote"') && html.includes('class="wordmark-sep"') && html.includes('见信如树'),
   '首页字标右侧缺少竖线与一言容器');
 ok(/\.wordmark-sep\{/.test(read('style.css')) && /\.wordmark-quote\{/.test(read('style.css')) && /\.wordmark\.has-quote/.test(read('style.css')),
   '首页字标竖线/一言缺少样式');
-ok(app.includes('https://v1.hitokoto.cn/?encode=json') && app.includes('function loadWordmarkQuote') && app.includes('has-quote'),
-  '前端缺少一言加载逻辑');
+ok(!app.includes('hitokoto') && app.includes('function loadWordmarkQuote') && app.includes('has-quote'),
+  '前端顶部短句应本地寄语轮播');
 ok(app.includes('function fitWordmarkQuote') && app.includes('is-scrolling') && app.includes('--marquee-distance') &&
   read('style.css').includes('@keyframes wordmark-marquee') && read('style.css').includes('.wordmark-quote.is-scrolling'),
   '过长一言缺少自动循环滚动');
 ok(app.includes("matchMedia('(prefers-reduced-motion: reduce)')") && read('style.css').includes('.wordmark-quote.is-scrolling .wordmark-quote-track{animation:none!important'), '一言跑马灯未处理减少动态效果');
-ok(read('privacy.html').includes('v1.hitokoto.cn') && read('privacy.html').includes('一言'), '隐私说明缺少一言接口披露');
+ok(read('privacy.html').includes('站长寄语') && !read('privacy.html').includes('hitokoto'), '隐私说明应同步寄语口径');
 ok(/^TURNSTILE_SITE_KEY\s*=\s*"0x4AAAAA/m.test(read('wrangler.toml')), 'wrangler.toml 缺少 TURNSTILE_SITE_KEY');
 ok(!/^\s*TURNSTILE_SECRET\s*=/m.test(read('wrangler.toml')), 'TURNSTILE_SECRET 不应明文写入 wrangler.toml');
 ok(tests.includes('缺 Turnstile token 应 403') && tests.includes('action 不匹配应 403') && tests.includes('验证失败的 token 应 403') && tests.includes('siteverify 上游错误应 503'), 'worker/test.mjs 缺少 Turnstile 用例');
@@ -442,7 +442,7 @@ ok(/<dialog class="help leave" id="leaveDialog"/.test(html) && html.includes('id
 ok(app.includes('function openLeave') && app.includes('leaveApproved') && app.includes('function visibleInDialog') &&
   app.includes('function trapDialogTab') && app.includes('helpFocusTimer'), '前端缺少离开确认/弹窗焦点关闭保护');
 ok(app.includes('const FALLBACK_QUOTES = [') && app.includes('function applyFallbackQuote') &&
-  read('privacy.html').includes('站内内置的默认句子'), '顶部一言缺少内置兜底');
+  read('privacy.html').includes('不向第三方请求'), '顶部寄语缺少本地口径');
 ok(html.includes('<meta name="color-scheme" content="light dark" />') &&
   read('style.css').includes('@media (prefers-color-scheme: dark)') &&
   read('style.css').includes('.face-front,.print{background:#fff}'), '深色模式或主题色声明缺失');
@@ -470,13 +470,13 @@ ok(html.includes('id="shareRisk"') && html.includes('id="updateBar"') && html.in
   !html.includes('js/tree.js?v=') && app.includes('function ensureFx') &&
   app.includes("import('./tree.js?v=72')") && app.includes('function scheduleTreeLoad'),
   '首页缺少分享前提示/更新条，或 tree.js 未改为按需加载');
-ok(app.includes('QUOTE_CACHE_KEY') && app.includes('readCachedQuote') && app.includes('flushTelemetry') &&
+ok(app.includes('站长寄语本地轮播') && app.includes('flushTelemetry') &&
   app.includes("fetch('/api/telemetry'") && app.includes('updatefound') && app.includes('unlock_failed') &&
-  app.includes('font_failed') && app.includes('long_link_fallback'), '前端缺少一言缓存/遥测/更新检测');
+  app.includes('font_failed') && app.includes('long_link_fallback'), '前端缺少遥测/更新检测');
 ok(read('public/sw.js').includes('shuxin-v57') && read('public/sw.js').includes('OFFLINE_HTML') &&
   read('public/sw.js').includes("statusText: 'offline'"), 'Service Worker 缺少离线降级');
 ok(read('privacy.html').includes('短代码计数') && read('privacy.html').includes('sessionStorage'),
-  '隐私说明缺少客户端上报或一言缓存口径');
+  '隐私说明缺少客户端上报口径');
 ok(read('style.css').includes('@media (min-width:640px) and (min-height:900px)') &&
   read('style.css').includes('.app[data-mode="read"] .card-box{top:50%}') &&
   read('style.css').includes('.read-dock{bottom:max(96px'), '高屏桌面阅读纵向节奏未进一步收紧');
