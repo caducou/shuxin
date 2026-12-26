@@ -3,7 +3,7 @@
    所有人都能读。页面醒目告知 + 勾选确认后才能提交，服务端同样校验
    publicAck；配置了 Turnstile 时先完成人机验证再提交。 */
 
-import { createTelemetry } from './telemetry.js?v=70';
+import { createTelemetry } from './telemetry.js?v=71';
 const { reportClientError } = createTelemetry({ toast: () => {} });
 const form = document.getElementById('roamWriteForm');
 const toInput = document.getElementById('toInput');

@@ -57,8 +57,6 @@ const DICT = {
     'again.confirm': '再写一封会清空当前内容和草稿，确定吗？',
     'reply.note': '这是回一封：会新写一封信并生成新链接，不是站内对话，原信不会改变。',
     'reply.draft_kept': '已恢复未写完的草稿；收信人保留为「{name}」，要回复「{to}」请手动改一下。',
-    'read.wait_slow': '网络有点慢，还在加载…',
-    'read.wait_very_slow': '还在等回应，最多再等几秒…',
 
     /* 分享与生成链接 */
     'share.note.locked': '链接好了，密码记得另外发给他',
@@ -124,7 +122,6 @@ const DICT = {
     'photo.reset': '已恢复原图',
 
     /* 阅读端 */
-    'read.loading': '树正在长出来，稍等一下…',
     'read.flip_hint': '点一下卡片，翻面查看这封信',
     'read.note': '“再长一次”不会重复计入打开次数；刷新页面后才会计数（打开次数为近似值）',
 

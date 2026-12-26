@@ -1,9 +1,9 @@
-import { CARD, byId, paintCover, paintSwatch, paintPaper, pixelatePhoto } from './art.js?v=70';
-import { t } from './i18n.js?v=70';
-import { toast, pop, setStagger, replay } from './ui.js?v=70';
-import { createTelemetry } from './telemetry.js?v=70';
-import { createTurnstileVerifier } from './turnstile.js?v=70';
-import { makeQrSvg } from './qr.js?v=70';
+import { CARD, byId, paintCover, paintSwatch, paintPaper, pixelatePhoto } from './art.js?v=71';
+import { t } from './i18n.js?v=71';
+import { toast, pop, setStagger, replay } from './ui.js?v=71';
+import { createTelemetry } from './telemetry.js?v=71';
+import { createTurnstileVerifier } from './turnstile.js?v=71';
+import { makeQrSvg } from './qr.js?v=71';
 
 const $ = s => document.querySelector(s);
 const app = $('#app');
@@ -46,12 +46,10 @@ const passToggle = $('#passToggle');
 const expHint = $('#expHint');
 const viewsHint = $('#viewsHint');
 const linkSummary = $('#linkSummary');
-const readWait = $('#readWait');
 const flipHint = $('#flipHint');
 const flipLabel = $('#flipLabel');
 const shareClose = $('#shareClose');
 const reopenShare = $('#reopenShare');
-const readWaitText = $('#readWaitText');
 const manageBox = $('#manageBox');
 const qrSave = $('#qrSave');
 const breakBtn = $('#breakBtn');
@@ -70,7 +68,7 @@ const fxQueue = [];
 function ensureFx() {
   if (fxReal) return Promise.resolve(fxReal);
   if (!fxLoading) {
-    fxLoading = import('./tree.js?v=70').then(mod => {
+    fxLoading = import('./tree.js?v=71').then(mod => {
       fxReal = new mod.Fx($('#fx'), $('#fx2'));
       const q = fxQueue.splice(0);
       for (const [name, args] of q) {
@@ -1937,7 +1935,6 @@ function backToEdit() {
   if (shareClose) shareClose.hidden = true;
   if (reopenShare) reopenShare.hidden = true;
   state.revoked = false;
-  setReadWait(false);
   cardBox.classList.remove('drop-ok');
   fx.clear();
   resetDrag();
@@ -2038,7 +2035,6 @@ function resetCompose() {
   readDock.hidden = true;
   hint.hidden = true;
   if (flipHint) flipHint.hidden = true;
-  setReadWait(false);
   cardBox.classList.remove('drop-ok');
   if (linkSummary) { linkSummary.hidden = true; linkSummary.textContent = ''; }
   syncPhotoControls();
@@ -2095,11 +2091,6 @@ if (qrSave) qrSave.addEventListener('click', () => {
 });
 
 /* ---------- 阅读端 ---------- */
-function setReadWait(on) {
-  if (readWait) readWait.hidden = !on;
-  if (on && readWaitText) readWaitText.textContent = '树正在长出来，稍等一下…';
-  if (on && flipHint) flipHint.hidden = true;
-}
 function readPayload() {
   const m = location.hash.match(/#l=(.+)$/);
   if (!m) return { kind: 'none' };
@@ -2150,7 +2141,6 @@ function showGone(kind) {
   if (flipHint) flipHint.hidden = true;
   if (shareClose) shareClose.hidden = true;
   if (reopenShare) reopenShare.hidden = true;
-  setReadWait(false);
   cardBox.classList.remove('drop-ok');
   closeModal(sharePanel, false);
   closeModal(lockPanel, false);
@@ -2193,22 +2183,12 @@ async function bootShort(id) {
   under.hidden = true;
   hint.hidden = true;
   if (flipHint) flipHint.hidden = true;
-  setReadWait(true);
-  if (readWaitText) readWaitText.textContent = '正在打开这封信，稍等一下…';
-  const slow1 = setTimeout(() => {
-    if (readWait && !readWait.hidden && readWaitText) readWaitText.textContent = t('read.wait_slow');
-  }, 3000);
-  const slow2 = setTimeout(() => {
-    if (readWait && !readWait.hidden && readWaitText) readWaitText.textContent = t('read.wait_very_slow');
-  }, 8000);
   closeModal(sharePanel, false);
 
   let res;
   // 网络一直不回应时别让页面空转：12 秒后按离线提示，用户刷新即可重试
   try { res = await fetchWithTimeout('/api/letters/' + id, { cache: 'no-store' }, 12000); }
-  catch { clearTimeout(slow1); clearTimeout(slow2); return showGone('offline'); }
-  clearTimeout(slow1);
-  clearTimeout(slow2);
+  catch { return showGone('offline'); }
 
   if (!res.ok) {
     let err = {};
@@ -2227,7 +2207,6 @@ async function bootShort(id) {
     try {
       state.sealed = JSON.parse(await gunzipText(await res.arrayBuffer()));
     } catch { return showGone('old'); }
-    setReadWait(false);
     paintAll();
     showLock();
     return;
@@ -2357,6 +2336,7 @@ async function growReader() {
   card.style.opacity = '0';
   readDock.hidden = true;
   hint.hidden = true;
+  if (flipHint) flipHint.hidden = true;
   state.opened = false;
   syncCardA11y();
   fx.stopAmbient();
@@ -2365,7 +2345,6 @@ async function growReader() {
   const landscape = window.innerWidth > window.innerHeight && window.innerHeight < 560;
   const bx = landscape ? window.innerWidth * .32 : window.innerWidth / 2;
   // 每次打开/再长一次都用新的种子，树形在受控范围内随机变化
-  setReadWait(true);
   await fx.grow({ theme: th, seed: randomSeed(), baseX: bx, baseY: window.innerHeight * .93, photo: state.photo ? state.photo.canvas : null });
   resetDrag();
   cancelTilt();
@@ -2376,7 +2355,6 @@ async function growReader() {
   setFlipped(false);
   cardBox.classList.add('dropping');
   setTimeout(() => cardBox.classList.remove('dropping'), 950);
-  setReadWait(false);
   if (flipHint) flipHint.hidden = false;
   placeFlipHint();
   hint.textContent = t('read.flip_hint');

@@ -1,6 +1,6 @@
 @font-face{
   font-family:"Fusion Pixel";
-  src:url("fonts/fusion-pixel-12-hans.woff2?v=70") format("woff2");
+  src:url("fonts/fusion-pixel-12-hans.woff2?v=71") format("woff2");
   font-display:swap;
 }
 
@@ -1046,23 +1046,13 @@ body::after{
   box-shadow:inset 0 0 0 1px rgba(38,40,44,.08);text-align:center;overflow-wrap:anywhere}
 .link-summary[hidden]{display:none}
 
-/* ---------- 阅读端加载提示 / 翻面按钮 / 操作说明位置 ---------- */
-.read-wait{position:absolute;left:0;right:0;top:36%;z-index:6;display:flex;flex-direction:column;
-  align-items:center;gap:10px;font-size:12px;letter-spacing:.08em;color:var(--ink-soft);
-  pointer-events:none;animation:fadeIn var(--dur-normal) var(--ease-out) both}
-.read-wait-leaves{display:flex;gap:5px;align-items:flex-end;height:18px}
-.read-wait-leaves i{display:block;width:6px;height:6px;border-radius:1px;background:rgba(58,92,60,.55);
-  animation:leafRise 1.4s ease-in-out infinite}
-.read-wait-leaves i:nth-child(2){animation-delay:.22s;background:rgba(114,84,44,.5)}
-.read-wait-leaves i:nth-child(3){animation-delay:.44s;background:rgba(58,92,60,.45)}
-@keyframes leafRise{0%,100%{transform:translateY(4px) rotate(-8deg);opacity:.45}50%{transform:translateY(-4px) rotate(10deg);opacity:1}}
+/* ---------- 阅读端翻面按钮 / 操作说明位置 ---------- */
 .flip-hint{position:absolute;left:50%;top:var(--flip-top,calc(43.5% + 200px * var(--s) + 18px));transform:translateX(-50%);height:32px;
   padding:0 14px;font-size:12px;letter-spacing:.08em;pointer-events:auto;z-index:8;white-space:nowrap;
   animation:rise var(--dur-normal) var(--ease-out) both}
 .flip-hint:active{transform:translateX(-50%) scale(.97)}
 .read-dock .read-note{order:-1}
 .card-box.drop-ok .face-front{box-shadow:0 0 0 3px rgba(58,112,70,.6),0 28px 54px rgba(22,24,28,.20),0 5px 14px rgba(22,24,28,.10)}
-@media (prefers-reduced-motion:reduce){.read-wait-leaves i{animation:none}}
 
 /* ---------- 小屏与横屏适配 ---------- */
 @media (max-width:380px){
@@ -1088,7 +1078,6 @@ body::after{
   .photo-slider .photo-focus{accent-color:#eae8e3}
   .opt-hint{color:rgba(234,232,227,.64)}
   .link-summary{color:rgba(234,232,227,.84);background:rgba(255,255,255,.07);box-shadow:inset 0 0 0 1px rgba(255,255,255,.1)}
-  .read-wait{color:rgba(234,232,227,.66)}
 }
 
 

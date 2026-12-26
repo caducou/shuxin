@@ -12,9 +12,9 @@
 import {
   clamp, rng, TREE_PALETTES,
   leafShade, leafDir, leafSize, leafCap, drawLeaf, drawLeafCap,
-} from './tree.js?v=70';
-import { t, setLocale } from './i18n.js?v=70';
-import { createTelemetry } from './telemetry.js?v=70';
+} from './tree.js?v=71';
+import { t, setLocale } from './i18n.js?v=71';
+import { createTelemetry } from './telemetry.js?v=71';
 const { reportClientError } = createTelemetry({ toast: () => {} });
 
 // 漫游文案走 i18n 词条；默认中文，仅当用户显式存了语言偏好才切换
