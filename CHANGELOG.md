@@ -2,6 +2,15 @@
 
 项目按轮次与版次迭代；最新版本见仓库根目录 [README.md](README.md)。每条记录保留当时的变更内容、版本号（`?v=` / Service Worker 缓存名 `shuxin-vN` / `APP_VERSION`）与验证结果。
 
+## 第二十七轮：漫游索引优先与 pending 语义、历史索引回填、文档拆分（v75）
+
+- **漫游按 id 查找统一为索引优先**：新增 `findRoamLetter`，删除、举报、`/roam/l/:id` 分享页与后台删除都先查 `roamid:<id>`（O(1)）；索引缺失时回退扫描最近 3 页（600 键）并惰性补建；索引指向已失效记录时清理悬空索引并返回 404。索引缺失且超出扫描窗口、或 KV 读失败时返回 `503 { error: "pending" }` + `retry-after`（不再误判 404），只有确认主记录不存在（404）或删除成功（200）才清本机凭证。
+- **前端删除凭证保护**：`deleteMineLetter` 收到 503 时保留本机凭证并提示「索引或服务还在同步，稍后再试」；读信弹窗删除同样只在成功后清凭证。
+- **历史索引回填**：新增 `worker/backfill-roam-index.mjs` 与 `npm run backfill:roam`（幂等、支持 `--dry-run`），用 Cloudflare REST API 分页列 `roam:` 键、批量读记录并按剩余寿命写 `roamid:<id>`，补齐后删除/分享/举报不受扫描窗口限制。
+- **漫游列表口径**：`/roam` 页面提示与读屏列表标题写明「只展示最近 60 封，不提供翻页与搜索」；API 文档注明 `page`/`limit`/`q` 等参数会被忽略。
+- **文档结构与协作口径**：部署/凭证/发版注意/健康检查/备份恢复/监控拆到 `docs/OPERATIONS.md`，README 只留摘要与入口；新增 `SECURITY.md` 与「贡献与安全」小节（个人项目、暂不接受 Pull Request，欢迎 Issue）；目录结构补 `docs/`、`backfill-roam-index.mjs`；已知取舍补 300 码点与字体度量说明、漫游长期迁移建议。
+- **版本与校验**：`?v=75`、`shuxin-v60`、`APP_VERSION=75`；`worker/test.mjs` 新增第二十七轮断言（窗口外索引删除、窗口外 pending 503、KV 抖动后重试、悬空索引清理、回填脚本与文案断言，共 1202 条），`worker/check.mjs` 同步文档/脚本检查；Playwright 全量通过。
+
 ## 第二十六轮：漫游凭证一致性、原子计数、单树分享与文档规范（v74）
 
 - **漫游删除凭证一致性**：`GET /api/roam/letters?ids=` 优先走 `roamid:<id>` 索引；历史记录缺索引或写入失败时回退扫描最近 `roam:` 记录（最多 3 页 × 200 键），命中后按剩余 TTL 惰性补建 `roamid:`。响应新增 `missing`（确认扫完窗口仍未命中）与 `pending`（索引延迟或超出扫描窗口），前端只有 `missing` 才清理本地凭证；网络错误、超时、服务异常或存在 `pending` 时保留凭证并提示稍后重试。举报公开信时同样惰性补建缺失索引。

@@ -12,9 +12,9 @@
 import {
   clamp, rng, TREE_PALETTES,
   leafShade, leafDir, leafSize, leafCap, drawLeaf, drawLeafCap,
-} from './tree.js?v=74';
-import { t } from './i18n.js?v=74';
-import { createTelemetry } from './telemetry.js?v=74';
+} from './tree.js?v=75';
+import { t } from './i18n.js?v=75';
+import { createTelemetry } from './telemetry.js?v=75';
 const { reportClientError } = createTelemetry({ toast: () => {} });
 
 const OWN_KEY = 'shuxin-roam-own';
@@ -699,9 +699,16 @@ async function deleteMineLetter(id, item, btn) {
       body: JSON.stringify({ deleteToken: token }),
     });
     if (res.status === 404) {
+      // 只有服务端确认主记录不存在才清本机凭证
       dropOwnToken(id);
       item.remove();
       mineFeedback.textContent = '这棵树已经不在了，已清掉本机记录。';
+      return;
+    }
+    if (res.status === 503) {
+      // 索引延迟或扫描窗口没扫完：保留凭证，允许稍后重试
+      btn.disabled = false;
+      mineFeedback.textContent = '这棵树暂时没查到（索引或服务还在同步），本机凭证已保留，稍后再试。';
       return;
     }
     if (!res.ok) throw new Error('delete failed');

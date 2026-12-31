@@ -482,12 +482,12 @@ ok(admin13.includes('id="healthCard"') && admin13.includes('id="healthRefresh"')
   '后台缺少运行健康视图或 Turnstile 未启用提示');
 ok(html.includes('id="shareRisk"') && html.includes('id="updateBar"') && html.includes('id="updateBtn"') &&
   !html.includes('js/tree.js?v=') && app.includes('function ensureFx') &&
-  app.includes("import('./tree.js?v=74')") && app.includes('function scheduleTreeLoad'),
+  app.includes("import('./tree.js?v=75')") && app.includes('function scheduleTreeLoad'),
   '首页缺少分享前提示/更新条，或 tree.js 未改为按需加载');
 ok(app.includes('站长寄语本地轮播') && app.includes('flushTelemetry') &&
   app.includes("fetch('/api/telemetry'") && app.includes('updatefound') && app.includes('unlock_failed') &&
   app.includes('font_failed') && app.includes('long_link_fallback'), '前端缺少遥测/更新检测');
-ok(read('public/sw.js').includes('shuxin-v59') && read('public/sw.js').includes('OFFLINE_HTML') &&
+ok(read('public/sw.js').includes('shuxin-v60') && read('public/sw.js').includes('OFFLINE_HTML') &&
   read('public/sw.js').includes("statusText: 'offline'"), 'Service Worker 缺少离线降级');
 ok(read('privacy.html').includes('短代码计数') && read('privacy.html').includes('sessionStorage'),
   '隐私说明缺少客户端上报口径');
@@ -582,6 +582,24 @@ ok(existsSync(join(root, 'LICENSE')) && read('LICENSE').includes('保留所有�
   JSON.parse(read('package.json')).private === true &&
   read('README.md').includes('[LICENSE](LICENSE)') && !read('README.md').includes('待站长决定'),
   '许可证文件或 package.json/README 的许可口径不一致');
+
+// 第二十七轮：漫游索引优先 / 历史索引回填 / 文档拆分
+const w27 = read('worker/index.js');
+ok(w27.includes('async function findRoamLetter') && w27.includes('const ROAM_SCAN_PAGES') &&
+  w27.includes("found.pending ? 503 : 404") && w27.includes('clearStaleRoamIndex') &&
+  !w27.includes('const letters = await listRoamLetters(env, 500);'),
+  'Worker 缺少索引优先查找或 pending 语义');
+ok(existsSync(join(root, 'worker/backfill-roam-index.mjs')) &&
+  read('worker/backfill-roam-index.mjs').includes('bulk/get') &&
+  JSON.parse(read('package.json')).scripts['backfill:roam'] === 'node worker/backfill-roam-index.mjs',
+  '历史漫游索引回填脚本缺失或未注册');
+ok(read('public/js/roam.js').includes('res.status === 503') &&
+  read('public/js/roam.js').includes('本机凭证已保留') &&
+  read('public/roam.html').includes('只展示最近 60 封'), '漫游前端缺少 pending 凭证保护或列表口径文案');
+ok(existsSync(join(root, 'docs/OPERATIONS.md')) && existsSync(join(root, 'SECURITY.md')) &&
+  read('README.md').includes('[docs/OPERATIONS.md](docs/OPERATIONS.md)') &&
+  read('README.md').includes('暂不接受 Pull Request') &&
+  read('CHANGELOG.md').includes('第二十七轮'), '运维手册/安全文档/贡献说明或 CHANGELOG 第二十七轮缺失');
 
 if (fails.length) {
   console.error('自检失败：');

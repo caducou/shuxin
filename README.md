@@ -12,7 +12,7 @@
 
 ![见信如树 OG 预览](public/og.png)
 
-> 旧的 GitHub Pages 地址 `https://caducou.github.io/shuxin/` 已不可用（实测 404，仓库 Pages 虽仍配置为 `main` 根目录，但没有入口文件）；请以 Cloudflare 站为准。
+> 旧的 GitHub Pages 地址 `https://caducou.github.io/shuxin/` 当前已不可用（实测 404/503；仓库 Pages 仍配置为 `main` 根目录，但没有入口文件）；请以 Cloudflare 站 `https://caducous.indevs.in/` 为准。
 
 ## 快速体验
 
@@ -64,13 +64,14 @@ TURNSTILE_SECRET=1x0000000000000000000000000000000AA
 npm ci                                           # 按 package-lock.json 安装
 npx wrangler dev --port 8787 --ip 127.0.0.1      # 主 Worker：http://127.0.0.1:8787，KV/DO 用本地模拟
 curl http://127.0.0.1:8787/api/health            # 健康检查：{ ok, version, kv, counters, time }
-npm test                                         # Worker 单测（内存 KV + FakeCounters；当前 1171 条断言，以实跑为准）
+npm test                                         # Worker 单测（内存 KV + FakeCounters；当前 1202 条断言，以实跑为准）
 npm run check                                    # 发版自检：版本号一致、关键文件、主题/文案清单、PWA、SW、安全头、Wrangler 配置
 npm run lint                                     # ESLint 9（Worker、public/js、SW、E2E 与配置）
 npm run test:e2e                                 # Playwright E2E（自动拉起本地服务，见下）
 npm run smoke                                    # 发布后冒烟（默认线上地址，可用 SMOKE_URL 覆盖）
 npm run monitor                                  # 线上持续健康检查（见部署章节）
 npm run admin:hash -- '你的管理员密码'            # 生成带盐 PBKDF2 哈希
+npm run backfill:roam                            # 历史漫游公开信补建 roamid 索引（--dry-run 只统计）
 ```
 
 ### 端口说明
@@ -159,6 +160,7 @@ npm run admin:hash -- '你的管理员密码'            # 生成带盐 PBKDF2 �
 │   ├── version-gate.mjs        # CI 版本门禁（改前端资源必须同步升 ?v= 与 SW 缓存）
 │   ├── i18n-allowlist.mjs      # 未引用 i18n 键白名单与动态前缀（配合单测扫描）
 │   ├── smoke.mjs / monitor.mjs / backup.mjs / hash-admin-password.mjs
+│   ├── backfill-roam-index.mjs # 历史漫游公开信补建 roamid:<id> 索引（幂等，支持 --dry-run）
 ├── tests/e2e/                  # Playwright E2E 与视觉基线
 │   ├── core.spec.mjs / flows.spec.mjs / a11y.spec.mjs / pwa.spec.mjs
 │   ├── roam-mine.spec.mjs / round18.spec.mjs / visual.spec.mjs
@@ -170,117 +172,24 @@ npm run admin:hash -- '你的管理员密码'            # 生成带盐 PBKDF2 �
 ├── playwright.config.mjs       # E2E 配置与本地 webServer（8787/8788/8789）
 ├── eslint.config.mjs           # ESLint 9 flat config
 ├── package.json / package-lock.json
+├── docs/OPERATIONS.md          # 部署、凭证、发版注意、备份恢复与监控手册
 ├── CHANGELOG.md                # 各轮版本历史（从 README 迁出）
+├── SECURITY.md                 # 漏洞报告方式与安全边界
+├── LICENSE                     # 保留所有权利声明
 └── README.md
 ```
 
 静态资源统一放在 `public/` 白名单目录里，直接挂在 Worker 的 assets 上（`wrangler.toml` 中 `directory = "public"`），不经过 Pages 构建；仓库根目录只保留 Worker 源码、配置、脚本与文档，新增文件默认不会被公开。
 
-## 部署发布
+## 部署与运维
 
+站点跑在 Cloudflare Worker（自定义域 `caducous.indevs.in`）+ KV + Durable Object（`COUNTERS`）+ Static Assets；push 到 `main` 由 `.github/workflows/deploy.yml` 自动部署并冒烟，`ci.yml` 负责 lint、单测、自检、版本门禁与 Playwright E2E。日常手动发布一条命令：`npx wrangler deploy`（需先配置 `CLOUDFLARE_API_TOKEN` 或 Global API Key，见运维文档）。
 
-站点已经部署在 Cloudflare：Worker `shuxin`，KV `shuxin-letters`，自定义域 `caducous.indevs.in`（Zone 已 Active，证书自动签发）。
+| 文档 | 内容 |
+| --- | --- |
+| [docs/OPERATIONS.md](docs/OPERATIONS.md) | 部署凭证与步骤、Turnstile 配置、发版注意（版本号/CSP/Bot Fight Mode/安全边界）、历史漫游索引回填、健康检查与冒烟、预览与回滚、KV 备份恢复、持续监控阈值 |
 
-### 凭证
-
-推荐用作用域 Token：Dashboard → My Profile → API Tokens → Create Token → Custom token，权限：
-
-- Account · Workers Scripts · Edit
-- Account · Workers KV Storage · Edit
-- Zone · Workers Routes · Edit
-- Zone · Zone · Read
-
-```bash
-export CLOUDFLARE_API_TOKEN=...
-```
-
-也可以在本地用 Global API Key（`cfk_` 开头的新格式）配账号邮箱，wrangler 认这两个变量：
-
-```bash
-export CLOUDFLARE_API_KEY=cfk_...
-export CLOUDFLARE_EMAIL=你的 Cloudflare 账号邮箱
-```
-
-### 改代码后重新发布
-
-```bash
-npx wrangler deploy
-```
-
-`wrangler.toml` 里已经写好了 `account_id`、KV id 和 `[[routes]] custom_domain`，一条命令同时更新静态资源和 Worker。首次部署新环境时需要先建 KV，把返回的 id 填进 `[[kv_namespaces]]`：
-
-```bash
-npx wrangler kv namespace create LETTERS
-```
-
-`caducous.indevs.in` 是独立 Zone（不是 `indevs.in` 的子记录），NS 指向 Cloudflare；自定义域由 Cloudflare 自动建 DNS 记录并签证书，不需要手工加 CNAME。
-
-
-### 生成链接前的人机验证（Cloudflare Turnstile）
-
-为了避免脚本批量创建信件，生成链接前会弹出一张「确认一下，是你本人在寄信」的小卡片：前端渲染 Cloudflare Turnstile（托管模式，`action=create_letter`），验证通过后拿到一次性 token，再带着 token 调用 `POST /api/letters`。服务端用 `siteverify` 校验通过后才写入 KV；取消弹层不会丢草稿，也可以重新点「生成链接」再验。
-
-配置方式：
-
-- 在 Cloudflare 控制台（Turnstile → 添加站点）或 API 创建 widget，域名填 `caducous.indevs.in`，模式选「托管」；
-- 把 sitekey 写到 `wrangler.toml` 的 `[vars] TURNSTILE_SITE_KEY`；
-- 把 secret 存成 Worker Secret：`npx wrangler secret put TURNSTILE_SECRET`；
-- **两项同时存在才会启用**；任一缺失（或本地没有配置）时 `/api/config` 返回 `{ turnstile: null, counters, version }`，前端直接生成，服务端也跳过校验，方便本地开发与降级。
-
-前端细节：启动时预取 `/api/config`，点击「生成链接」后把验证卡片叠在分享面板上方（背景与分享面板设为 `inert`，Tab 锁在卡片内，Esc/取消后焦点回到「生成链接」）；组件加载失败、超时、过期或验证失败都会在卡片里给出原因和「重试」；验证失败时分享面板保留草稿并显示「重新验证」。验证通过后加密仍只在浏览器本地完成，token 与密文一起提交。CSP 已放行 `https://challenges.cloudflare.com`（`script-src` / `connect-src` / `frame-src`）。顶部字标「见信如树」右侧的短句为站长寄语本地轮播（内置句子按日期/顺序轮换，短句放得下就静态省略号显示，超过可用宽度时自动首尾相接、按约 26px/s 匀速向左无缝循环滚动，`prefers-reduced-motion` 下保持静态，字体加载完成和窗口缩放后会重新测量）；不请求任何第三方接口，隐私说明同步声明「不向第三方请求」。测试可用 Cloudflare 官方 dummy key（sitekey `1x00000000000000000000AA`、secret `1x0000000000000000000000000000000AA` 永远通过），本地联调时用 `wrangler dev --var TURNSTILE_SITE_KEY:... --var TURNSTILE_SECRET:...` 传入即可。
-
-
-### 发版注意
-
-- `public/_headers` 给 `/js/*`、`/style.css`、`/roam.css`、`/fonts/*` 设了 `immutable` 长缓存，靠 URL 上的 `?v=` 换版本。**改前端必须同步改版本号**：`public/index.html` 里的 `style.css?v=` / `app.js?v=` / `boot.js?v=` / `boot-legacy.js?v=` 与 modulepreload，`public/js/app.js` 里 import 的 `art.js?v=` / `tree.js?v=`，以及 `worker/index.js` 里管理页引用的 `manage.js?v=`；`npm run check` 会检查这些版本号是否一致。**每次更新静态资源时同步提升 `public/sw.js` 的 `CACHE`（`shuxin-vN`）**（当前 `shuxin-v59`，对应前端 `?v=74`、`APP_VERSION=74`）。CI 的版本门禁（`worker/version-gate.mjs`）会比较基准提交：改了前端资源却没提升 `?v=` 与 `CACHE` 版本会直接失败。`PRECACHE` 只收首屏必需资源，脚本/样式带 `?v=` 严格匹配，不再预缓存非首屏的 `og.png`；逐项 `try/catch` 容错安装，单个资源失败不会让整份预缓存失效。
-- 发布新代码前确认线上 `ADMIN_PASSWORD_HASH` 已是 `pbkdf2-sha256$` 且迭代次数不超过 10 万（线上 Secret 已轮换为 10 万次 PBKDF2，原密码不变）；新代码已移除旧版无盐 SHA-256 兼容路径，未轮换就部署会锁死后台。
-- `wrangler.toml` 新增 `COUNTERS` Durable Object 绑定与 `new_sqlite_classes = ["Counters"]` 迁移（tag `v1`）；首次部署会自动创建迁移，旧 KV 数据无需搬迁，已有 `views:<id>` 会在该信第一次打开时作为 DO 计数基数继续累加。
-- 公开页面（首页、`/s/:id`、`/privacy`、`/m/:id`）都带限制型 CSP：`default-src 'self'`，脚本只允许同源、Cloudflare Web Analytics 信标与 Turnstile（`https://challenges.cloudflare.com`，同时放行 `connect-src` 与 `frame-src`；启动兜底和管理页脚本都已拆成独立文件，**不再保留 `script-src 'unsafe-inline'`**；后台页面用 nonce CSP），样式、连接、字体、`data:`/`blob:` 图片也限制在同源与 CF 信标；同时带 HSTS、`nosniff`、`Referrer-Policy: no-referrer` 与 `Cross-Origin-Opener-Policy: same-origin`（`_headers` 与 Worker 兜底响应都已补上）。
-- 所有页面与静态资源都带 `Strict-Transport-Security: max-age=31536000; includeSubDomains`（`_headers` 与 Worker 两条路径同步设置）。
-- Cloudflare 免费版 Bot Fight Mode 依赖 JavaScript Detections（`enable_js`），会在 HTML 末尾注入一条带动态 ray / 时间戳的内联脚本（加载 `/cdn-cgi/challenge-platform/scripts/jsd/main.js`）。脚本每请求都变，固定 SHA-256 hash 无法稳定匹配；放宽 `script-src 'unsafe-inline'` 又会削弱 CSP。因此已在 Cloudflare Zone 关闭 Bot Fight Mode 与 JavaScript Detections（`bot_management: { fight_mode: false, enable_js: false }`），控制台 CSP 报错随之消失，**CSP 本身没有放宽**。创建链接仍有 Turnstile 人机验证，Worker 侧仍有创建/打开限流；若以后重新开启 Bot Fight Mode，需要改用 nonce CSP 或接受该控制台报错。
-- 安全边界：Turnstile 必须同时配置 Worker 变量 `TURNSTILE_SITE_KEY` 与 Secret `TURNSTILE_SECRET` 才启用，缺一会跳过验证只剩 IP 限流（本地开发方便；线上两项均已配置，`/api/config` 返回 siteKey）。Worker 只读取 Cloudflare 覆盖后的 `CF-Connecting-IP`，站点只通过 Cloudflare 自定义域（橙色云、Proxied）提供服务、没有可绕过的源站地址；**禁止关闭代理或把 Worker 源站/其他直连地址暴露给公网**，否则客户端可伪造 `CF-Connecting-IP` 绕过限流。管理员密码哈希、会话撤销、`noindex`、`frame-ancestors 'none'` / `X-Frame-Options: DENY` 均已具备。
-- Service Worker 会跳过 `/api/`、`/s/`、`/admin`、`/m/`，不会把后台页面或接口响应写进缓存。
-- 页面兜底：脚本 6 秒没起来会自动重载一次（每个会话一次），再失败就显示「没加载出来」和重试按钮，不会留一张白纸。
-
-
-
-### 健康检查、冒烟、预览与回滚
-
-- `GET /api/health`：轻量健康检查，只探测 KV 可读并返回 `{ ok, version, kv, counters, time }`，不暴露配置或内部细节；KV 不可读时返回 503。
-- 发布后冒烟：`npm run smoke`（或 `node worker/smoke.mjs https://caducous.indevs.in`）检查健康接口、前端版本一致、首页/隐私页/入口脚本/SW 缓存版本。
-- 自动化：所有 workflow 都显式声明最小权限（普通 job 仅 `contents: read`，`preview.yml` 为评论另加 `pull-requests: write`）。
-  - `.github/workflows/ci.yml`：push / PR 时跑 `npm run lint`（ESLint 9 flat config，覆盖 Worker、`public/js`、SW 与 E2E 脚本）、`npm test`、`npm run check`、版本门禁、`wrangler deploy --dry-run`，以及 Playwright E2E（`mobile-chromium` 390/360px + `desktop-chromium` 视觉基线，本地自动拉起 Turnstile mock 与两个 `wrangler dev`）。
-  - `.github/workflows/deploy.yml`：push 到 main（或手动）时用 `CLOUDFLARE_API_TOKEN` / `CLOUDFLARE_ACCOUNT_ID` 部署，部署前跑 lint 与单测/自检，部署后自动冒烟。
-  - `.github/workflows/preview.yml`：PR 上 `wrangler versions upload --config wrangler.preview.toml --preview-alias ...` 上传不切流量的预览版本，`LETTERS` 绑定独立预览 KV `shuxin-letters-preview` 并注入 `PREVIEW_READONLY=1`；预览域（`*.workers.dev`）或 `PREVIEW_READONLY=1` 时所有非 GET/HEAD 的 `/api*`、`/admin/api*` 请求直接返回 `403 { "error": "preview_readonly" }` 和 `x-shuxin-preview: readonly`，预览页面不能创建/撤回/清理信件、写遥测或登录后台，不会污染生产 KV/DO；生产域 `caducous.indevs.in` 与本地 `localhost/127.0.0.1` 正常可写。
-  - `.github/workflows/backup.yml`：每周日 UTC 03:17 自动备份生产 KV 并加密上传（见下节）。
-  - `.github/workflows/monitor.yml`：每 30 分钟运行 `worker/monitor.mjs` 持续检查线上健康（见下节）。
-  - `.github/workflows/rollback.yml`：按版本 ID 一键回滚并冒烟。
-- 手动回滚：`npx wrangler deployments list` 找到上一个正常版本 ID，再 `npx wrangler rollback <version-id>`；GitHub Actions 里也可触发 “Rollback production” workflow。
-
-
-### KV 备份与恢复手册
-
-1. 生成 Cloudflare API Token（权限：Account → Workers KV Storage → Edit；只读备份时给 Read 即可），记下 Account ID 与 KV 命名空间 ID（`wrangler.toml` 里 `b5fdd394bfea4afabb7cc1179b10a6fb`）。
-2. 备份（二进制安全，逐键读取后 base64 保存，包含 `letter:` gzip 值、`meta:`、`admin:meta:`、`admin:idx:`、`views:`、`audit:` 等）：
-   `CLOUDFLARE_API_TOKEN=... CLOUDFLARE_ACCOUNT_ID=... KV_NAMESPACE_ID=... node worker/backup.mjs backup shuxin-backup-$(date +%Y%m%d).json`
-   可用 `--prefix letter:` 分批、`--no-audit` 排除审计日志（体积最大）。建议每次批量清理/迁移前先手动备份，定期备份由 `backup.yml` 自动完成；备份里含信件正文，按敏感数据保管，不要把备份提交到仓库（`.gitignore` 已忽略 `backup-*.json` / `backup-*.json.gpg`）。
-3. 自动备份：`.github/workflows/backup.yml` 每周日 UTC 03:17 运行（也可在 Actions 页手动触发 `workflow_dispatch`）。它调用 `worker/backup.mjs backup` 导出全量 KV，随即用 `gpg`（AES-256、SHA512 迭代）加密为 `backup-YYYYMMDD-HHMMSS.json.gpg`，删除 runner 上的明文，把密文作为 Actions artifact 保留 90 天（`if-no-files-found: error`）。为避免只依赖 GitHub artifact，配置 `BACKUP_ARCHIVE_KV_NAMESPACE_ID`（独立的归档 KV namespace，勿与生产/预览/演练复用）后，workflow 还会用 `node worker/backup.mjs archive <file.gpg> <key> 15552000` 把同一份密文写进归档 KV 保留 180 天；恢复时 `archive-get <key> backup.json.gpg` 取回再 `gpg --decrypt`。需要在仓库 Secrets 配置：`BACKUP_CLOUDFLARE_API_TOKEN`（或复用 `CLOUDFLARE_API_TOKEN`，建议 KV Read；启用归档需该 namespace 的写权限）、`CLOUDFLARE_ACCOUNT_ID`、`KV_NAMESPACE_ID`（也可放 Variables）、`BACKUP_PASSPHRASE`，以及可选的 `BACKUP_ARCHIVE_KV_NAMESPACE_ID`；缺必需项会显式失败而不是静默产出空备份。`worker/backup.mjs` 还带 `prefixStats` 分类统计与条目校验（restore 时逐条要求合法 `key/value`），归档前检查单值 ≤20MB（KV 25MB 上限）。
-4. 恢复前先解密并 `--dry-run` 核对：`gpg --decrypt backup-*.json.gpg > backup.json`，再 `node worker/backup.mjs restore backup.json --dry-run`；`--dry-run` 会校验条目结构、输出各类前缀（`letter:/meta:/admin:meta:/admin:idx:/views:/audit:/metric:/rl:/other`）条数后直接返回、不写 KV。确认后去掉 `--dry-run`，脚本按每批 100 条走 `bulk/put`（保留 metadata 与过期时间）。恢复演练请指向独立/隔离的 KV namespace（见下节多环境建议），不要在生产 namespace 上试跑。
-5. Durable Object（`COUNTERS`）里只保存临时/可重建状态：`create:<ip-hash>` 每小时创建额度、`view:<id>` 打开计数、`id:<候选>` 已发号记录，以及登录失败计数与漫游空间的种树限频/全站日配额/举报限频与举报去重计数。这些不在 KV 备份内：打开次数可由 `views:` 镜像与后台 `admin:meta.viewCount` 近似重建（恢复后第一次打开会以 KV 计数为基数继续累加）；限流计数丢失只影响短时额度；发号记录丢失只增加极小概率撞号，不需要恢复。物理清理某封信时会同时调用 DO `/purge` 清掉对应计数，残留失败会记录 `admin:purgeq:<id>` 待清理队列并在后台统计时自动重试。
-6. **灾难恢复演练（KV 恢复 + DO 重置）**：`worker/test.mjs` 第十四轮用例模拟了“旧数据备份 → 全新 KV 恢复 → 清空重建 `Counters`（DO 重置）”的完整链路，验证：旧信可读、旧索引 metadata 可回退兼容（`x-letter-meta.v=2`）、再次打开上报后 KV `views:` 从 2 继续累加到 3、新建信件不会与旧发号记录撞号且新旧信同时可读。口径约定：**RPO ≈ 7 天**（以每周自动备份为准；批量清理或迁移前先手动 `backup` 可降到分钟级）；**RTO ≈ 数分钟**（解密 + `restore` bulk/put + 冒烟/健康检查）；DO 临时计数（限流、发号、未落 KV 的增量）不承诺恢复，按近似重建处理。
-7. Secret 不进入 KV 备份，也不能导出：`ADMIN_PASSWORD_HASH`、`ADMIN_SESSION_SECRET`、`TURNSTILE_SECRET`（以及可选的 `IP_HASH_SECRET`）请从密码管理器/离线备份恢复；轮换用 `npx wrangler secret put <NAME>`。⚠️ 更换/丢失 `ADMIN_SESSION_SECRET` 或 `IP_HASH_SECRET` 会让旧会话失效、IP 哈希口径变化（限流键重置），不影响已存信件。
-
-
-### 持续健康监控、扩容阈值与运维边界
-
-- `worker/monitor.mjs`（`npm run monitor`，`.github/workflows/monitor.yml` 每 30 分钟跑一次）会：检查 `GET /api/health` 的 HTTP 状态、`kv`、`counters` 与线上/仓库版本一致；检查 `GET /api/config` 版本一致；检查首页可访问；后台运行健康优先用 `MONITOR_TOKEN`（Worker Secret 与 GitHub Secret 同名，≥16 字符随机串，Worker 只允许它访问 `GET /admin/api/health`，SHA-256 恒定时间比对，不授予其他后台接口），未配置令牌时可用专用只读 viewer 账号 `MONITOR_ADMIN_USERNAME` + `MONITOR_ADMIN_PASSWORD` 登录（不再回退真管理员 `ADMIN_PASSWORD`）。要求 `status === 'ok'` 且 `issues` 为空——把 `counters_degraded`、`index_meta_near_budget`/`index_meta_over_budget`、`index_scale_near_limit`、`index_scan_truncated`、`purge_backlog`、错误/遥测突增、Turnstile 未启用或半配置都纳入失败输出；失败时退出码 1，workflow 变红触发通知并在 step summary 列出告警项。后台健康页的手动巡检可继续使用。
-- KV 索引扩容阈值：`worker/index.js` 定义 `INDEX_SCALE_WARN = 40000`。后台总览/健康快照会统计已扫描信件量 `letterCount`（来自快照 `total`）并随 `health.index` 返回 `letterCount` 与 `scaleWarnAt`；达到阈值时后台健康产生 `index_scale_near_limit` 告警（含“迁移 D1 或 Durable Object 有序索引”建议），`renderHealth` 的索引行也会显示“已扫描约 N 封”。当前列表/统计/导出仍依赖 KV prefix list 与游标分页（`scanCapped` / `scannedPages` / `truncated` 标记继续保留），长期方案是迁移 D1 或 DO 有序索引。
-- Cloudflare WAF 与后台访问策略（已配置）：当前 Zone 为 Free 套餐，速率限制阶段只允许 1 条规则且周期/缓解时间只能是 10 秒（`period: 10`、`mitigation_timeout: 10`）。唯一规则 `shuxin: leaked credential check + POST /api/letters & /admin/api/login flood limit (5/10s per IP)` 在保留原有泄漏凭据检查的同时，对 `POST /api/letters` 与 `POST /admin/api/login` 合计限制每 IP 每 10 秒 5 次，超过直接 block 10 秒；`POST /api/letters/:id/opened` 仍依赖 Worker 内 Durable Object 的原子限流（每 IP 每分钟 30 次），创建另有每 IP 每小时 15 封的 Worker 限流，登录失败 5 次锁 15 分钟。升级付费套餐后可把三个端点拆成独立规则并放宽窗口。
-- 后台访问保护：按站点所有者要求不使用 Cloudflare Access（访问 `/admin` 不增加邮箱验证码步骤），直接由后台自身登录保护——`ADMIN_PASSWORD_HASH` / KV 多管理员账号 PBKDF2 校验、登录失败 5 次锁定 15 分钟（DO 原子计数、跨并发/跨 isolate 不可绕过，未知用户名同样跑等成本 PBKDF2 防时序枚举，失败审计仅首次/阈值/首次锁定写入）、独立 `ADMIN_SESSION_SECRET` 会话 HMAC 签名与注销名单、后台写接口校验 `Origin`/`Sec-Fetch-Site`，叠加 Cloudflare 速率规则对 `POST /admin/api/login` 的每 IP 每 10 秒 5 次限制与 Worker 层限流。监控已改用只读 `MONITOR_TOKEN` 或专用 viewer 账号，不再用真管理员密码每 30 分钟登录。
-- 多环境 KV 隔离（已配置）：生产 `LETTERS` = `b5fdd394bfea4afabb7cc1179b10a6fb`（`shuxin-letters`）；预览专用 `994def0cfbba46e198b0ff3421a4dd7d`（`shuxin-letters-preview`，由 `wrangler.preview.toml` 绑定并注入 `PREVIEW_READONLY=1`，`preview.yml` 使用 `--config wrangler.preview.toml` 上传版本）；恢复演练专用 `5e129d949c1d45649b99843655e1e51c`（`shuxin-letters-restore`，只用于 `backup.mjs restore` 演练，禁止指向生产 namespace）。预览版本只读中间件已在本地预览配置与单测验证（写接口 403 `preview_readonly`），隔离版本通过 Cloudflare API 核对绑定为预览 KV。
-- Cloudflare 账号域名设置核对：Bot Fight Mode 与 JavaScript Detections 均保持关闭（`fight_mode: false`、`enable_js: false`）；Worker Secret 名称包含 `ADMIN_PASSWORD_HASH`、`ADMIN_SESSION_SECRET`、`TURNSTILE_SECRET`（Secret 值不可也不应通过 API 读取，按交接记录线上哈希已是 PBKDF2-SHA256 ≤ 10 万次迭代）。
-- 多环境绑定分离（已配置）：生产 `wrangler.toml` 绑定 `shuxin-letters`（`b5fdd394bfea4afabb7cc1179b10a6fb`）；预览使用 `wrangler.preview.toml` 绑定 `shuxin-letters-preview`（`994def0cfbba46e198b0ff3421a4dd7d`）并注入 `PREVIEW_READONLY=1`；恢复演练使用 `shuxin-letters-restore`（`5e129d949c1d45649b99843655e1e51c`），演练时把 `KV_NAMESPACE_ID` 指向它而不是生产 ID；独立备份归档使用 `shuxin-backups`（`c0ef30ef76ed46b597a8acd8a66936d3`，已配置为仓库变量 `BACKUP_ARCHIVE_KV_NAMESPACE_ID`，只存 gpg 加密副本，保留 180 天）。备份 workflow 继续从 `secrets.KV_NAMESPACE_ID || vars.KV_NAMESPACE_ID` 取生产 ID；预览上传不切生产流量、不改生产绑定。监控只读令牌 `MONITOR_TOKEN` 已在仓库 Secret 与 Worker Secret 同步（`deploy.yml` 自动写入）。
-
+发布后自检：`npm run smoke`（默认打线上，可用 `SMOKE_URL` 覆盖）；补建历史漫游 `roamid:` 索引：`npm run backfill:roam -- --dry-run` 先看统计。
 
 ## 功能架构
 
@@ -337,12 +246,12 @@ Cloudflare KV
 | POST | `/api/letters/:id/opened` | 前端把信真正展示出来后上报一次，返回 `{ views, maxViews }` |
 | POST | `/api/letters/:id/revoke` | `{ key }`，把信标记为已撤回 |
 | POST | `/api/letters/:id/manage` | `{ key }` → 创建时间、过期时间、打开次数、状态；密钥不放 URL |
-| GET | `/api/roam/letters` | 漫游公开信列表：只返回最新 60 封（`max-age=30`），**不支持分页/搜索**；带 `?ids=a,b,c` 时按本机凭证索引回查最多 50 封「我种过的树」（`no-store`），缺 `roamid:` 索引时回退扫描并惰性补建，响应带 `missing`（确认已失效）与 `pending`（索引延迟或超出扫描窗口），不返回删除哈希 |
+| GET | `/api/roam/letters` | 漫游公开信列表：只返回最新 60 封（`max-age=30`），**不支持分页/搜索**，`page`/`limit`/`q` 等其他查询参数会被忽略；带 `?ids=a,b,c` 时按本机凭证索引回查最多 50 封「我种过的树」（`no-store`），缺 `roamid:` 索引时回退扫描最近 3 页并惰性补建，响应带 `missing`（确认已失效）与 `pending`（索引延迟或超出扫描窗口），不返回删除哈希 |
 | POST | `/api/roam/letters` | `{ to, from, body, theme?, publicAck: true, turnstileToken? }` → `{ ok, letter, deleteToken, url, shareUrl }`；每人每小时 5 棵、全站每日 100 棵（配置 DO 时原子计数）、敏感词过滤 |
-| POST | `/api/roam/letters/:id/delete` | `{ deleteToken }` 自删自己种的公开信并清理索引 |
-| POST | `/api/roam/letters/:id/report` | 举报公开信（同 IP 同信 24 小时去重，计数只进后台；配置 DO 时由 `Counters /report` 原子计数并写 KV 镜像，缺失索引顺带补建） |
+| POST | `/api/roam/letters/:id/delete` | `{ deleteToken }` 自删自己种的公开信并清理索引；索引优先、缺失时回退扫描并惰性补建，窗口外或 KV 失败返回 `503 { error: "pending" }` + `retry-after`，只有确认记录不存在（404）或删除成功（200）才清本机凭证 |
+| POST | `/api/roam/letters/:id/report` | 举报公开信（同 IP 同信 24 小时去重，计数只进后台；配置 DO 时由 `Counters /report` 原子计数并写 KV 镜像，缺失索引顺带补建；无法确认记录时 `503 pending`） |
 | GET | `/roam`、`/roam/write` | 漫游空间与公开信写信页（静态 `roam.html` / `roam-write.html`，`s-maxage=3600` 边缘缓存） |
-| GET | `/roam/l/:id` | 单棵漫游树分享页：服务端注入标题/摘要/OG/Twitter/canonical 并用 `meta refresh` 跳回 `/roam?planted=<id>`，无记录 404 |
+| GET | `/roam/l/:id` | 单棵漫游树分享页：服务端注入标题/摘要/OG/Twitter/canonical 并用 `meta refresh` 跳回 `/roam?planted=<id>`；无记录 404，索引缺失且超出扫描窗口 503（均 `no-store`） |
 | GET | `/s/:id` | 信件页，按内容注入 `og:title` / `og:description`（读 `meta:<id>`，不拉正文）；只允许 GET/HEAD |
 | GET | `/m/:id` | 管理页，密钥放在 `#k=` 里，随后用 POST 换数据；只允许 GET/HEAD |
 | GET | `/privacy` | 公开隐私说明页（静态 `privacy.html`） |
@@ -364,7 +273,7 @@ Cloudflare KV
 | GET | `/admin/api/backfill` | 旧信补建进度：`{ indexing, done, stage, scanned, total, remaining, startedAt, updatedAt }`（`stage` 为 `queued/counting/scanning/paused/done`，后台显示“补建中 X/Y”） |
 | POST | `/admin/api/backfill` | 手动触发旧信补建（异步启动，立即返回 `{ started: true }`） |
 | GET | `/admin/api/roam/letters` | 漫游公开信列表（moderator 及以上，含举报计数） |
-| DELETE | `/admin/api/roam/letters/:id` | 管理员删除漫游公开信并同步清理 `roamid:` 索引与举报记录（记 `roam_delete` 审计） |
+| DELETE | `/admin/api/roam/letters/:id` | 管理员删除漫游公开信并同步清理 `roamid:` 索引与举报记录（记 `roam_delete` 审计）；走同一套索引优先查找，无法确认时 `503 { error: "pending" }` |
 
 公开与后台接口对已知路径都做方法限制：方法不对时返回 JSON `405 { error: "method_not_allowed" }` 并带 `Allow` 头（`/api/config` 只接受 GET/HEAD，`/api/letters` 只接受 POST，`/api/letters/:id` 只接受 GET，`opened / revoke / manage` 只接受 POST），路径不存在仍是 404；`/s/:id`、`/m/:id`、`/privacy`、`/roam`、`/roam/write`、`/roam/l/:id` 只接受 GET/HEAD。所有 `/api/*` 与后台/405 响应带 `X-Frame-Options`、`Referrer-Policy: no-referrer`、`Permissions-Policy: camera=(), microphone=(), geolocation=()`、`X-Content-Type-Options: nosniff` 与 HSTS；`/roam`、`/roam/write`、`/privacy` 与单树分享页使用 `public, max-age=300, s-maxage=3600, stale-while-revalidate=86400` 缓存头，版本化 CSS/JS/字体与 `/roam.css` 走 `_headers` 的 1 年 `immutable` 长缓存，图标 30 天、`/sitemap.xml` 与 `manifest` 1 小时。
 
@@ -519,8 +428,10 @@ Workers 运行时 WebCrypto 的 PBKDF2 迭代上限是 **10 万次**（超过会
 - 不做邮件发送：Cloudflare 没有原生免费发信能力，需要接 Resend 之类。
 - 管理密钥只在生成时返回一次，丢了就只能等过期；这是为了不在服务端保存可用的凭证。撤回后的信保留 30 天再清理，旧永久信撤回后同样补 30 天 TTL。
 - 短链的 `og:image` 还是通用图：要按信件出图，得把缩略图存到 R2 或单独的 `thumb:<id>`，再让 Worker 返回图片地址；加密信仍只显示通用锁图。
-- 漫游空间列表只返回最新 60 封，不支持分页/搜索；按 ID 回查只支持 `?ids=`（最多 50 个），更早的树需知道 ID 才能打开。单棵分享页 `/roam/l/:id` 已由 Worker 从公开信元数据注入标题/摘要/OG/canonical 后回跳漫游场景，但仍不按树生成独立预览图，`og:image` 仍是站点通用图。
+- 漫游空间只做「最新漫游」：列表固定返回最新 60 封，前端页面提示、API 文档都写明**不支持翻页与搜索**（`page`/`limit`/`q` 等参数会被忽略），更早的树需知道 ID 才能打开；「我种过的树」按本机凭证用 `?ids=` 回查最多 50 个。单棵分享页 `/roam/l/:id` 已由 Worker 从公开信元数据注入标题/摘要/OG/canonical 后回跳漫游场景，但仍不按树生成独立预览图，`og:image` 仍是站点通用图。
+- 漫游公开信按 id 的删除/举报/分享页优先查 `roamid:<id>` 索引，缺索引时回退扫描最近 3 页（600 键）并惰性补建；仍超出窗口时返回 `503 pending`（前端保留本机凭证可重试），历史全量补齐用 `npm run backfill:roam`。漫游列表、举报、限流与删除扫描目前都基于 KV，早期规模够用；数据量或并发再涨时适合迁到 D1、有序索引或独立 Durable Object。
 - 像素字体已按界面用字 + GB2312 常用字做子集（约 174–177KB，`check.mjs` 限制 ≤300KB），生僻字和生僻姓氏回退系统字体；还没有做按需动态子集。
+- 正文上限按 Unicode 码点 300（emoji 按 1 个算）；`fitText` 从 12px 逐级缩到最小 9px、留 1px 溢出判断，尽量把 300 个 emoji 也留在纸面内。若个别平台字体度量导致 9px 仍放不下，会保留上一版内容并提示「这张纸写满了」（不会把放不下的输入写进去）。不同系统字体度量会差几像素，E2E 不写死用例数量，以 CI 实跑为准。
 - 创建限流、打开次数、漫游种树限频/全站日配额、举报限频/计数与去重已迁移到 Durable Object（`COUNTERS` 绑定）做原子计数；“只看一次”跨并发/跨 isolate 严格生效。无 DO 绑定的本地或降级环境仍走 KV 读改写 + isolate 内占位，并明确标记为近似值；配置了 DO 但调用失败时拒绝写入（503）。
 - 前端 `js/app.js` 已拆出 ui/telemetry/turnstile/i18n/qr 五个模块，核心状态机、加密、绘制仍在 `app.js`；界面文案已接入 i18n 字典但只保留 `zh-CN` 一套文案（未提供语言切换入口，也不再内置未接入的英文半成品词条；未直接引用的键须在 `worker/i18n-allowlist.mjs` 登记，单测会扫描），新增语言需补字典与对应页面静态文案；照片已支持本地旋转 90°、上下/左右裁切位置、缩放 100%–200%、恢复原图与清除照片，仍无自由裁剪框与实时树预览。
 - 后台列表与导出默认直接读取索引 metadata（已冗余备注、风险时间、更新时间等展示字段），旧索引自动回退读取 `admin:meta:<id>` 并在更新时补齐；信件量达到扩容阈值后仍应迁移到 D1 或 Durable Object 有序索引。
@@ -529,13 +440,20 @@ Workers 运行时 WebCrypto 的 PBKDF2 迭代上限是 **10 万次**（超过会
 - 创建/打开限流由 Durable Object 原子计数，只挡基础脚本；公开传播后在 Cloudflare 侧叠加 WAF 速率规则作为第二道防线。
 - 导出最多 1000 条且一次扫描最多 50 页索引，更大量级需要分批筛选导出或迁移 D1。
 - Durable Object 计数是强一致的，但后台列表/导出读的是 KV 镜像，极端情况下可能短暂滞后；页面与隐私说明均按“以原子计数为准、镜像可能延迟”的措辞披露。
-- 源码采用「保留所有权利」声明（见 [LICENSE](LICENSE)），`package.json` 标为 `private: true` 与 `"license": "UNLICENSED"`：可以浏览源码、提交 issue 或 pull request，但复制、修改、再分发或商业使用须事先取得作者书面许可；通过线上站点正常写信、读信与分享不受影响。
+- 源码采用「保留所有权利」声明（见 [LICENSE](LICENSE)），`package.json` 标为 `private: true` 与 `"license": "UNLICENSED"`：可以浏览源码、提交 issue 反馈问题，但复制、修改、再分发或商业使用须事先取得作者书面许可（个人项目暂不接受 Pull Request）；通过线上站点正常写信、读信与分享不受影响。
 - 漫游公开信的举报只做计数与管理员事后删除，不提供写信人申诉通道；公开信内容展示给所有进入漫游空间的人，请不要写个人信息。
+
+## 贡献与安全
+
+- 这是个人项目，**暂不接受 Pull Request**；问题反馈与功能建议请开 [Issue](https://github.com/caducou/shuxin/issues)（不要在公开 Issue 里贴 token、Cookie 或他人信件内容）。
+- 漏洞报告方式、支持范围与运行边界见 [SECURITY.md](SECURITY.md)。
+- 源码保留所有权利（[LICENSE](LICENSE)），不接受贡献不代表授予复制或再分发许可。
 
 ## 版本历史
 
-当前版本：**v74**（前端 `?v=74`、Service Worker 缓存 `shuxin-v59`、`APP_VERSION=74`）。
+当前版本：**v75**（前端 `?v=75`、Service Worker 缓存 `shuxin-v60`、`APP_VERSION=75`）。
 
+- 第二十七轮（v75）：漫游按 id 查找统一为索引优先（`findRoamLetter`），删除/举报/分享页/后台删除在索引缺失且超出扫描窗口或 KV 失败时返回 `503 pending` 且前端保留本机凭证；新增 `worker/backfill-roam-index.mjs` 与 `npm run backfill:roam` 回填历史索引；漫游页写明只展示最近 60 封；部署运维手册拆到 `docs/OPERATIONS.md`，新增 `SECURITY.md` 与贡献/安全说明。
 - 第二十六轮（v74）：漫游凭证一致性（`missing`/`pending` 语义、缺索引回退扫描与惰性补建、临时失败保留凭证）、漫游限频/日配额/举报计数迁入 Durable Object、隐私页字段与保留期补全、`/roam/l/:id` 单树 OG 分享页、页面缓存头与 `/api/*` 安全头、i18n 白名单清理、README 重排与 CHANGELOG 拆分。
 - 各轮详细变更、测试与版本记录见 [CHANGELOG.md](CHANGELOG.md)。
 

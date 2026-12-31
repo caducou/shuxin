@@ -28,7 +28,7 @@ const EXPORT_MAX = 1000;         // 一次最多导出多少封
 const ADMIN_EXPORT_COOLDOWN = 30; // 同一后台会话两次导出最短间隔（秒）
 const ADMIN_BATCH_COOLDOWN = 5;   // 同一后台会话两次批量操作最短间隔（秒）
 const HSTS = 'max-age=31536000; includeSubDomains';
-const APP_VERSION = '74'; // 与 public/index.html 的 ?v= 保持一致，/api/health 与发版冒烟用
+const APP_VERSION = '75'; // 与 public/index.html 的 ?v= 保持一致，/api/health 与发版冒烟用
 
 // 启动脚本已移到 js/boot.js，公开页不再需要 script-src 'unsafe-inline'
 const PUBLIC_CSP =
@@ -1569,6 +1569,8 @@ const ROAM_REPORT_LIMIT = 10;    // 同一 IP 每小时最多举报 10 次
 const ROAM_TTL = 180 * 86400;    // 公开信保留 180 天，到期自动清理
 const ROAM_LIST_LIMIT = 60;      // 漫游页一次最多带回最新 60 封公开信
 const ROAM_MINE_LIMIT = 50;      // 「我种过的树」按本机凭证一次最多回查 50 棵
+const ROAM_SCAN_PAGES = 3;       // 索引缺失时最多回退扫描的页数（每页 200 键）
+const ROAM_SCAN_PAGE_SIZE = 200;
 const ROAM_PREFIX = 'roam:';
 const ROAM_ID_PREFIX = 'roamid:'; // ID 到 KV key 的索引，供本机凭证回查自己种的树
 const pendingRoamCreates = new Map();
@@ -1632,8 +1634,8 @@ function roamPublicFields(d, key) {
 async function listRoamLetters(env, limit = ROAM_LIST_LIMIT, { reports = false } = {}) {
   const out = [];
   let cursor;
-  for (let page = 0; page < 3 && out.length < limit; page++) {
-    const r = await env.LETTERS.list({ prefix: ROAM_PREFIX, limit: 200, cursor });
+  for (let page = 0; page < ROAM_SCAN_PAGES && out.length < limit; page++) {
+    const r = await env.LETTERS.list({ prefix: ROAM_PREFIX, limit: ROAM_SCAN_PAGE_SIZE, cursor });
     const keys = (r && r.keys) || [];
     for (const k of keys) {
       if (out.length >= limit) break;
@@ -1663,6 +1665,61 @@ async function listRoamLetters(env, limit = ROAM_LIST_LIMIT, { reports = false }
   }
   return out;
 }
+
+/* 按 id 找一条公开信：先查 roamid:<id> 索引（O(1)），索引缺失（v73 前历史记录或写入失败）
+   时在最近 ROAM_SCAN_PAGES 页里回退扫描，命中后按剩余寿命惰性补建索引。
+   返回 { letter, pending, staleIndex }：
+   - letter：带 _key 的原始记录（含 deleteHash，只供内部使用，不能直接返回给前端）
+   - pending=true：索引缺失、扫描窗口没扫完或 KV 读失败，无法确认这棵树是否还在
+   - staleIndex=true：索引指向的记录已不存在（过期/被删），调用方可顺手清理索引
+   只有 letter=null 且 pending=false 才表示确认不存在，调用方才能返回 404。 */
+async function findRoamLetter(env, id, nowSec = Math.floor(Date.now() / 1000)) {
+  const parse = raw => {
+    if (!raw) return null;
+    try {
+      const d = JSON.parse(raw);
+      if (d && typeof d.body === 'string' && d.body.trim()) return d;
+    } catch { /* 坏记录按不存在处理 */ }
+    return null;
+  };
+  try {
+    const ref = await env.LETTERS.get(ROAM_ID_PREFIX + id);
+    if (ref && ref.startsWith(ROAM_PREFIX) && ref.endsWith(':' + id)) {
+      const d = parse(await env.LETTERS.get(ref));
+      if (d) return { letter: { ...d, _key: ref }, pending: false, staleIndex: false };
+      return { letter: null, pending: false, staleIndex: true };
+    }
+  } catch { /* 索引读失败时继续尝试扫描；扫描也失败则按 pending 处理 */ }
+  let cursor;
+  for (let page = 0; page < ROAM_SCAN_PAGES; page++) {
+    let r;
+    try { r = await env.LETTERS.list({ prefix: ROAM_PREFIX, limit: ROAM_SCAN_PAGE_SIZE, cursor }); }
+    catch { return { letter: null, pending: true, staleIndex: false }; }
+    const keys = (r && r.keys) || [];
+    for (const k of keys) {
+      const keyName = String(k && k.name || '');
+      if (!keyName.endsWith(':' + id)) continue;
+      let raw;
+      try { raw = await env.LETTERS.get(keyName); }
+      catch { return { letter: null, pending: true, staleIndex: false }; }
+      const d = parse(raw);
+      if (!d) continue;
+      try {
+        await env.LETTERS.put(ROAM_ID_PREFIX + id, keyName, { expirationTtl: roamRemainingTtl(d, nowSec) });
+      } catch { /* 索引补建失败下次还会再扫到 */ }
+      return { letter: { ...d, _key: keyName }, pending: false, staleIndex: false };
+    }
+    if (!r || r.list_complete || !r.cursor) return { letter: null, pending: false, staleIndex: false };
+    cursor = r.cursor;
+  }
+  return { letter: null, pending: true, staleIndex: false };
+}
+
+/* 删除前顺手清掉指向已失效记录的 roamid 索引 */
+async function clearStaleRoamIndex(env, id) {
+  try { await env.LETTERS.delete(ROAM_ID_PREFIX + id); } catch { /* ignore */ }
+}
+
 async function roamLettersList(env, url) {
   const idsRaw = url && url.searchParams.get('ids');
   if (idsRaw !== null) {
@@ -1695,9 +1752,9 @@ async function roamLettersList(env, url) {
     let complete = true;
     if (unresolved.size) {
       let cursor;
-      for (let page = 0; page < 3 && unresolved.size; page++) {
+      for (let page = 0; page < ROAM_SCAN_PAGES && unresolved.size; page++) {
         let r = null;
-        try { r = await env.LETTERS.list({ prefix: ROAM_PREFIX, limit: 200, cursor }); }
+        try { r = await env.LETTERS.list({ prefix: ROAM_PREFIX, limit: ROAM_SCAN_PAGE_SIZE, cursor }); }
         catch { complete = false; break; }
         const keys = (r && r.keys) || [];
         for (const k of keys) {
@@ -1724,7 +1781,7 @@ async function roamLettersList(env, url) {
         }
         if (!r || r.list_complete || !r.cursor) break;
         cursor = r.cursor;
-        if (page === 2) complete = false; // 还有下一页但到达扫描上限
+        if (page === ROAM_SCAN_PAGES - 1) complete = false; // 还有下一页但到达扫描上限
       }
     }
     const letters = ids.map(id => found.get(id)).filter(Boolean);
@@ -1878,9 +1935,13 @@ async function adminRoamLetters(env) {
   return adminJson({ letters, total: letters.length });
 }
 async function adminDeleteRoamLetter(id, env, actor) {
-  const letters = await listRoamLetters(env, 500);
-  const hit = letters.find(l => l.id === id);
-  if (!hit) return adminJson({ error: 'missing' }, 404);
+  const found = await findRoamLetter(env, id);
+  if (found.pending) return adminJson({ error: 'pending' }, 503, { 'retry-after': '5' });
+  const hit = found.letter;
+  if (!hit) {
+    if (found.staleIndex) await clearStaleRoamIndex(env, id);
+    return adminJson({ error: 'missing' }, 404);
+  }
   await env.LETTERS.delete(hit._key);
   try { await env.LETTERS.delete('roamrep:' + id); } catch { /* ignore */ }
   try { await env.LETTERS.delete(ROAM_ID_PREFIX + id); } catch { /* ignore */ }
@@ -1893,10 +1954,18 @@ async function deleteOwnRoamLetter(id, req, env, ctx) {
   const parsed = await readBody(req, 4096);
   const token = parsed.body && typeof parsed.body.deleteToken === 'string' ? parsed.body.deleteToken : '';
   if (!token) return json({ error: 'bad_request' }, 400);
-  const letters = await listRoamLetters(env, 500);
-  const hit = letters.find(l => l.id === id);
-  if (!hit) return json({ error: 'missing' }, 404);
-  if (!hit._deleteHash || !timingSafeEqual(await sha256hex(token), hit._deleteHash)) {
+  const found = await findRoamLetter(env, id);
+  if (found.pending) {
+    // 索引缺失且扫描窗口没扫完（或 KV 读失败）：不能当成 404，否则前端会误清本机凭证
+    bumpErrorMetric(env, ctx, 'roam.delete_pending');
+    return json({ error: 'pending' }, 503, { 'retry-after': '5' });
+  }
+  const hit = found.letter;
+  if (!hit) {
+    if (found.staleIndex) await clearStaleRoamIndex(env, id);
+    return json({ error: 'missing' }, 404);
+  }
+  if (!hit.deleteHash || !timingSafeEqual(await sha256hex(token), hit.deleteHash)) {
     bumpErrorMetric(env, ctx, 'roam.delete_forbidden');
     return json({ error: 'forbidden' }, 403);
   }
@@ -1908,17 +1977,15 @@ async function deleteOwnRoamLetter(id, req, env, ctx) {
 
 /* 举报：限频 + 同 IP 同信 24 小时只计一次；计数只进后台列表，不公开 */
 async function reportRoamLetter(id, req, env, ctx) {
-  const letters = await listRoamLetters(env, 500);
-  const hit = letters.find(l => l.id === id);
-  if (!hit) return json({ error: 'missing' }, 404);
-  // 历史记录可能没有 roamid 索引：举报时顺手惰性补建
-  try {
-    if (hit._key && !(await env.LETTERS.get(ROAM_ID_PREFIX + id))) {
-      await env.LETTERS.put(ROAM_ID_PREFIX + id, hit._key, {
-        expirationTtl: roamRemainingTtl(hit, Math.floor(Date.now() / 1000)),
-      });
-    }
-  } catch { /* ignore */ }
+  const found = await findRoamLetter(env, id);
+  if (found.pending) {
+    bumpErrorMetric(env, ctx, 'roam.report_pending');
+    return json({ error: 'pending' }, 503, { 'retry-after': '5' });
+  }
+  if (!found.letter) {
+    if (found.staleIndex) await clearStaleRoamIndex(env, id);
+    return json({ error: 'missing' }, 404);
+  }
   const ipRaw = req.headers.get('cf-connecting-ip') || 'local';
   const ip = await purposeHash(env, 'roam-report-ip', ipRaw);
   const nowSec = Math.floor(Date.now() / 1000);
@@ -4125,26 +4192,9 @@ async function handleAdminApi(req, env, url, ctx) {
    社交平台抓取不执行 JS，需要服务端注入这一棵树对应的标题/摘要/canonical；
    真实浏览器打开后用 meta refresh 跳回漫游空间并定位到这棵树（无需内联脚本，符合 CSP）。 */
 async function roamLetterPage(id, url, env) {
-  let rec = null;
-  try {
-    const ref = await env.LETTERS.get(ROAM_ID_PREFIX + id);
-    if (ref && ref.startsWith(ROAM_PREFIX)) {
-      const raw = await env.LETTERS.get(ref);
-      if (raw) rec = JSON.parse(raw);
-    }
-    if (!rec) {
-      const hit = (await listRoamLetters(env, 500)).find(l => l.id === id);
-      if (hit) {
-        rec = { ...hit, deleteHash: hit._deleteHash };
-        try {
-          await env.LETTERS.put(ROAM_ID_PREFIX + id, hit._key, {
-            expirationTtl: roamRemainingTtl(hit, Math.floor(Date.now() / 1000)),
-          });
-        } catch { /* ignore */ }
-      }
-    }
-  } catch { /* ignore */ }
-  const notFound = async () => {
+  const found = await findRoamLetter(env, id);
+  const rec = found.letter;
+  const notFound = async (status = 404) => {
     let body = '<!doctype html><meta charset="utf-8"><title>这条路走不通 · 见信如树</title><p>这棵树已经不在路上了。</p>';
     try {
       const nf = await env.ASSETS.fetch(new URL('/404.html', url));
@@ -4152,10 +4202,11 @@ async function roamLetterPage(id, url, env) {
       if (text) body = text;
     } catch { /* ignore */ }
     return new Response(body, {
-      status: 404,
+      status,
       headers: {
         'content-type': 'text/html; charset=utf-8',
         'cache-control': 'no-store',
+        ...(status === 503 ? { 'retry-after': '5' } : {}),
         'referrer-policy': 'no-referrer',
         'x-content-type-options': 'nosniff',
         'x-frame-options': 'SAMEORIGIN',
@@ -4166,7 +4217,7 @@ async function roamLetterPage(id, url, env) {
       },
     });
   };
-  if (!rec || typeof rec.body !== 'string' || !rec.body.trim()) return notFound();
+  if (!rec || typeof rec.body !== 'string' || !rec.body.trim()) return notFound(found.pending ? 503 : 404);
   const pub = roamPublicFields(rec, '');
   const title = '写给' + pub.to + '的信 · ' + pub.from + ' · 见信如树';
   const desc = Array.from(pub.body.replace(/\s+/g, ' ').trim()).slice(0, 72).join('') || '路边的一棵树上挂着一封信，点开读一读。';
@@ -4301,7 +4352,7 @@ function managePage(_id) {
   <button class="ghost" id="back">回到首页</button>
   <p class="msg" id="msg" role="status"></p>
 </div>
-<script src="/js/manage.js?v=74"></script>
+<script src="/js/manage.js?v=75"></script>
 </body></html>`;
   return new Response(html, {
     headers: {

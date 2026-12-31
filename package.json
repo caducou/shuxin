@@ -14,6 +14,7 @@
     "smoke": "node worker/smoke.mjs",
     "version:gate": "node worker/version-gate.mjs",
     "backup": "node worker/backup.mjs",
+    "backfill:roam": "node worker/backfill-roam-index.mjs",
     "lint": "eslint .",
     "test:e2e": "playwright test",
     "monitor": "node worker/monitor.mjs"
