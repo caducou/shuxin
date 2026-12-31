@@ -239,6 +239,19 @@ ok(read('privacy.html').includes('不能读取信件详情') && read('privacy.ht
   read('privacy.html').includes('备份副本') && read('privacy.html').includes('90 天') &&
   read('privacy.html').includes('180 天') && !/密码|密文|加密|解密/.test(read('privacy.html')),
   '隐私说明缺少只读角色边界或备份保留期限，或仍含密码类旧文案');
+ok(read('privacy.html').includes('漫游页本地状态') && read('privacy.html').includes('shuxin-roam-own') &&
+  read('privacy.html').includes('最近 50 棵') && read('privacy.html').includes('shuxin-roam-reported') &&
+  read('privacy.html').includes('shuxin-roam-bubble-seen') && read('privacy.html').includes('漫游写信页也会用'),
+  '隐私说明缺少漫游写信草稿或漫游页 localStorage 状态说明');
+ok(read('roam.html').includes('id="mineBtn"') && read('roam.html').includes('id="mineDialog"') &&
+  read('js/roam.js').includes('/api/roam/letters?ids=') && read('js/roam.js').includes('OWN_LIMIT = 50') &&
+  read('js/roam-write.js').includes('keys.length > 50') && worker.includes('roamid:'),
+  '漫游「我种过的树」入口、ID 回查索引或本地凭证上限缺失');
+ok(html.includes('id="readOpening"') && html.includes('正在打开这封信') &&
+  app.includes('function armReadOpening') && !html.includes('id="readWait"'),
+  '短链弱网一行 aria-live 打开提示缺失或仍残留旧等待动效');
+ok(read('js/i18n.js').includes("'roam.title'") && !read('js/i18n.js').includes('The Roaming Letters'),
+  'i18n 仍保留未接入的英文词条，或缺少漫游中文词条');
 ok(read('worker/admin-page.js').includes('admin_unconfigured') &&
   read('worker/admin-page.js').includes('bad_origin') &&
   read('worker/admin-page.js').includes("rowView.classList.add('mod-only')") &&
@@ -448,6 +461,7 @@ ok(html.includes('<meta name="color-scheme" content="light dark" />') &&
   read('style.css').includes('.face-front,.print{background:#fff}'), '深色模式或主题色声明缺失');
 ok((html.match(/aria-label="/g) || []).length >= 7 && !read('style.css').includes('.swatch::after{'),
   '主题色块应无可见小字且保留 aria-label');
+ok(read('style.css').includes('.app[data-phase="writing"] .photo-tools{top:auto;bottom:'), '翻面写信时照片工具应移到底部，避免遮挡“写好了”按钮');
 ok(read('style.css').includes('.app[data-mode="read"] .card-box{top:47%}') &&
   /\.read-dock\{bottom:max\(72px/.test(read('style.css')), '桌面阅读纵向间距未收紧');
 
@@ -468,12 +482,12 @@ ok(admin13.includes('id="healthCard"') && admin13.includes('id="healthRefresh"')
   '后台缺少运行健康视图或 Turnstile 未启用提示');
 ok(html.includes('id="shareRisk"') && html.includes('id="updateBar"') && html.includes('id="updateBtn"') &&
   !html.includes('js/tree.js?v=') && app.includes('function ensureFx') &&
-  app.includes("import('./tree.js?v=72')") && app.includes('function scheduleTreeLoad'),
+  app.includes("import('./tree.js?v=73')") && app.includes('function scheduleTreeLoad'),
   '首页缺少分享前提示/更新条，或 tree.js 未改为按需加载');
 ok(app.includes('站长寄语本地轮播') && app.includes('flushTelemetry') &&
   app.includes("fetch('/api/telemetry'") && app.includes('updatefound') && app.includes('unlock_failed') &&
   app.includes('font_failed') && app.includes('long_link_fallback'), '前端缺少遥测/更新检测');
-ok(read('public/sw.js').includes('shuxin-v57') && read('public/sw.js').includes('OFFLINE_HTML') &&
+ok(read('public/sw.js').includes('shuxin-v58') && read('public/sw.js').includes('OFFLINE_HTML') &&
   read('public/sw.js').includes("statusText: 'offline'"), 'Service Worker 缺少离线降级');
 ok(read('privacy.html').includes('短代码计数') && read('privacy.html').includes('sessionStorage'),
   '隐私说明缺少客户端上报口径');

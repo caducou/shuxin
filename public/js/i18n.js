@@ -1,5 +1,6 @@
 /* 见信如树 — 前端文案字典与轻量 i18n
-   默认 zh-CN；所有动态文案通过 t(key, vars) 取词，便于统一维护与后续增加语言。
+   当前界面只提供 zh-CN 一套文案（未做语言切换入口，也不内置其它语言的半成品词条）；
+   仍保留 t(key, vars) 取词、占位符替换与 data-i18n 绑定工具，便于统一维护与后续新增语言。
    - 只负责展示层文案；Worker 返回的英文错误码（rate_limited 等）保持不变，由前端映射。
    - 词典键使用点分命名：模块.语义；占位符用 {name}。 */
 
@@ -135,7 +136,7 @@ const DICT = {
     'toast.copied': '已复制',
     'toast.copy_failed': '复制失败，请手动复制',
 
-    /* 漫游空间（默认中文；英文词条见下方 en，显式切语言时生效） */
+    /* 漫游空间 */
     'roam.title': '信的漫游空间',
     'roam.plant': '种下自己的树',
     'roam.hint': 'WASD / 方向键行走 · 拖拽转头 · 点一棵树，读它挂着的信',
@@ -147,19 +148,6 @@ const DICT = {
     'roam.delete_own': '删掉我种的这棵树',
     'roam.continue': '继续漫游',
     'roam.planted_hint': '你的树种好了，就在前面',
-  },
-  en: {
-    'roam.title': 'The Roaming Letters',
-    'roam.plant': 'Plant your own tree',
-    'roam.hint': 'WASD / arrow keys to walk · drag to look · tap a tree to read its letter',
-    'roam.loading': 'Loading letters along the road…',
-    'roam.note.failed': 'Public letters failed to load; showing the keeper’s letters for now',
-    'roam.retry': 'Public letters failed to load — tap to retry',
-    'roam.report': 'Report this letter',
-    'roam.reported': 'Reported — the keeper will review it',
-    'roam.delete_own': 'Remove the tree I planted',
-    'roam.continue': 'Keep roaming',
-    'roam.planted_hint': 'Your tree is planted, just ahead',
   },
 };
 

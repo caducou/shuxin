@@ -1,7 +1,7 @@
 /* 见信如树 — 信的漫游空间 */
 @font-face{
   font-family:"Fusion Pixel";
-  src:url("fonts/fusion-pixel-12-hans.woff2?v=72") format("woff2");
+  src:url("fonts/fusion-pixel-12-hans.woff2?v=73") format("woff2");
   font-display:swap;
 }
 :root{
@@ -34,6 +34,8 @@ body{
   padding:0 max(12px,env(safe-area-inset-right)) 0 max(12px,env(safe-area-inset-left));
   display:flex;align-items:center;justify-content:space-between;gap:8px;pointer-events:none;
 }
+.hud-actions{display:flex;align-items:center;gap:8px;pointer-events:none}
+.hud-actions .hud-btn{pointer-events:auto}
 .hud-title{font-size:14px;font-weight:400;letter-spacing:.34em;text-indent:.34em;
   color:rgba(38,40,44,.78);text-shadow:0 1px 0 rgba(255,255,255,.55);white-space:nowrap}
 .hud-btn{
@@ -226,6 +228,25 @@ body.write-page{overflow:auto;-webkit-user-select:auto;user-select:auto;
 .letter-delete{color:#a03a24}
 .letter-report[disabled]{opacity:.5;text-decoration:none}
 .letter-feedback{margin-top:8px;text-align:center;font-size:11px;color:var(--ink-soft);min-height:1em}
+
+/* ---------- 我种过的树 ---------- */
+.mine-dialog{width:min(440px,calc(100vw - 28px));max-height:84vh;overflow:auto}
+.mine-list{display:flex;flex-direction:column;gap:12px}
+.mine-item{padding:12px 14px;border-radius:10px;background:rgba(47,74,44,.06);
+  box-shadow:inset 0 0 0 1px rgba(47,74,44,.1)}
+.mine-meta{font-size:10.5px;letter-spacing:.04em;color:rgba(47,74,44,.72);margin-bottom:6px}
+.mine-body{font-size:12.5px;line-height:1.95;letter-spacing:.02em;white-space:pre-wrap;
+  -webkit-user-select:text;user-select:text;word-break:break-word}
+.mine-ops{display:flex;gap:14px;margin-top:8px}
+.mine-op{font-size:11px;color:rgba(38,40,44,.68);text-decoration:underline;text-underline-offset:3px;
+  min-height:32px;padding:0}
+.mine-op.danger{color:#a03a24}
+.mine-op[disabled]{opacity:.5;text-decoration:none}
+.mine-dialog .letter-feedback{min-height:1.2em;margin-top:10px}
+@media (max-width:480px){
+  .hud-btn{padding:0 11px;font-size:11px}
+  .hud-actions{gap:6px}
+}
 @media (prefers-color-scheme:dark){
   .letter-list:focus-within{background:rgba(34,40,34,.95);color:#eae8e3}
   .letter-list button{border-bottom-color:rgba(255,255,255,.12)}

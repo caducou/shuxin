@@ -3,7 +3,7 @@
    所有人都能读。页面醒目告知 + 勾选确认后才能提交，服务端同样校验
    publicAck；配置了 Turnstile 时先完成人机验证再提交。 */
 
-import { createTelemetry } from './telemetry.js?v=72';
+import { createTelemetry } from './telemetry.js?v=73';
 const { reportClientError } = createTelemetry({ toast: () => {} });
 const form = document.getElementById('roamWriteForm');
 const toInput = document.getElementById('toInput');
@@ -145,11 +145,15 @@ form.addEventListener('submit', async e => {
       return;
     }
     try { sessionStorage.removeItem(DRAFT_KEY); } catch { /* ignore */ }
-    // 保存一次性自助删除凭证（只存本机），种错了可在漫游空间删自己的树
+    // 保存一次性自助删除凭证（只存本机），种错了可在漫游空间删自己的树；
+    // 只保留最近 50 棵，避免长期使用把 localStorage 无限撑大
     if (data.deleteToken && data.letter && data.letter.id) {
       try {
         const own = JSON.parse(localStorage.getItem('shuxin-roam-own') || '{}') || {};
+        delete own[data.letter.id];
         own[data.letter.id] = data.deleteToken;
+        const keys = Object.keys(own);
+        if (keys.length > 50) for (const k of keys.slice(0, keys.length - 50)) delete own[k];
         localStorage.setItem('shuxin-roam-own', JSON.stringify(own));
       } catch { /* 存不下也不挡种树 */ }
     }

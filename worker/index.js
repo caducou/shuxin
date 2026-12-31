@@ -28,7 +28,7 @@ const EXPORT_MAX = 1000;         // 一次最多导出多少封
 const ADMIN_EXPORT_COOLDOWN = 30; // 同一后台会话两次导出最短间隔（秒）
 const ADMIN_BATCH_COOLDOWN = 5;   // 同一后台会话两次批量操作最短间隔（秒）
 const HSTS = 'max-age=31536000; includeSubDomains';
-const APP_VERSION = '72'; // 与 public/index.html 的 ?v= 保持一致，/api/health 与发版冒烟用
+const APP_VERSION = '73'; // 与 public/index.html 的 ?v= 保持一致，/api/health 与发版冒烟用
 
 // 启动脚本已移到 js/boot.js，公开页不再需要 script-src 'unsafe-inline'
 const PUBLIC_CSP =
@@ -1537,7 +1537,9 @@ const ROAM_GLOBAL_DAILY_LIMIT = 100; // 全站每天最多新种 100 棵，防�
 const ROAM_REPORT_LIMIT = 10;    // 同一 IP 每小时最多举报 10 次
 const ROAM_TTL = 180 * 86400;    // 公开信保留 180 天，到期自动清理
 const ROAM_LIST_LIMIT = 60;      // 漫游页一次最多带回最新 60 封公开信
+const ROAM_MINE_LIMIT = 50;      // 「我种过的树」按本机凭证一次最多回查 50 棵
 const ROAM_PREFIX = 'roam:';
+const ROAM_ID_PREFIX = 'roamid:'; // ID 到 KV key 的索引，供本机凭证回查自己种的树
 const pendingRoamCreates = new Map();
 let pendingRoamGlobal = 0;
 // 基础敏感词：挡明显违规/引流；归一化后匹配，拆字/加符号/谐音写法也挡得住一部分，
@@ -1582,6 +1584,16 @@ function roamContentBlocked(text) {
 function roamKey(nowMs, id) {
   return ROAM_PREFIX + String(9999999999999 - nowMs).padStart(13, '0') + ':' + id;
 }
+function roamPublicFields(d, key) {
+  return {
+    id: String(d.id || key.split(':').pop() || ''),
+    to: normalizeName(d.to || '路过的人').slice(0, MAX_NAME) || '路过的人',
+    from: normalizeName(d.from || '种树的人').slice(0, MAX_NAME) || '种树的人',
+    body: normalizeBody(d.body).slice(0, MAX_BODY),
+    theme: THEMES.has(d.theme) ? d.theme : 'leaves',
+    createdAt: Number(d.createdAt) || 0,
+  };
+}
 async function listRoamLetters(env, limit = ROAM_LIST_LIMIT, { reports = false } = {}) {
   const out = [];
   let cursor;
@@ -1596,12 +1608,7 @@ async function listRoamLetters(env, limit = ROAM_LIST_LIMIT, { reports = false }
         const d = JSON.parse(raw);
         if (!d || typeof d.body !== 'string' || !d.body.trim()) continue;
         const rec = {
-          id: String(d.id || k.name.split(':').pop() || ''),
-          to: normalizeName(d.to || '路过的人').slice(0, MAX_NAME) || '路过的人',
-          from: normalizeName(d.from || '种树的人').slice(0, MAX_NAME) || '种树的人',
-          body: normalizeBody(d.body).slice(0, MAX_BODY),
-          theme: THEMES.has(d.theme) ? d.theme : 'leaves',
-          createdAt: Number(d.createdAt) || 0,
+          ...roamPublicFields(d, k.name),
           _key: k.name,
           _deleteHash: typeof d.deleteHash === 'string' ? d.deleteHash : '',
         };
@@ -1621,7 +1628,27 @@ async function listRoamLetters(env, limit = ROAM_LIST_LIMIT, { reports = false }
   }
   return out;
 }
-async function roamLettersList(env) {
+async function roamLettersList(env, url) {
+  const idsRaw = url && url.searchParams.get('ids');
+  if (idsRaw !== null) {
+    // 供「我种过的树」按本机保存的 ID 回查；只返回公开字段，未命中的 ID 直接跳过。
+    const ids = [...new Set(idsRaw.split(',')
+      .map(s => s.trim())
+      .filter(s => /^[a-z0-9]{6,16}$/.test(s)))].slice(0, ROAM_MINE_LIMIT);
+    const letters = [];
+    for (const id of ids) {
+      try {
+        const ref = await env.LETTERS.get(ROAM_ID_PREFIX + id);
+        if (!ref || !ref.startsWith(ROAM_PREFIX)) continue;
+        const raw = await env.LETTERS.get(ref);
+        if (!raw) continue;
+        const d = JSON.parse(raw);
+        if (!d || typeof d.body !== 'string' || !d.body.trim()) continue;
+        letters.push(roamPublicFields(d, ref));
+      } catch { /* 单条坏记录跳过，不影响其余 */ }
+    }
+    return json({ letters }, 200, { 'cache-control': 'no-store' });
+  }
   const letters = (await listRoamLetters(env)).map(({ _key, _deleteHash, ...rest }) => rest);
   return json({ letters }, 200, { 'cache-control': 'public, max-age=30' });
 }
@@ -1696,7 +1723,9 @@ async function createRoamLetter(req, env, ctx) {
       createdAt: Math.floor(nowMs / 1000),
       deleteHash: await sha256hex(deleteToken),
     };
-    await env.LETTERS.put(roamKey(nowMs, id), JSON.stringify(rec), { expirationTtl: ROAM_TTL });
+    const recKey = roamKey(nowMs, id);
+    await env.LETTERS.put(recKey, JSON.stringify(rec), { expirationTtl: ROAM_TTL });
+    try { await env.LETTERS.put(ROAM_ID_PREFIX + id, recKey, { expirationTtl: ROAM_TTL }); } catch { /* ignore */ }
     created = true;
     const { deleteHash, ...pub } = rec;
     return json({ ok: true, letter: pub, deleteToken, url: '/roam?planted=' + id });
@@ -1727,6 +1756,7 @@ async function adminDeleteRoamLetter(id, env, actor) {
   if (!hit) return adminJson({ error: 'missing' }, 404);
   await env.LETTERS.delete(hit._key);
   try { await env.LETTERS.delete('roamrep:' + id); } catch { /* ignore */ }
+  try { await env.LETTERS.delete(ROAM_ID_PREFIX + id); } catch { /* ignore */ }
   await audit(env, { action: 'roam_delete', result: 'ok', actor, letterId: id, detail: '漫游空间公开信已删除' });
   return adminJson({ ok: true, id });
 }
@@ -1745,6 +1775,7 @@ async function deleteOwnRoamLetter(id, req, env, ctx) {
   }
   await env.LETTERS.delete(hit._key);
   try { await env.LETTERS.delete('roamrep:' + id); } catch { /* ignore */ }
+  try { await env.LETTERS.delete(ROAM_ID_PREFIX + id); } catch { /* ignore */ }
   return json({ ok: true, id });
 }
 
@@ -4020,7 +4051,7 @@ function managePage(_id) {
   <button class="ghost" id="back">回到首页</button>
   <p class="msg" id="msg" role="status"></p>
 </div>
-<script src="/js/manage.js?v=72"></script>
+<script src="/js/manage.js?v=73"></script>
 </body></html>`;
   return new Response(html, {
     headers: {
@@ -4202,7 +4233,7 @@ async function handlePublicFetch(req, env, ctx, url) {
       return clientTelemetry(req, env, ctx);
     }
     if (p === '/api/roam/letters') {
-      if (req.method === 'GET' || req.method === 'HEAD') return roamLettersList(env);
+      if (req.method === 'GET' || req.method === 'HEAD') return roamLettersList(env, url);
       if (req.method === 'POST') return createRoamLetter(req, env, ctx);
       return allowOnly('GET, HEAD, POST');
     }

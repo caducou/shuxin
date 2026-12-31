@@ -1,6 +1,12 @@
 /* Service Worker：预缓存、离线回退与降级说明页、新版本更新提示条。 */
 import { test, expect } from '@playwright/test';
+import { readFileSync } from 'node:fs';
 import { bootHome } from './helpers.mjs';
+
+const swSrc = readFileSync(new URL('../../public/sw.js', import.meta.url), 'utf8');
+const htmlSrc = readFileSync(new URL('../../public/index.html', import.meta.url), 'utf8');
+const SW_CACHE = /const CACHE = '(shuxin-v\d+)'/.exec(swSrc)[1];
+const APP_V = /js\/app\.js\?v=(\d+)/.exec(htmlSrc)[1];
 
 async function waitControlled(page) {
   await page.evaluate(async () => {
@@ -19,11 +25,11 @@ test('Service Worker 缓存首屏，离线回退缓存，缓存缺失时返回�
   await expect(page.locator('html')).toHaveAttribute('data-booted', '1');
   await expect(page.locator('#app')).toHaveAttribute('data-ready', '1');
   expect(await page.evaluate(() => !!navigator.serviceWorker.controller)).toBe(true);
-  expect(await page.evaluate(() => caches.keys())).toContain('shuxin-v56');
-  expect(await page.evaluate(async () => {
-    const c = await caches.open('shuxin-v56');
-    return !!(await c.match('./index.html')) && !!(await c.match('./js/app.js?v=71'));
-  })).toBe(true);
+  expect(await page.evaluate(() => caches.keys())).toContain(SW_CACHE);
+  expect(await page.evaluate(async ([cacheName, appV]) => {
+    const c = await caches.open(cacheName);
+    return !!(await c.match('./index.html')) && !!(await c.match('./js/app.js?v=' + appV));
+  }, [SW_CACHE, APP_V])).toBe(true);
 
   // 离线时已缓存的首页仍能打开
   await context.setOffline(true);
@@ -86,19 +92,19 @@ test('预缓存部分失败时离线回退到保留的旧版缓存（含旧 ?v= 
   await page.reload();
   await expect(page.locator('#app')).toHaveAttribute('data-ready', '1');
   // 模拟新版预缓存不完整：删掉当前缓存，只留一版旧缓存（旧版本号资源 + 旧首页）
-  await page.evaluate(async () => {
+  await page.evaluate(async cacheName => {
     const old = await caches.open('shuxin-v40');
     await old.put('./index.html', new Response('<!doctype html><title>old</title>旧版首页兜底', { headers: { 'content-type': 'text/html; charset=utf-8' } }));
     await old.put('./', new Response('<!doctype html><title>old</title>旧版首页兜底', { headers: { 'content-type': 'text/html; charset=utf-8' } }));
     await old.put('./style.css?v=55', new Response('/* old css */', { headers: { 'content-type': 'text/css' } }));
-    await caches.delete('shuxin-v56');
-  });
+    await caches.delete(cacheName);
+  }, SW_CACHE);
   await context.setOffline(true);
-  // 新版 ?v=71 样式离线时应命中旧缓存的 ?v=55（ignoreSearch 兜底），而不是 503
-  const css = await page.evaluate(async () => {
-    const r = await fetch('/style.css?v=71');
+  // 当前版本样式离线时应命中旧缓存的 ?v=55（ignoreSearch 兜底），而不是 503
+  const css = await page.evaluate(async appV => {
+    const r = await fetch('/style.css?v=' + appV);
     return { status: r.status, text: await r.text() };
-  });
+  }, APP_V);
   expect(css.status).toBe(200);
   expect(css.text).toContain('old css');
   // 导航离线回退旧版首页

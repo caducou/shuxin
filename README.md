@@ -37,6 +37,8 @@ Cloudflare Worker  ── /s/:id      → 注入 og:title 后返回首页
   │                ── /m/:id      → 写信人管理页（查看次数 / 撤回）
   │                ── /privacy    → 公开隐私说明（保存内容、保留期、管理员范围、撤回方式）
   │                ── /sitemap.xml → 站点地图（只列首页与隐私页，不含短链）
+  │                ── /roam, /roam/write → 漫游空间与公开信写信页（静态 roam*.html）
+  │                ── /api/roam/* → 公开信列表/种树/自删/举报
   │                ── /api/*      → 创建、读取、撤回
   │                ── /admin      → 管理员监管后台（独立密码 + 短期会话）
   │                ── /admin/api/* → 后台接口（全部要求管理员会话）
@@ -57,6 +59,10 @@ Cloudflare KV
   admin:cd:export:<nonce> = 同一后台会话的导出冷却时间戳（默认 30 秒）
   admin:cd:batch:<nonce>  = 同一后台会话的批量操作冷却时间戳（默认 5 秒）
   metric:err:<日期>:<类别> = 当日接口异常分类近似计数（创建失败/限流/Turnstile/照片拒绝/未授权/内部错误等，只含类别与数量，保留 14 天）
+  roam:<倒序时间>:<id> = 漫游空间公开信（只存 id/to/from/body/theme/createdAt/deleteHash，180 天过期）
+  roamid:<id>        = 公开信 ID → KV key 索引（供「我种过的树」按本机凭证回查，180 天过期；删除时同步清理）
+  roamrep:<id> / roamrepip:<id>:<hash> = 公开信举报计数与同 IP 24 小时去重标记
+  rl:roam:*          = 漫游种树每 IP 每小时限频与全站每日上限计数
 ```
 
 静态资源统一放在 `public/` 白名单目录里，直接挂在 Worker 的 assets 上（`wrangler.toml` 中 `directory = "public"`），不经过 Pages 构建；仓库根目录只保留 Worker 源码、配置、脚本与文档，新增文件默认不会被公开。
@@ -73,6 +79,11 @@ Cloudflare KV
 | POST | `/api/letters/:id/opened` | 前端把信真正展示出来后上报一次，返回 `{ views, maxViews }` |
 | POST | `/api/letters/:id/revoke` | `{ key }`，把信标记为已撤回 |
 | POST | `/api/letters/:id/manage` | `{ key }` → 创建时间、过期时间、打开次数、状态；密钥不放 URL |
+| GET | `/api/roam/letters` | 漫游公开信列表（最新 60 封，`max-age=30`）；带 `?ids=a,b,c` 时按本机凭证索引回查最多 50 封「我种过的树」（`no-store`），不返回删除哈希 |
+| POST | `/api/roam/letters` | `{ to, from, body, theme?, publicAck: true, turnstileToken? }` → `{ ok, letter, deleteToken, url }`；每人每小时 5 棵、全站每日 100 棵、敏感词过滤 |
+| POST | `/api/roam/letters/:id/delete` | `{ deleteToken }` 自删自己种的公开信并清理索引 |
+| POST | `/api/roam/letters/:id/report` | 举报公开信（同 IP 同信 24 小时去重，计数只进后台） |
+| GET | `/roam`、`/roam/write` | 漫游空间与公开信写信页（静态 `roam.html` / `roam-write.html`） |
 | GET | `/s/:id` | 信件页，按内容注入 `og:title` / `og:description`（读 `meta:<id>`，不拉正文）；只允许 GET/HEAD |
 | GET | `/m/:id` | 管理页，密钥放在 `#k=` 里，随后用 POST 换数据；只允许 GET/HEAD |
 | GET | `/privacy` | 公开隐私说明页（静态 `privacy.html`） |
@@ -246,7 +257,7 @@ npx wrangler kv namespace create LETTERS
 ```bash
 npm ci                 # 按 package-lock.json 安装（wrangler 版本固定为 4.42.0）
 npx wrangler dev       # http://127.0.0.1:8788，KV 用本地模拟，不需要登录
-npm test               # Worker 单测（1070 条断言，含漫游空间公开信/审核/加载占位/草稿/遥测等第二十至二十三轮）…
+npm test               # Worker 单测（1093 条断言，含漫游空间公开信/审核/加载占位/草稿/遥测/「我种过的树」等第二十至二十五轮）…
 npm run check          # 发版自检：版本号一致性、关键文件、字体体积（≤300KB）、前后端主题清单/文案一致、PWA manifest、SW 预缓存覆盖、安全头（含 COOP）、Wrangler 配置与各轮工程断言
 npm run lint           # ESLint 9：Worker、public/js、Service Worker、E2E 与配置（未使用变量/空 catch/事件名/DOM 竞态等）
 npm run test:e2e       # Playwright（本地自动拉起 Turnstile mock 8788、Worker 8787、Turnstile Worker 8789）
@@ -254,7 +265,7 @@ npm run monitor        # 线上持续健康检查（见上文，优先用只读 
 npm run admin:hash -- '你的管理员密码'   # 生成带盐 PBKDF2 哈希
 ```
 
-单测不依赖 wrangler / miniflare：`worker/test.mjs` 里用一个内存 KV 与 `FakeCounters`（直接实例化 `Counters` 并按对象排队串行执行）调 Worker 的 `fetch`，改接口时先跑一遍；本地 `wrangler dev` 会按 `wrangler.toml` 的迁移自动模拟 `COUNTERS` Durable Object，没有绑定的旧测试环境走 KV 兜底。仓库提交了 `package-lock.json`，本地与 CI 用 `npm ci` 安装，安装结果可复现；升级 wrangler 时同步改 `package.json` 并重新生成锁文件。`.github/workflows/ci.yml` 会在 push / PR 时自动跑 `npm run lint`、`npm test`、`npm run check`、版本门禁、`wrangler deploy --dry-run` 与 Playwright E2E。`package.json` 的 `devDependencies` 精确锁定 `@playwright/test` 1.64.1、`@axe-core/playwright` 4.14.1、`eslint` 9.39.2、`wrangler` 4.42.0，并写入 `package-lock.json`，CI 使用 `npm ci` 安装，不再临时 `npm install --no-save`。E2E 用例位于 `tests/e2e/`：`core.spec.mjs`（启动/主题/字数/短链/限次/隐私）、`flows.spec.mjs`（加密信创建/错误密码/正确密码解锁、照片像素化与非法/超大图拒绝、管理链接撤回与按钮状态、本地 Turnstile mock 先验证后生成）、`a11y.spec.mjs`（axe-core WCAG 2A/AA 对比度、390/360px 溢出与重叠、深色模式、帮助弹窗焦点锁）、`pwa.spec.mjs`（预缓存、离线降级页与更新提示条）、`visual.spec.mjs`（移动/桌面首页、分享面板、深色隐私页截图基线 `tests/e2e/visual.spec.mjs-snapshots/`，容差 2%）。axe 检查显式忽略 `nested-interactive`（首页 `#card[role=button]` 内含可编辑输入控件，属卡片可点设计）。
+单测不依赖 wrangler / miniflare：`worker/test.mjs` 里用一个内存 KV 与 `FakeCounters`（直接实例化 `Counters` 并按对象排队串行执行）调 Worker 的 `fetch`，改接口时先跑一遍；本地 `wrangler dev` 会按 `wrangler.toml` 的迁移自动模拟 `COUNTERS` Durable Object，没有绑定的旧测试环境走 KV 兜底。仓库提交了 `package-lock.json`，本地与 CI 用 `npm ci` 安装，安装结果可复现；升级 wrangler 时同步改 `package.json` 并重新生成锁文件。`.github/workflows/ci.yml` 会在 push / PR 时自动跑 `npm run lint`、`npm test`、`npm run check`、版本门禁、`wrangler deploy --dry-run` 与 Playwright E2E。`package.json` 的 `devDependencies` 精确锁定 `@playwright/test` 1.64.1、`@axe-core/playwright` 4.14.1、`eslint` 9.39.2、`wrangler` 4.42.0，并写入 `package-lock.json`，CI 使用 `npm ci` 安装，不再临时 `npm install --no-save`。E2E 用例位于 `tests/e2e/`：`core.spec.mjs`（启动/主题/字数/短链/限次/隐私）、`flows.spec.mjs`（加密信创建/错误密码/正确密码解锁、照片像素化与非法/超大图拒绝、管理链接撤回与按钮状态、本地 Turnstile mock 先验证后生成）、`a11y.spec.mjs`（axe-core WCAG 2A/AA 对比度、390/360px 溢出与重叠、深色模式、帮助弹窗焦点锁）、`pwa.spec.mjs`（预缓存、离线降级页与更新提示条，缓存名与 `?v=` 从当前 `sw.js`/`index.html` 动态读取）、`roam-mine.spec.mjs`（「我种过的树」按本机凭证回查、自删并清理过期记录）、`visual.spec.mjs`（移动/桌面首页、分享面板、深色隐私页截图基线 `tests/e2e/visual.spec.mjs-snapshots/`，容差 2%）。axe 检查显式忽略 `nested-interactive`（首页 `#card[role=button]` 内含可编辑输入控件，属卡片可点设计）。
 
 只改前端时也可以 `python3 -m http.server 8787`，这时没有接口，分享会自动走长链接。
 
@@ -300,7 +311,7 @@ npm run admin:hash -- '你的管理员密码'   # 生成带盐 PBKDF2 哈希
 
 ## 发版注意
 
-- `public/_headers` 给 `/js/*`、`/style.css`、`/fonts/*` 设了 `immutable` 长缓存，靠 URL 上的 `?v=` 换版本。**改前端必须同步改版本号**：`public/index.html` 里的 `style.css?v=` / `app.js?v=` / `boot.js?v=` / `boot-legacy.js?v=` 与 modulepreload，`public/js/app.js` 里 import 的 `art.js?v=` / `tree.js?v=`，以及 `worker/index.js` 里管理页引用的 `manage.js?v=`；`npm run check` 会检查这些版本号是否一致。**每次更新静态资源时同步提升 `public/sw.js` 的 `CACHE`（`shuxin-vN`）**（当前 `shuxin-v41`，对应前端 `?v=56`、`APP_VERSION=56`）。CI 的版本门禁（`worker/version-gate.mjs`）会比较基准提交：改了前端资源却没提升 `?v=` 与 `CACHE` 版本会直接失败。`PRECACHE` 只收首屏必需资源，脚本/样式带 `?v=` 严格匹配，不再预缓存非首屏的 `og.png`；逐项 `Promise.allSettled` 容错安装，单个资源失败不会让整份预缓存失效。
+- `public/_headers` 给 `/js/*`、`/style.css`、`/fonts/*` 设了 `immutable` 长缓存，靠 URL 上的 `?v=` 换版本。**改前端必须同步改版本号**：`public/index.html` 里的 `style.css?v=` / `app.js?v=` / `boot.js?v=` / `boot-legacy.js?v=` 与 modulepreload，`public/js/app.js` 里 import 的 `art.js?v=` / `tree.js?v=`，以及 `worker/index.js` 里管理页引用的 `manage.js?v=`；`npm run check` 会检查这些版本号是否一致。**每次更新静态资源时同步提升 `public/sw.js` 的 `CACHE`（`shuxin-vN`）**（当前 `shuxin-v58`，对应前端 `?v=73`、`APP_VERSION=73`）。CI 的版本门禁（`worker/version-gate.mjs`）会比较基准提交：改了前端资源却没提升 `?v=` 与 `CACHE` 版本会直接失败。`PRECACHE` 只收首屏必需资源，脚本/样式带 `?v=` 严格匹配，不再预缓存非首屏的 `og.png`；逐项 `try/catch` 容错安装，单个资源失败不会让整份预缓存失效。
 - 发布新代码前确认线上 `ADMIN_PASSWORD_HASH` 已是 `pbkdf2-sha256$` 且迭代次数不超过 10 万（本轮已把线上 Secret 轮换为 10 万次 PBKDF2，原密码不变）；新代码已移除旧版无盐 SHA-256 兼容路径，未轮换就部署会锁死后台。
 - `wrangler.toml` 新增 `COUNTERS` Durable Object 绑定与 `new_sqlite_classes = ["Counters"]` 迁移（tag `v1`）；首次部署会自动创建迁移，旧 KV 数据无需搬迁，已有 `views:<id>` 会在该信第一次打开时作为 DO 计数基数继续累加。
 - 公开页面（首页、`/s/:id`、`/privacy`、`/m/:id`）都带限制型 CSP：`default-src 'self'`，脚本只允许同源、Cloudflare Web Analytics 信标与 Turnstile（`https://challenges.cloudflare.com`，同时放行 `connect-src` 与 `frame-src`），`connect-src` 另放行首页字标旁一言短句的公开接口 `https://v1.hitokoto.cn`（启动兜底和管理页脚本都已拆成独立文件，**不再保留 `script-src 'unsafe-inline'`**；后台页面用 nonce CSP），样式、连接、字体、`data:`/`blob:` 图片也限制在同源与 CF 信标；同时带 HSTS、`nosniff`、`Referrer-Policy: no-referrer` 与 `Cross-Origin-Opener-Policy: same-origin`（`_headers` 与 Worker 兜底响应都已补上）。
@@ -428,6 +439,21 @@ npm run admin:hash -- '你的管理员密码'   # 生成带盐 PBKDF2 哈希
 - 移动端分享面板：`.share` 限制最大宽度与 100vw 余量，操作按钮列改用 `minmax(0,1fr)` 防止输入框/按钮把面板撑破，窄屏（≤380px）进一步收紧内边距，管理链接输入框可完整显示。
 - Service Worker：`CACHE` 升至 `shuxin-v34`、预缓存资源统一 `?v=49`；自检新增断言确保预缓存中所有脚本/样式都带当前版本号，不含未版本化资源。
 
+### 第二十至二十四轮：漫游空间与公开信（v65–v72）
+
+- 新增独立漫游场景 `/roam` 与公开信写信页 `/roam/write`：复用像素叶片/精灵与树动画，首页顶部提供入口；公开信经 Turnstile（配置时）、同 IP 每小时 5 棵、全站每日 100 棵、敏感词过滤后写入 `roam:`（180 天 TTL），只存 `id/to/from/body/theme/createdAt/deleteHash`，不存 IP/UA/设备信息。列表接口返回最新 60 封，前端交错合并站长寄语最多展示 36 封+12 封站长寄语。
+- 种树响应一次性返回 `deleteToken`（KV 只存哈希），支持凭本机 `localStorage` 凭证自删与举报（同 IP 同信 24 小时去重）；后台 `/admin/api/roam/letters` 支持 moderator 及以上查看与删除并记 `roam_delete` 审计；公开列表不暴露举报计数。
+- 前端补充漫游加载占位、草稿暂存（`sessionStorage`）、客户端遥测与精灵分帧；v72 修复清单补齐 Turnstile 长链接兜底、分享面板不透明/隐藏滚动条、照片工具面板移到 dock 外固定定位、站长寄语与细节。
+
+### 第二十五轮：隐私透明、我种过的树、弱网提示与 i18n 清理（v73）
+
+- **隐私说明与本地状态**：隐私页补充漫游写信页会用 `sessionStorage` 暂存收信人、署名、正文、主题和公开确认勾选；新增「漫游页本地状态」披露 `shuxin-roam-own`（最多保留最近 50 棵，删除成功后立即移除，打开「我种过的树」时清理已过期/被删记录）、`shuxin-roam-reported`（最多 100 条）与 `shuxin-roam-bubble-seen`；接口异常计数补充说明短代码计数在页面隐藏/离开前暂存在当前标签页 `sessionStorage`。`roam-write.js` 保存删除凭证时按 ID 去重并只保留最近 50 个。
+- **我种过的树**：后端新增 `roamid:<id>` 索引（值指向 `roam:` key，TTL 同 180 天），种树时写入、自删与管理员删除时同步清理；`GET /api/roam/letters?ids=a,b,c` 按索引回查最多 50 封本机种下的树，`cache-control: no-store`，跳过未知/损坏记录且不返回删除哈希。漫游页顶部新增「我种过的树」入口与弹窗：按本机凭证回查列表、显示收信人/署名/日期/正文，可「去树旁」定位或「删掉这棵树」，并自动清理本机已失效凭证与提示。
+- **弱网打开提示**：短链阅读 `bootShort()` 在请求发出后延迟 600ms 显示一行 `role="status" aria-live="polite"` 的「正在打开这封信…」；回包、出错、离线或返回编辑时立即收起，快网不会闪现，也不恢复 v71 已删除的等待动画/骨架屏。
+- **i18n 与 README**：删除 `i18n.js` 中未接入的英文半成品字典与 `roam.js` 对 `shuxin-locale`/`setLocale` 的无效读取，只保留 `zh-CN`（保留 `t()`/`applyI18n()`/`registerLocale()` 扩展能力）；README 修正字体说明为「常用字已子集化、生僻字回退系统字体」。
+- **照片工具回归修复**：翻面写信时 `#photoTools`（原固定顶部）会遮住「写好了，去撕开」按钮；`.app[data-phase="writing"] .photo-tools` 在写作阶段改到底部（此时封面缩略图底座已隐藏），编辑阶段保持原位，`flows.spec.mjs` 照片上传/分享增强恢复通过。
+- **版本与校验**：`?v=73`、`shuxin-v58`、`APP_VERSION=73`；`worker/test.mjs` 新增第二十五轮断言（共 **1093 条**），`worker/check.mjs` 同步隐私页/我种过的树/弱网提示/照片工具避让检查；Playwright 新增 `tests/e2e/roam-mine.spec.mjs`，更新 `flows.spec.mjs`/`round18.spec.mjs` 弱网用例、`pwa.spec.mjs` 动态版本读取，视觉基线更新移动端分享面板与两端深色隐私页；全量 **34 条** E2E 通过。`/roam/l/:id` 分享预览按增长功能单独排期。
+
 ## 已知取舍
 
 - 社交平台抓取不会执行 JS，所以短链的预览靠 Worker 在服务端注入 `og:title`；加密信件只能显示通用标题。
@@ -435,9 +461,10 @@ npm run admin:hash -- '你的管理员密码'   # 生成带盐 PBKDF2 哈希
 - 不做邮件发送：Cloudflare 没有原生免费发信能力，需要接 Resend 之类。
 - 管理密钥只在生成时返回一次，丢了就只能等过期；这是为了不在服务端保存可用的凭证。撤回后的信保留 30 天再清理，旧永久信撤回后同样补 30 天 TTL。
 - 短链的 `og:image` 还是通用图：要按信件出图，得把缩略图存到 R2 或单独的 `thumb:<id>`，再让 Worker 返回图片地址；加密信仍只显示通用锁图。
-- 像素字体没有子集化：正文是用户自己写的，生僻字和生僻姓氏都可能出现，切字集会掉字；要做得先定一份足够大的字表加按需回退。
+- 漫游空间公开信的分享链接仍是通用页面预览：`/roam?planted=<id>` 只在浏览器里定位并展开那棵树，社交平台抓取不执行 JS，看不到具体标题/摘要。若要让每棵树分享时显示对应预览，可新增 `/roam/l/:id` 由 Worker 从 KV 读取公开信元数据后注入 `og:title` / `og:description` / `canonical` 再回跳漫游场景；这属于增长功能，单独排期（本轮未做）。
+- 像素字体已按界面用字 + GB2312 常用字做子集（约 174–177KB，`check.mjs` 限制 ≤300KB），生僻字和生僻姓氏回退系统字体；还没有做按需动态子集。
 - 创建限流与打开次数已迁移到 Durable Object（`COUNTERS` 绑定）做原子计数；“只看一次”跨并发/跨 isolate 严格生效。无 DO 绑定的本地或降级环境仍走 KV 读改写 + isolate 内占位，并明确标记为近似值。
-- 前端 `js/app.js` 已拆出 ui/telemetry/turnstile/i18n/qr 五个模块，核心状态机、加密、绘制仍在 `app.js`；界面文案已接入 i18n 字典但只内置 `zh-CN` 一套文案，新增语言需补字典与对应页面静态文案；照片已支持本地旋转 90° 与上下裁切位置，仍无自由裁剪框与实时树预览。
+- 前端 `js/app.js` 已拆出 ui/telemetry/turnstile/i18n/qr 五个模块，核心状态机、加密、绘制仍在 `app.js`；界面文案已接入 i18n 字典但只保留 `zh-CN` 一套文案（未提供语言切换入口，也不再内置未接入的英文半成品词条），新增语言需补字典与对应页面静态文案；照片已支持本地旋转 90°、上下/左右裁切位置、缩放 100%–200%、恢复原图与清除照片，仍无自由裁剪框与实时树预览。
 - 后台列表与导出默认直接读取索引 metadata（已冗余备注、风险时间、更新时间等展示字段），旧索引自动回退读取 `admin:meta:<id>` 并在更新时补齐；信件量达到扩容阈值后仍应迁移到 D1 或 Durable Object 有序索引。
 - 后台支持多管理员与 viewer/moderator/admin 三级角色，首管理员仍可用环境变量 `ADMIN_PASSWORD_HASH`（用户名留空登录），其余账号保存在 KV `admins:<username>`；退出登录会写 KV 注销名单，正常即时生效，但 KV 跨地域传播极端情况下可能有秒级延迟；KV 账号删除或降权会立即生效，会话最长 1 小时自然过期。更换 `ADMIN_SESSION_SECRET` 可立即让所有旧会话失效。
 - 普通用户只能撤回，不能物理删除；管理员可以单封或批量物理清理（会记审计）。撤回后的记录仍按 30 天 TTL 自动清理。

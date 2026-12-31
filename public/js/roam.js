@@ -12,16 +12,14 @@
 import {
   clamp, rng, TREE_PALETTES,
   leafShade, leafDir, leafSize, leafCap, drawLeaf, drawLeafCap,
-} from './tree.js?v=72';
-import { t, setLocale } from './i18n.js?v=72';
-import { createTelemetry } from './telemetry.js?v=72';
+} from './tree.js?v=73';
+import { t } from './i18n.js?v=73';
+import { createTelemetry } from './telemetry.js?v=73';
 const { reportClientError } = createTelemetry({ toast: () => {} });
 
-// 漫游文案走 i18n 词条；默认中文，仅当用户显式存了语言偏好才切换
-try {
-  const savedLocale = localStorage.getItem('shuxin-locale');
-  if (savedLocale) setLocale(savedLocale);
-} catch { /* ignore */ }
+const OWN_KEY = 'shuxin-roam-own';
+const REPORTED_KEY = 'shuxin-roam-reported';
+const OWN_LIMIT = 50;
 
 const THEME_NAMES = {
   leaves: '绿叶', petals: '粉樱', ginkgo: '银杏',
@@ -520,11 +518,39 @@ let letterSeq = [];      // 当前可读信件序列（供读屏列表）
 let letterIndex = -1;
 
 function ownTokens() {
-  try { return JSON.parse(localStorage.getItem('shuxin-roam-own') || '{}') || {}; }
-  catch { return {}; }
+  try {
+    const raw = JSON.parse(localStorage.getItem(OWN_KEY) || '{}');
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+    const out = {};
+    for (const [id, tok] of Object.entries(raw)) {
+      if (/^[a-z0-9]{6,16}$/.test(id) && typeof tok === 'string' && tok) out[id] = tok;
+    }
+    const keys = Object.keys(out);
+    if (keys.length > OWN_LIMIT) {
+      for (const k of keys.slice(0, keys.length - OWN_LIMIT)) delete out[k];
+    }
+    return out;
+  } catch { return {}; }
+}
+function saveOwn(tokens) {
+  const keys = Object.keys(tokens);
+  if (keys.length > OWN_LIMIT) {
+    for (const k of keys.slice(0, keys.length - OWN_LIMIT)) delete tokens[k];
+  }
+  try {
+    if (Object.keys(tokens).length) localStorage.setItem(OWN_KEY, JSON.stringify(tokens));
+    else localStorage.removeItem(OWN_KEY);
+  } catch { /* ignore */ }
+}
+function dropOwnToken(id) {
+  const tokens = ownTokens();
+  if (!Object.prototype.hasOwnProperty.call(tokens, id)) return;
+  delete tokens[id];
+  saveOwn(tokens);
+  syncMineBtn();
 }
 function reportedIds() {
-  try { return JSON.parse(localStorage.getItem('shuxin-roam-reported') || '[]') || []; }
+  try { return JSON.parse(localStorage.getItem(REPORTED_KEY) || '[]') || []; }
   catch { return []; }
 }
 
@@ -568,7 +594,7 @@ document.getElementById('letterReport').addEventListener('click', async e => {
     if (!res.ok) throw new Error('report failed');
     const ids = reportedIds();
     if (!ids.includes(l.id)) ids.push(l.id);
-    try { localStorage.setItem('shuxin-roam-reported', JSON.stringify(ids.slice(-100))); } catch { /* ignore */ }
+    try { localStorage.setItem(REPORTED_KEY, JSON.stringify(ids.slice(-100))); } catch { /* ignore */ }
     btn.textContent = '已举报，站长会看';
     feedback.textContent = '谢谢提醒，站长会在后台看到这封信的举报。';
   } catch {
@@ -590,9 +616,7 @@ document.getElementById('letterDelete').addEventListener('click', async e => {
       body: JSON.stringify({ deleteToken: ownTokens()[l.id] }),
     });
     if (!res.ok) throw new Error('delete failed');
-    const tokens = ownTokens();
-    delete tokens[l.id];
-    try { localStorage.setItem('shuxin-roam-own', JSON.stringify(tokens)); } catch { /* ignore */ }
+    dropOwnToken(l.id);
     letterSeq = letterSeq.filter(x => x !== l);
     for (const t of trees) if (t.letter === l) t.letter = null;
     buildLetterList();
@@ -623,6 +647,133 @@ function buildLetterList() {
 dialog.addEventListener('click', e => {
   const r = dialog.getBoundingClientRect();
   if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) dialog.close();
+});
+
+/* ---------- 我种过的树：按本机保存的一次性删除凭证回查 ---------- */
+const mineBtn = document.getElementById('mineBtn');
+const mineDialog = document.getElementById('mineDialog');
+const mineList = document.getElementById('mineList');
+const mineFeedback = document.getElementById('mineFeedback');
+const mineCount = document.getElementById('mineCount');
+function syncMineBtn() {
+  if (mineBtn) mineBtn.hidden = !Object.keys(ownTokens()).length;
+}
+function mineDate(sec) {
+  const d = new Date((Number(sec) || 0) * 1000);
+  if (!Number.isFinite(d.getTime()) || !sec) return '';
+  const p = n => String(n).padStart(2, '0');
+  return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate());
+}
+async function deleteMineLetter(id, item, btn) {
+  if (!window.confirm('确定删掉你种的这棵树吗？删掉后这封公开信立即从路上消失，无法恢复。')) return;
+  const token = ownTokens()[id];
+  if (!token) { dropOwnToken(id); item.remove(); return; }
+  btn.disabled = true;
+  try {
+    const res = await fetch('/api/roam/letters/' + encodeURIComponent(id) + '/delete', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ deleteToken: token }),
+    });
+    if (res.status === 404) {
+      dropOwnToken(id);
+      item.remove();
+      mineFeedback.textContent = '这棵树已经不在了，已清掉本机记录。';
+      return;
+    }
+    if (!res.ok) throw new Error('delete failed');
+    dropOwnToken(id);
+    for (const t of trees) if (t.letter && t.letter.id === id) t.letter = null;
+    if (letterSeq.some(l => l.id === id)) {
+      letterSeq = letterSeq.filter(l => l.id !== id);
+      buildLetterList();
+    }
+    item.remove();
+    mineCount.textContent = '共 ' + mineList.children.length + ' 棵 · 只保存在这台设备上';
+    mineFeedback.textContent = '已经删掉了，这棵树从路上消失了。';
+  } catch {
+    btn.disabled = false;
+    mineFeedback.textContent = '没删掉，网络出了问题，再试一次。';
+  }
+}
+function renderMine(letters) {
+  mineList.textContent = '';
+  mineCount.textContent = '共 ' + letters.length + ' 棵 · 只保存在这台设备上';
+  for (const l of letters) {
+    const item = document.createElement('article');
+    item.className = 'mine-item';
+    item.dataset.id = l.id;
+    const meta = document.createElement('p');
+    meta.className = 'mine-meta';
+    const date = mineDate(l.createdAt);
+    meta.textContent = '写给 ' + (l.to || '路过的人') + ' · ' + (l.from || '种树的人') + (date ? ' · ' + date : '');
+    const body = document.createElement('p');
+    body.className = 'mine-body';
+    body.textContent = l.body;
+    const ops = document.createElement('div');
+    ops.className = 'mine-ops';
+    const tree = trees.find(t => t.letter && t.letter.id === l.id);
+    if (tree) {
+      const go = document.createElement('button');
+      go.type = 'button';
+      go.className = 'mine-op';
+      go.textContent = '去树旁';
+      go.addEventListener('click', () => { if (mineDialog.open) mineDialog.close(); goToTree(tree); });
+      ops.appendChild(go);
+    }
+    const del = document.createElement('button');
+    del.type = 'button';
+    del.className = 'mine-op danger';
+    del.textContent = '删掉这棵树';
+    del.addEventListener('click', () => { void deleteMineLetter(l.id, item, del); });
+    ops.appendChild(del);
+    item.append(meta, body, ops);
+    mineList.appendChild(item);
+  }
+}
+async function openMine() {
+  if (dialog.open) dialog.close();
+  mineFeedback.textContent = '';
+  mineList.textContent = '';
+  mineCount.textContent = '';
+  const ids = Object.keys(ownTokens()).slice(-OWN_LIMIT).reverse();
+  if (!mineDialog.open) mineDialog.showModal();
+  if (!ids.length) {
+    mineFeedback.textContent = '这台设备上还没有你种过的树。';
+    return;
+  }
+  mineFeedback.textContent = '正在找你的树…';
+  let letters;
+  try {
+    const res = await fetch('/api/roam/letters?ids=' + encodeURIComponent(ids.join(',')), { cache: 'no-store' });
+    if (!res.ok) throw new Error('mine failed');
+    const data = await res.json().catch(() => null);
+    if (!data || !Array.isArray(data.letters)) throw new Error('mine bad');
+    letters = data.letters;
+  } catch {
+    mineFeedback.textContent = '没取到你的树，网络或服务出了点问题，稍后再试。';
+    return;
+  }
+  // 清理已过期或被删掉的本地凭证，避免 shuxin-roam-own 越积越多
+  const found = new Set(letters.map(l => l.id));
+  const alive = ownTokens();
+  let pruned = 0;
+  for (const id of Object.keys(alive)) {
+    if (!found.has(id)) { delete alive[id]; pruned++; }
+  }
+  if (pruned) saveOwn(alive);
+  syncMineBtn();
+  renderMine(letters);
+  if (!letters.length) mineFeedback.textContent = '你种过的树都已经过期或被删除了。';
+  else if (pruned) mineFeedback.textContent = '已清理 ' + pruned + ' 条过期或被删掉的本地记录。';
+  else mineFeedback.textContent = '';
+}
+if (mineBtn) mineBtn.addEventListener('click', () => { void openMine(); });
+const mineClose = document.getElementById('mineClose');
+if (mineClose) mineClose.addEventListener('click', () => mineDialog.close());
+if (mineDialog) mineDialog.addEventListener('click', e => {
+  const r = mineDialog.getBoundingClientRect();
+  if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) mineDialog.close();
 });
 
 function pickTree(px, py) {
@@ -661,7 +812,7 @@ const KEYMAP = {
   KeyQ: 'turnLeft', KeyE: 'turnRight',
 };
 window.addEventListener('keydown', e => {
-  if (dialog.open) return;
+  if (dialog.open || (mineDialog && mineDialog.open)) return;
   if (e.code === 'Enter' && document.activeElement === canvas) {
     let nearest = null, nd = Infinity;
     for (const tree of trees) {
@@ -716,7 +867,7 @@ canvas.addEventListener('pointerup', e => {
   if (!drag) return;
   const wasTap = drag.moved <= 6 && performance.now() - drag.t < 450;
   drag = null;
-  if (!wasTap || dialog.open) return;
+  if (!wasTap || dialog.open || (mineDialog && mineDialog.open)) return;
   const tree = pickTree(e.clientX, e.clientY);
   if (tree) { goToTree(tree); return; }
   // 点路面：朝那个方向走一段
@@ -754,7 +905,7 @@ function frame(now) {
   last = now;
   lastDraw = now;
   buildOneSprite();
-  if (!dialog.open) stepPlayer(dt);
+  if (!dialog.open && !(mineDialog && mineDialog.open)) stepPlayer(dt);
   draw(now / 1000, dt);
 }
 document.addEventListener('visibilitychange', () => {
@@ -774,6 +925,7 @@ document.addEventListener('visibilitychange', () => {
 });
 
 async function boot() {
+  syncMineBtn();
   buildWorld(SAMPLE_LETTERS);
   letterSeq = SAMPLE_LETTERS;
   buildLetterList();

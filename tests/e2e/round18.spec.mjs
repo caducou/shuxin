@@ -136,20 +136,20 @@ test('回一封：延续主题、说明非站内对话；已有草稿时保留�
   await expect(page.locator('#toast')).toContainText('要回复「阿树」请手动改一下', { timeout: 8000 });
 });
 
-test('短链慢网：先显示等待文案，超过 3 秒提示网络有点慢，随后正常展示信件', async ({ page, request }) => {
+test('短链弱网：延迟显示一行打开提示，加载完成后收起并展示信件', async ({ page, request }) => {
   const payload = JSON.stringify({ v: 1, t: 'leaves', to: '小满', from: '阿树', m: '慢一点也没关系。', p: '' });
   const made = await request.post('/api/letters', { data: { payload, enc: 0, expires: '30d', theme: 'leaves' } });
   const data = await made.json();
 
   await page.route('**/api/letters/' + data.id, async route => {
-    await new Promise(resolve => setTimeout(resolve, 3400));
+    await new Promise(resolve => setTimeout(resolve, 1400));
     await route.continue();
   });
   await page.goto('/s/' + data.id);
-  await expect(page.locator('#readWait')).toBeVisible();
-  await expect(page.locator('#readWaitText')).toContainText('正在打开这封信');
-  await expect(page.locator('#readWaitText')).toContainText('网络有点慢', { timeout: 7000 });
+  await expect(page.locator('#readOpening')).toBeVisible();
+  await expect(page.locator('#readOpening')).toContainText('正在打开这封信');
   await expect(page.locator('#letter')).toHaveValue('慢一点也没关系。', { timeout: 15000 });
+  await expect(page.locator('#readOpening')).toBeHidden();
 });
 
 test('iOS zoom 下信纸字号按 zoom 反推：视觉 12px 对应实际 16px，不被内联 12px 盖掉', async ({ page }) => {

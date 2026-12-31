@@ -1,9 +1,9 @@
-import { CARD, byId, paintCover, paintSwatch, paintPaper, pixelatePhoto } from './art.js?v=72';
-import { t } from './i18n.js?v=72';
-import { toast, pop, setStagger, replay } from './ui.js?v=72';
-import { createTelemetry } from './telemetry.js?v=72';
-import { createTurnstileVerifier } from './turnstile.js?v=72';
-import { makeQrSvg } from './qr.js?v=72';
+import { CARD, byId, paintCover, paintSwatch, paintPaper, pixelatePhoto } from './art.js?v=73';
+import { t } from './i18n.js?v=73';
+import { toast, pop, setStagger, replay } from './ui.js?v=73';
+import { createTelemetry } from './telemetry.js?v=73';
+import { createTurnstileVerifier } from './turnstile.js?v=73';
+import { makeQrSvg } from './qr.js?v=73';
 
 const $ = s => document.querySelector(s);
 const app = $('#app');
@@ -35,6 +35,7 @@ const shareNote = $('#shareNote');
 const dock = $('#dock');
 const under = $('#under');
 const hint = $('#hint');
+const readOpening = $('#readOpening');
 const readDock = $('#readDock');
 const doneBtn = $('#doneBtn');
 const toCount = $('#toCount');
@@ -70,7 +71,7 @@ const fxQueue = [];
 function ensureFx() {
   if (fxReal) return Promise.resolve(fxReal);
   if (!fxLoading) {
-    fxLoading = import('./tree.js?v=72').then(mod => {
+    fxLoading = import('./tree.js?v=73').then(mod => {
       fxReal = new mod.Fx($('#fx'), $('#fx2'));
       const q = fxQueue.splice(0);
       for (const [name, args] of q) {
@@ -1944,6 +1945,7 @@ function backToEdit() {
   if (linkSummary) { linkSummary.hidden = true; linkSummary.textContent = ''; }
   readDock.hidden = true;
   if (flipHint) flipHint.hidden = true;
+  hideReadOpening();
   if (shareClose) shareClose.hidden = true;
   if (reopenShare) reopenShare.hidden = true;
   state.revoked = false;
@@ -2047,6 +2049,7 @@ function resetCompose() {
   readDock.hidden = true;
   hint.hidden = true;
   if (flipHint) flipHint.hidden = true;
+  hideReadOpening();
   cardBox.classList.remove('drop-ok');
   if (linkSummary) { linkSummary.hidden = true; linkSummary.textContent = ''; }
   syncPhotoControls();
@@ -2151,6 +2154,7 @@ function showGone(kind) {
   readDock.hidden = true;
   hint.hidden = true;
   if (flipHint) flipHint.hidden = true;
+  hideReadOpening();
   if (shareClose) shareClose.hidden = true;
   if (reopenShare) reopenShare.hidden = true;
   cardBox.classList.remove('drop-ok');
@@ -2186,6 +2190,21 @@ async function gunzipText(buf) {
   return new Response(stream).text();
 }
 
+let readOpeningTimer = 0;
+function hideReadOpening() {
+  if (readOpeningTimer) { clearTimeout(readOpeningTimer); readOpeningTimer = 0; }
+  if (readOpening) readOpening.hidden = true;
+}
+/* 弱网时给一行 aria-live 状态；延迟 600ms 再显示，快网不会闪一下 */
+function armReadOpening() {
+  hideReadOpening();
+  if (!readOpening) return;
+  readOpeningTimer = setTimeout(() => {
+    readOpeningTimer = 0;
+    if (state.mode === 'read') readOpening.hidden = false;
+  }, 600);
+}
+
 async function bootShort(id) {
   state.mode = 'read';
   app.dataset.mode = 'read';
@@ -2196,11 +2215,13 @@ async function bootShort(id) {
   hint.hidden = true;
   if (flipHint) flipHint.hidden = true;
   closeModal(sharePanel, false);
+  armReadOpening();
 
   let res;
   // 网络一直不回应时别让页面空转：12 秒后按离线提示，用户刷新即可重试
   try { res = await fetchWithTimeout('/api/letters/' + id, { cache: 'no-store' }, 12000); }
-  catch { return showGone('offline'); }
+  catch { hideReadOpening(); return showGone('offline'); }
+  hideReadOpening();
 
   if (!res.ok) {
     let err = {};

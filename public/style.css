@@ -1,6 +1,6 @@
 @font-face{
   font-family:"Fusion Pixel";
-  src:url("fonts/fusion-pixel-12-hans.woff2?v=72") format("woff2");
+  src:url("fonts/fusion-pixel-12-hans.woff2?v=73") format("woff2");
   font-display:swap;
 }
 
@@ -135,6 +135,15 @@ body::after{
   position:absolute;z-index:5;left:0;right:0;bottom:max(56px,calc(env(safe-area-inset-bottom) + 46px));
   text-align:center;font-size:12px;letter-spacing:.08em;color:var(--ink-soft);
   animation:rise var(--dur-slow) var(--ease-out) both,hintPulse 3.8s ease-in-out .9s infinite;
+}
+/* 弱网短链打开：延迟 600ms 仍未拿到回包才显示的一行状态提示，快网直接进入不闪 */
+.read-opening{
+  position:absolute;z-index:5;left:50%;bottom:max(76px,calc(env(safe-area-inset-bottom) + 64px));
+  transform:translateX(-50%);padding:8px 16px;border-radius:16px;
+  font-size:12px;letter-spacing:.08em;line-height:1.5;text-align:center;
+  color:var(--ink-soft);background:var(--frost-strong);
+  box-shadow:inset 0 0 0 1px var(--frost-edge),0 6px 18px rgba(30,34,40,.08);
+  pointer-events:none;max-width:calc(100vw - 32px);
 }
 @keyframes hintPulse{0%,100%{opacity:.6}50%{opacity:1}}
 
@@ -1017,6 +1026,8 @@ body::after{
   background:rgba(255,255,255,.86);-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px);
   box-shadow:inset 0 0 0 1px rgba(255,255,255,.7),0 8px 20px rgba(30,34,40,.1);font-size:11px;
   pointer-events:auto;max-width:calc(100vw - 16px)}
+/* 翻面写信时顶部出现“写好了”按钮，照片工具改到底部（封面缩略图底座此时已隐藏），避免互相遮挡 */
+.app[data-phase="writing"] .photo-tools{top:auto;bottom:max(34px,calc(env(safe-area-inset-bottom) + 24px))}
 .photo-tool-row{display:flex;align-items:center;justify-content:center;gap:6px;flex-wrap:wrap}
 .photo-tools .pill.sm{height:30px;min-width:34px;padding:0 9px;font-size:12px;line-height:1;letter-spacing:.04em;text-indent:0}
 .photo-sliders{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px 10px;width:100%;max-width:340px}
@@ -1057,6 +1068,7 @@ body::after{
 /* ---------- 小屏与横屏适配 ---------- */
 @media (max-width:380px){
   .photo-tools{top:calc(max(8px,env(safe-area-inset-top)) + 42px);padding:6px 8px}
+  .app[data-phase="writing"] .photo-tools{top:auto;bottom:max(28px,calc(env(safe-area-inset-bottom) + 18px))}
   .photo-tools .pill.sm{font-size:11px;padding:0 8px;min-width:30px;height:28px}
   .photo-sliders{gap:4px 6px;max-width:300px}
   .link-summary{font-size:10.5px;padding:6px 10px}

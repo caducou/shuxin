@@ -285,7 +285,7 @@ test('分享说明与摘要：选项提示随选择更新，生成后汇总有�
   await expect(page.locator('#photoNote')).toHaveCount(0);
 });
 
-test('阅读端：短链加载时显示等待提示，树长好后出现翻面按钮并可打开', async ({ context, request }) => {
+test('阅读端：弱网时延迟显示一行打开提示，树长好后出现翻面按钮并可打开', async ({ context, request }) => {
   const made = await request.post('/api/letters', {
     data: {
       payload: JSON.stringify({ v: 1, t: 'leaves', to: '小满', from: '阿树', m: '加载提示和翻面按钮。', p: '' }),
@@ -299,15 +299,16 @@ test('阅读端：短链加载时显示等待提示，树长好后出现翻面�
   await reader.route('**/api/letters/' + id, async route => {
     if (route.request().method() === 'GET' && !delayed) {
       delayed = true;
-      await new Promise(r => setTimeout(r, 500));
+      await new Promise(r => setTimeout(r, 1200));
     }
     await route.continue();
   });
   await reader.goto('/s/' + id);
-  await expect(reader.locator('#readWait')).toBeVisible();
-  await expect(reader.locator('#readWait')).toContainText('树正在长出来');
+  await expect(reader.locator('#readWait')).toHaveCount(0);
+  await expect(reader.locator('#readOpening')).toBeVisible();
+  await expect(reader.locator('#readOpening')).toContainText('正在打开这封信');
   await expect(reader.locator('#flipHint')).toBeVisible({ timeout: 15000 });
-  await expect(reader.locator('#readWait')).toBeHidden();
+  await expect(reader.locator('#readOpening')).toBeHidden();
   await expect(reader.locator('#hint')).toContainText('翻面查看');
   await reader.locator('#flipHint').click();
   await expect(reader.locator('#letter')).toHaveValue('加载提示和翻面按钮。');

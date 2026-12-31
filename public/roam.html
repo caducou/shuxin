@@ -26,8 +26,8 @@
 <meta name="twitter:image" content="https://caducous.indevs.in/og.png" />
 <meta name="twitter:image:alt" content="一张白卡纸，上面是像素画的小树，写着见信如树" />
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%23d9dbdd'/%3E%3Cpath d='M16 27V13M16 17C16 17 9 16 8 9c6-1 8 5 8 5M16 20c0 0 7-1 8-8-6-1-8 5-8 5' stroke='%232f4a2c' stroke-width='2.5' fill='none'/%3E%3C/svg%3E" />
-<link rel="preload" href="/fonts/fusion-pixel-12-hans.woff2?v=72" as="font" type="font/woff2" crossorigin />
-<link rel="stylesheet" href="/roam.css?v=72" />
+<link rel="preload" href="/fonts/fusion-pixel-12-hans.woff2?v=73" as="font" type="font/woff2" crossorigin />
+<link rel="stylesheet" href="/roam.css?v=73" />
 </head>
 <body>
 <main class="roam" id="roam">
@@ -37,7 +37,10 @@
   <header class="hud hud-top">
     <a class="hud-btn" href="/" aria-label="回到见信如树首页">← 见信如树</a>
     <h1 class="hud-title">信的漫游空间</h1>
-    <a class="hud-btn hud-plant" href="/roam/write" aria-label="种下自己的树：写一封公开信种在路上">种下自己的树</a>
+    <div class="hud-actions">
+      <button class="hud-btn" id="mineBtn" type="button" aria-haspopup="dialog" hidden>我种过的树</button>
+      <a class="hud-btn hud-plant" href="/roam/write" aria-label="种下自己的树：写一封公开信种在路上">种下自己的树</a>
+    </div>
   </header>
 
   <p class="hud-hint" id="hint">WASD / 方向键行走 · 拖拽转头 · 点一棵树，读它挂着的信</p>
@@ -72,6 +75,17 @@
     <p class="letter-feedback" id="letterFeedback" role="status" aria-live="polite"></p>
   </dialog>
 
+  <dialog class="letter mine-dialog" id="mineDialog" aria-labelledby="mineTitle">
+    <p class="letter-theme" id="mineCount"></p>
+    <h2 class="letter-to" id="mineTitle">我种过的树</h2>
+    <div class="mine-list" id="mineList"></div>
+    <p class="letter-feedback" id="mineFeedback" role="status" aria-live="polite"></p>
+    <div class="letter-actions">
+      <a class="letter-plant" href="/roam/write">再种一棵</a>
+      <button class="letter-close" id="mineClose" type="button">继续漫游</button>
+    </div>
+  </dialog>
+
   <noscript>
     <div class="boot-fail">
       <p>漫游空间需要启用 JavaScript 才能走动和读信。</p>
@@ -79,6 +93,6 @@
     </div>
   </noscript>
 </main>
-<script type="module" src="/js/roam.js?v=72"></script>
+<script type="module" src="/js/roam.js?v=73"></script>
 </body>
 </html>
