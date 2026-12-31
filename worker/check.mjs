@@ -482,12 +482,12 @@ ok(admin13.includes('id="healthCard"') && admin13.includes('id="healthRefresh"')
   '后台缺少运行健康视图或 Turnstile 未启用提示');
 ok(html.includes('id="shareRisk"') && html.includes('id="updateBar"') && html.includes('id="updateBtn"') &&
   !html.includes('js/tree.js?v=') && app.includes('function ensureFx') &&
-  app.includes("import('./tree.js?v=73')") && app.includes('function scheduleTreeLoad'),
+  app.includes("import('./tree.js?v=74')") && app.includes('function scheduleTreeLoad'),
   '首页缺少分享前提示/更新条，或 tree.js 未改为按需加载');
 ok(app.includes('站长寄语本地轮播') && app.includes('flushTelemetry') &&
   app.includes("fetch('/api/telemetry'") && app.includes('updatefound') && app.includes('unlock_failed') &&
   app.includes('font_failed') && app.includes('long_link_fallback'), '前端缺少遥测/更新检测');
-ok(read('public/sw.js').includes('shuxin-v58') && read('public/sw.js').includes('OFFLINE_HTML') &&
+ok(read('public/sw.js').includes('shuxin-v59') && read('public/sw.js').includes('OFFLINE_HTML') &&
   read('public/sw.js').includes("statusText: 'offline'"), 'Service Worker 缺少离线降级');
 ok(read('privacy.html').includes('短代码计数') && read('privacy.html').includes('sessionStorage'),
   '隐私说明缺少客户端上报口径');
@@ -546,6 +546,31 @@ ok(read('.github/workflows/backup.yml').includes('gpg') &&
   '备份或监控 workflow 不完整');
 ok(read('README.md').includes('color-scheme: light dark') &&
   !read('README.md').includes('并声明 `color-scheme: light`'), 'README 深色模式描述过期');
+
+// 第二十六轮：漫游凭证一致性 / DO 原子限流 / 单树分享 / 缓存与安全头 / i18n 白名单
+const w26 = read('worker/index.js');
+ok(w26.includes('async function roamLetterPage') && w26.includes("'/roam/l/'") &&
+  w26.includes('meta http-equiv="refresh"') && w26.includes('shareUrl') &&
+  w26.includes('async function roamLettersList') && w26.includes("unresolved.has(id) && complete"), 'Worker 缺少 /roam/l/:id 单树分享页或回查 missing/pending 语义');
+ok(w26.includes("if (url.pathname === '/report')") && w26.includes("'roam-global:' + dayKey") &&
+  w26.includes("'roam-create:' + ip") && w26.includes("'roam-rep:' + id") &&
+  w26.includes('x-frame-options') && w26.includes('permissions-policy') &&
+  w26.includes('s-maxage=3600, stale-while-revalidate=86400'), 'Worker 缺少 DO 原子限流/举报端点或安全/缓存头');
+const hdr26 = read('public/_headers');
+ok(/\/roam\.css\n\s+Cache-Control: public, max-age=31536000, immutable/.test(hdr26) &&
+  hdr26.includes('/icon-*.png') && hdr26.includes('/sitemap.xml'), '_headers 缺少 roam.css/图标/sitemap 缓存规则');
+const roamjs26 = read('public/js/roam.js');
+ok(roamjs26.includes('凭证还留着') && roamjs26.includes('Array.isArray(data.missing)') &&
+  roamjs26.includes('Array.isArray(data.pending)') && roamjs26.includes("'/roam/l/'") &&
+  read('public/roam.html').includes('id="letterShare"'), '漫游前端缺少凭证保留/单树分享实现');
+ok(existsSync(join(root, 'worker/i18n-allowlist.mjs')) &&
+  read('worker/i18n-allowlist.mjs').includes('I18N_ALLOWLIST') &&
+  read('worker/test.mjs').includes('testRound26RoamConsistencyAndHardening') &&
+  read('public/js/i18n.js').includes("'roam.plant'") &&
+  !read('public/js/i18n.js').includes("'common.copied'"), 'i18n 白名单或第二十六轮用例缺失');
+ok(read('public/privacy.html').includes('不可逆删除凭证哈希') &&
+  read('public/privacy.html').includes('回退 KV 近似计数'), '隐私说明缺少漫游字段与 DO 计数说明');
+ok(read('README.md').includes('color-scheme: light dark'), 'README 深色模式描述过期');
 
 if (fails.length) {
   console.error('自检失败：');

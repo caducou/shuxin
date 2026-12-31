@@ -12,9 +12,9 @@
 import {
   clamp, rng, TREE_PALETTES,
   leafShade, leafDir, leafSize, leafCap, drawLeaf, drawLeafCap,
-} from './tree.js?v=73';
-import { t } from './i18n.js?v=73';
-import { createTelemetry } from './telemetry.js?v=73';
+} from './tree.js?v=74';
+import { t } from './i18n.js?v=74';
+import { createTelemetry } from './telemetry.js?v=74';
 const { reportClientError } = createTelemetry({ toast: () => {} });
 
 const OWN_KEY = 'shuxin-roam-own';
@@ -565,8 +565,10 @@ function showLetterAt(index) {
   document.getElementById('letterFrom').textContent = '—— ' + l.from;
   const reportBtn = document.getElementById('letterReport');
   const deleteBtn = document.getElementById('letterDelete');
+  const shareBtn = document.getElementById('letterShare');
   const feedback = document.getElementById('letterFeedback');
   feedback.textContent = '';
+  if (shareBtn) shareBtn.hidden = !(l.public && l.id);
   reportBtn.hidden = !(l.public && l.id);
   const already = l.id && reportedIds().includes(l.id);
   reportBtn.disabled = !!already;
@@ -582,6 +584,27 @@ function openLetter(tree) {
   document.getElementById('letterClose').focus();
 }
 document.getElementById('letterClose').addEventListener('click', () => dialog.close());
+const letterShareBtn = document.getElementById('letterShare');
+if (letterShareBtn) letterShareBtn.addEventListener('click', async e => {
+  const l = letterSeq[letterIndex];
+  if (!l || !l.id) return;
+  const btn = e.currentTarget;
+  const feedback = document.getElementById('letterFeedback');
+  const url = location.origin + '/roam/l/' + encodeURIComponent(l.id);
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) await navigator.clipboard.writeText(url);
+    else throw new Error('clipboard unavailable');
+    feedback.textContent = '链接已复制，发给朋友就能看到这棵树。';
+  } catch {
+    try {
+      window.prompt('复制这棵树的链接：', url);
+      feedback.textContent = '链接已放在上面的输入框里，可以手动复制。';
+    } catch {
+      feedback.textContent = '没复制成功，可以手动把地址栏里的链接发给朋友。';
+    }
+  }
+  btn.blur();
+});
 document.getElementById('letterReport').addEventListener('click', async e => {
   const l = letterSeq[letterIndex];
   if (!l || !l.id) return;
@@ -744,29 +767,50 @@ async function openMine() {
   }
   mineFeedback.textContent = '正在找你的树…';
   let letters;
+  let missing;
+  let pending;
   try {
-    const res = await fetch('/api/roam/letters?ids=' + encodeURIComponent(ids.join(',')), { cache: 'no-store' });
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 8000);
+    let res;
+    try {
+      res = await fetch('/api/roam/letters?ids=' + encodeURIComponent(ids.join(',')), {
+        cache: 'no-store', signal: ctrl.signal,
+      });
+    } finally { clearTimeout(timer); }
     if (!res.ok) throw new Error('mine failed');
     const data = await res.json().catch(() => null);
     if (!data || !Array.isArray(data.letters)) throw new Error('mine bad');
     letters = data.letters;
+    // 只有服务端明确确认已删除/过期的 ID 才清掉本地凭证；旧接口没返回 missing 时一律保留
+    missing = Array.isArray(data.missing) ? data.missing : null;
+    pending = Array.isArray(data.pending) ? data.pending : [];
   } catch {
-    mineFeedback.textContent = '没取到你的树，网络或服务出了点问题，稍后再试。';
+    // 网络错误/超时/服务异常：保留本机凭证，允许稍后重试
+    mineFeedback.textContent = '没取到你的树，网络或服务出了点问题，稍后再试。凭证还留着。';
     return;
   }
-  // 清理已过期或被删掉的本地凭证，避免 shuxin-roam-own 越积越多
-  const found = new Set(letters.map(l => l.id));
-  const alive = ownTokens();
   let pruned = 0;
-  for (const id of Object.keys(alive)) {
-    if (!found.has(id)) { delete alive[id]; pruned++; }
+  if (missing) {
+    const gone = new Set(missing.filter(id => typeof id === 'string'));
+    const alive = ownTokens();
+    for (const id of gone) {
+      if (Object.prototype.hasOwnProperty.call(alive, id)) { delete alive[id]; pruned++; }
+    }
+    if (pruned) saveOwn(alive);
   }
-  if (pruned) saveOwn(alive);
   syncMineBtn();
   renderMine(letters);
-  if (!letters.length) mineFeedback.textContent = '你种过的树都已经过期或被删除了。';
-  else if (pruned) mineFeedback.textContent = '已清理 ' + pruned + ' 条过期或被删掉的本地记录。';
-  else mineFeedback.textContent = '';
+  const leftOut = pending.filter(id => typeof id === 'string').length;
+  if (leftOut > 0) {
+    mineFeedback.textContent = '还有 ' + leftOut + ' 棵树这次没查完（索引或记录还在同步），本机凭证已保留，稍后再试。';
+  } else if (!letters.length) {
+    mineFeedback.textContent = missing ? '你种过的树都已经过期或被删除了。' : '暂时没查到你的树，稍后再试。';
+  } else if (pruned) {
+    mineFeedback.textContent = '已清理 ' + pruned + ' 条过期或被删掉的本地记录。';
+  } else {
+    mineFeedback.textContent = '';
+  }
 }
 if (mineBtn) mineBtn.addEventListener('click', () => { void openMine(); });
 const mineClose = document.getElementById('mineClose');

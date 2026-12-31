@@ -1,9 +1,9 @@
-import { CARD, byId, paintCover, paintSwatch, paintPaper, pixelatePhoto } from './art.js?v=73';
-import { t } from './i18n.js?v=73';
-import { toast, pop, setStagger, replay } from './ui.js?v=73';
-import { createTelemetry } from './telemetry.js?v=73';
-import { createTurnstileVerifier } from './turnstile.js?v=73';
-import { makeQrSvg } from './qr.js?v=73';
+import { CARD, byId, paintCover, paintSwatch, paintPaper, pixelatePhoto } from './art.js?v=74';
+import { t } from './i18n.js?v=74';
+import { toast, pop, setStagger, replay } from './ui.js?v=74';
+import { createTelemetry } from './telemetry.js?v=74';
+import { createTurnstileVerifier } from './turnstile.js?v=74';
+import { makeQrSvg } from './qr.js?v=74';
 
 const $ = s => document.querySelector(s);
 const app = $('#app');
@@ -71,7 +71,7 @@ const fxQueue = [];
 function ensureFx() {
   if (fxReal) return Promise.resolve(fxReal);
   if (!fxLoading) {
-    fxLoading = import('./tree.js?v=73').then(mod => {
+    fxLoading = import('./tree.js?v=74').then(mod => {
       fxReal = new mod.Fx($('#fx'), $('#fx2'));
       const q = fxQueue.splice(0);
       for (const [name, args] of q) {
@@ -636,7 +636,9 @@ function fitText(opts) {
   const scale = zoom > 0 && zoom < 1 ? 1 / zoom : 1;
   let size = 12;
   letter.style.fontSize = (size * scale) + 'px';
-  while (size > 9 && letter.scrollHeight > letter.clientHeight + 4 * scale) {
+  // 纸面容量口径：正文上限 300 个 Unicode 码点（emoji 也按 1 个算）；若缩到 9px
+  // 仍因字体差异略超纸张，继续微调到刚好放下，而不是悄悄把用户写下的字退回去。
+  while (size > 9 && letter.scrollHeight > letter.clientHeight) {
     size -= .5;
     letter.style.fontSize = (size * scale) + 'px';
   }

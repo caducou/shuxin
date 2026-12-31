@@ -8,13 +8,7 @@ export const DEFAULT_LOCALE = 'zh-CN';
 
 const DICT = {
   'zh-CN': {
-    /* 通用 */
     'app.title': '见信如树',
-    'common.ok': '好的',
-    'common.retry': '重试',
-    'common.cancel': '取消',
-    'common.copied': '已复制',
-    'common.copy': '复制链接',
 
     /* 网络状态 */
     'net.offline': '网络断开了；已打开的页面还能看，生成链接和打开信件会失败',
@@ -72,7 +66,7 @@ const DICT = {
     'share.toast.fallback': '没能生成短链，已退回长链接；链接较长，发出后请确认完整',
     'share.linkmeta.fallback': '长链接共 {n} 个字符，容易被聊天软件截断，会留在聊天记录、浏览器历史和剪贴板里；这次的有效期、打开次数限制和撤回都不生效，可精简正文或换更小的照片缩短链接',
     'share.linkmeta.long': '链接共 {n} 个字符，较长，若被截断会导致打不开或有效期/撤回失效，请确认复制完整；也可精简正文或换更小的照片',
-    'share.share_text': '给你写了一封信，长在树上。',
+
     'share.shared': '已经分享出去了',
     'share.shared_again': '再分享一次',
     'share.shared_note': '已经分享出去了。对方打开时，树会重新长一遍。',
@@ -95,14 +89,13 @@ const DICT = {
     'gen.fail.no_crypto': '当前浏览器不支持本地加密，草稿还在；换新版浏览器后再点「重试生成」。',
     'gen.fail.rate_wait': '今天写得有点多，约 {wait} 秒后再试；草稿还在。',
     'gen.fail.rate': '今天写得有点多，过一会儿再试；草稿还在。',
-    'gen.fail.too_large': '这封信太大了，换一张小一点的照片或精简正文后再生成；草稿还在。',
+
     'gen.fail.too_large_photo': '照片太大，换一张更小/更简单的照片后再生成；草稿还在。',
     'gen.fail.too_large_body': '内容太大，精简几句正文或换一张更小的照片后再生成；草稿还在。',
     'gen.fail.photo_rejected': '照片太大或格式不被接受，换一张更小/更简单的照片后再生成；草稿还在。',
     'gen.fail.bad_request': '这封信的参数有点问题；草稿还在，返回修改检查后再试。',
     'gen.fail.bad_request_code': '这封信的参数有点问题（{reason}）；草稿还在，返回修改检查后再试。',
-    'gen.fail.server': '服务暂时不可用；草稿还在，稍后点「重试生成」。',
-    'gen.fail.network': '网络没接通；草稿还在，检查网络后点「重试生成」。',
+
     'gen.fail.enc_rate_wait': '今天写得有点多，约 {wait} 秒后再试；草稿还在，点「重试生成」即可。',
     'gen.fail.enc_rate': '今天写得有点多，过一会儿再试；草稿还在，点「重试生成」即可。',
     'gen.fail.enc_too_large': '这封信太大了，换一张小一点的照片或精简正文后再生成；草稿还在。',
@@ -131,10 +124,6 @@ const DICT = {
 
     /* 草稿 */
     'draft.photo_dropped': '照片太大，草稿只保存了文字；刷新后需要重新选照片',
-
-    /* 其它 */
-    'toast.copied': '已复制',
-    'toast.copy_failed': '复制失败，请手动复制',
 
     /* 漫游空间 */
     'roam.title': '信的漫游空间',
