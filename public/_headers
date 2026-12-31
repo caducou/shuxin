@@ -9,6 +9,21 @@
   Cross-Origin-Opener-Policy: same-origin
   Content-Security-Policy: default-src 'self'; script-src 'self' https://static.cloudflareinsights.com https://challenges.cloudflare.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self' https://cloudflareinsights.com https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; manifest-src 'self'; worker-src 'self'; media-src 'self' blob:; base-uri 'self'; form-action 'self'; frame-ancestors 'self'
 
+# /roam 与 /privacy 由 assets 层按 HTML 处理直接返回（不经 Worker 路由），
+# 边缘缓存与重新验证头要在这里声明，Worker 里同路径的兜底仅用于未命中静态资源的场景。
+/roam
+  Cache-Control: public, max-age=300, s-maxage=3600, stale-while-revalidate=86400
+/roam/
+  Cache-Control: public, max-age=300, s-maxage=3600, stale-while-revalidate=86400
+/privacy
+  Cache-Control: public, max-age=300, s-maxage=3600, stale-while-revalidate=86400
+/privacy/
+  Cache-Control: public, max-age=300, s-maxage=3600, stale-while-revalidate=86400
+/roam/write
+  Cache-Control: public, max-age=300, s-maxage=3600, stale-while-revalidate=86400
+/roam/write/
+  Cache-Control: public, max-age=300, s-maxage=3600, stale-while-revalidate=86400
+
 # 版本号写在 URL 上（?v=），所以脚本、样式、字体可以放心长缓存；
 # 这样浏览器不用每次发 If-None-Match 做 304 协商，某些代理把 304 处理坏的时候也不会拿到空 body。
 /js/*

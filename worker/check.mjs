@@ -558,7 +558,10 @@ ok(w26.includes("if (url.pathname === '/report')") && w26.includes("'roam-global
   w26.includes('s-maxage=3600, stale-while-revalidate=86400'), 'Worker 缺少 DO 原子限流/举报端点或安全/缓存头');
 const hdr26 = read('public/_headers');
 ok(/\/roam\.css\n\s+Cache-Control: public, max-age=31536000, immutable/.test(hdr26) &&
-  hdr26.includes('/icon-*.png') && hdr26.includes('/sitemap.xml'), '_headers 缺少 roam.css/图标/sitemap 缓存规则');
+  hdr26.includes('/icon-*.png') && hdr26.includes('/sitemap.xml') &&
+  /\/roam\n\s+Cache-Control: public, max-age=300, s-maxage=3600/.test(hdr26) &&
+  /\/privacy\n\s+Cache-Control: public, max-age=300, s-maxage=3600/.test(hdr26),
+  '_headers 缺少 roam.css/图标/sitemap 或 /roam、/privacy 缓存规则');
 const roamjs26 = read('public/js/roam.js');
 ok(roamjs26.includes('凭证还留着') && roamjs26.includes('Array.isArray(data.missing)') &&
   roamjs26.includes('Array.isArray(data.pending)') && roamjs26.includes("'/roam/l/'") &&

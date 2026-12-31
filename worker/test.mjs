@@ -3916,8 +3916,10 @@ async function testRound26RoamConsistencyAndHardening() {
   const headersSrc = readFileSync(new URL('../public/_headers', import.meta.url), 'utf8');
   ok(/\/roam\.css\n\s+Cache-Control: public, max-age=31536000, immutable/.test(headersSrc) &&
     /\/icon-\*\.png\n\s+Cache-Control: public, max-age=2592000/.test(headersSrc) &&
-    /\/sitemap\.xml\n\s+Cache-Control: public, max-age=3600/.test(headersSrc),
-    '_headers 应补齐 roam.css/图标/sitemap 缓存规则');
+    /\/sitemap\.xml\n\s+Cache-Control: public, max-age=3600/.test(headersSrc) &&
+    /\/roam\n\s+Cache-Control: public, max-age=300, s-maxage=3600, stale-while-revalidate=86400/.test(headersSrc) &&
+    /\/privacy\n\s+Cache-Control: public, max-age=300, s-maxage=3600, stale-while-revalidate=86400/.test(headersSrc),
+    '_headers 应补齐 roam.css/图标/sitemap 与 /roam、/privacy 缓存规则');
 
   // 9) 隐私说明补全漫游字段、索引、哈希、举报去重与 DO 说明（且不出现旧密码类措辞）
   const privacySrc = readFileSync(new URL('../public/privacy.html', import.meta.url), 'utf8');
