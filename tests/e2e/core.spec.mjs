@@ -28,6 +28,27 @@ test('首页可启动、切换主题并写信，emoji 按码点计数', async ({
   await expect(page.locator('#letterCount')).toHaveText('300/300');
 });
 
+test('360px 窄屏下 300 个 emoji 与 300 个中文都保留，不因纸面放不下被回滚', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 740 });
+  await page.goto('/');
+  await expect(page.locator('#app')).toHaveAttribute('data-ready', '1');
+  await page.locator('#flipBtn').click();
+  await expect(page.locator('#letter')).toBeEditable();
+
+  const emoji = '😀'.repeat(300);
+  await page.locator('#letter').fill(emoji);
+  await expect(page.locator('#letterCount')).toHaveText('300/300');
+  await expect(page.locator('#letter')).toHaveValue(emoji);
+  // 若字体度量导致纸面确实放不下，应启用纸面内滚动而不是清空内容
+  const over = await page.locator('#letter').evaluate(el => el.scrollHeight > el.clientHeight + 1);
+  if (over) await expect(page.locator('#letter')).toHaveClass(/is-scroll/);
+
+  const zh = '树'.repeat(300);
+  await page.locator('#letter').fill(zh);
+  await expect(page.locator('#letterCount')).toHaveText('300/300');
+  await expect(page.locator('#letter')).toHaveValue(zh);
+});
+
 test('短链创建后可阅读，限次信在交付时原子消费', async ({ request, page }) => {
   const made = await request.post('/api/letters', {
     data: { payload, enc: 0, expires: '30d', theme: 'leaves', maxViews: 1 },

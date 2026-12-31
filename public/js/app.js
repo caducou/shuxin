@@ -1,9 +1,9 @@
-import { CARD, byId, paintCover, paintSwatch, paintPaper, pixelatePhoto } from './art.js?v=75';
-import { t } from './i18n.js?v=75';
-import { toast, pop, setStagger, replay } from './ui.js?v=75';
-import { createTelemetry } from './telemetry.js?v=75';
-import { createTurnstileVerifier } from './turnstile.js?v=75';
-import { makeQrSvg } from './qr.js?v=75';
+import { CARD, byId, paintCover, paintSwatch, paintPaper, pixelatePhoto } from './art.js?v=76';
+import { t } from './i18n.js?v=76';
+import { toast, pop, setStagger, replay } from './ui.js?v=76';
+import { createTelemetry } from './telemetry.js?v=76';
+import { createTurnstileVerifier } from './turnstile.js?v=76';
+import { makeQrSvg } from './qr.js?v=76';
 
 const $ = s => document.querySelector(s);
 const app = $('#app');
@@ -71,7 +71,7 @@ const fxQueue = [];
 function ensureFx() {
   if (fxReal) return Promise.resolve(fxReal);
   if (!fxLoading) {
-    fxLoading = import('./tree.js?v=75').then(mod => {
+    fxLoading = import('./tree.js?v=76').then(mod => {
       fxReal = new mod.Fx($('#fx'), $('#fx2'));
       const q = fxQueue.splice(0);
       for (const [name, args] of q) {
@@ -590,7 +590,7 @@ const MAX_BODY = 300;
 const MAX_NAME = 14;
 // 按 Unicode 码点计数：emoji 不再按 UTF-16 双字节被克扣额度，与服务端口径一致
 const charCount = v => Array.from(String(v == null ? '' : v)).length;
-let fullWarned = false;
+let overflowWarned = false;
 let lastLetterGood = '';
 let letterComposing = false;
 const lastWarnAt = {};
@@ -643,8 +643,10 @@ function fitText(opts) {
     letter.style.fontSize = (size * scale) + 'px';
   }
   const over = letter.scrollHeight > letter.clientHeight + 1 * scale;
-  letter.classList.toggle('is-scroll', readMode && over);
-  if (readMode) letter.scrollTop = 0;
+  /* 纸面视觉容量 ≠ 字数上限：缩到 9px 仍放不下时（emoji 字体度量、窄屏或长中文），
+     编辑态和阅读态都改为纸面内部滚动，绝不因此把用户已经写下的正文回滚清空。 */
+  letter.classList.toggle('is-scroll', over);
+  if (readMode || !over) letter.scrollTop = 0;
   return !over;
 }
 function syncLetter(showWarn = true) {
@@ -655,22 +657,19 @@ function syncLetter(showWarn = true) {
     if (showWarn) warnLimit('letter', '正文最多 ' + MAX_BODY + ' 字，不能再写了');
     return false;
   }
-  const ok = fitText();
-  if (!ok) {
-    if (letter.value !== lastLetterGood) {
-      letter.value = lastLetterGood;
-      fitText();
-      updateCounts();
-      if (showWarn && !fullWarned) { fullWarned = true; toast('这张纸写满了', false, 2200); }
-      return false;
+  const fits = fitText();
+  // 合法正文一律保留并记作上一合法状态；纸面放不下只影响滚动提示，不回滚输入
+  lastLetterGood = letter.value;
+  if (!fits) {
+    if (showWarn && !overflowWarned) {
+      overflowWarned = true;
+      toast('内容较长，可以在纸面上下滑动查看', false, 2400);
     }
-    if (showWarn && !fullWarned) { fullWarned = true; toast('这张纸写满了', false, 2200); }
   } else {
-    lastLetterGood = letter.value;
-    fullWarned = false;
+    overflowWarned = false;
   }
   updateCounts();
-  return ok;
+  return true;
 }
 function letterText() { return letter.value.replace(/\s+$/, ''); }
 
@@ -2028,7 +2027,7 @@ function resetCompose() {
   setPassExpanded(false, false);
   updatePassTrigger();
   lastLetterGood = '';
-  fullWarned = false;
+  overflowWarned = false;
   fitText();
   updateCounts();
   state.expires = '30d';
@@ -2917,7 +2916,7 @@ async function restoreDraft() {
   fitText();
   updateCounts();
   lastLetterGood = letter.value;
-  fullWarned = false;
+  overflowWarned = false;
   return 'plain';
 }
 

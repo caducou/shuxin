@@ -64,7 +64,7 @@ TURNSTILE_SECRET=1x0000000000000000000000000000000AA
 npm ci                                           # 按 package-lock.json 安装
 npx wrangler dev --port 8787 --ip 127.0.0.1      # 主 Worker：http://127.0.0.1:8787，KV/DO 用本地模拟
 curl http://127.0.0.1:8787/api/health            # 健康检查：{ ok, version, kv, counters, time }
-npm test                                         # Worker 单测（内存 KV + FakeCounters；当前 1202 条断言，以实跑为准）
+npm test                                         # Worker 单测（内存 KV + FakeCounters；断言数以实跑输出为准）
 npm run check                                    # 发版自检：版本号一致、关键文件、主题/文案清单、PWA、SW、安全头、Wrangler 配置
 npm run lint                                     # ESLint 9（Worker、public/js、SW、E2E 与配置）
 npm run test:e2e                                 # Playwright E2E（自动拉起本地服务，见下）
@@ -117,7 +117,7 @@ npm run backfill:roam                            # 历史漫游公开信补建 r
 | `ASSETS` | Static Assets | `directory = "public"`，静态白名单目录；新增根目录文件默认不公开 |
 | `LETTERS` | KV namespace | 生产 `b5fdd394bfea4afabb7cc1179b10a6fb`（`shuxin-letters`）；预览 `994def0cfbba46e198b0ff3421a4dd7d`（`shuxin-letters-preview`）；恢复演练 `5e129d949c1d45649b99843655e1e51c`（`shuxin-letters-restore`）；备份归档 `c0ef30ef76ed46b597a8acd8a66936d3`（`shuxin-backups`） |
 | `COUNTERS` | Durable Object（类 `Counters`） | 原子计数：创建限流/打开次数/ID 发号/登录失败限流/漫游种树限频与日上限/举报限频、计数与去重；`new_sqlite_classes` 迁移 `v1` |
-| Cron `23 * * * *` | Trigger | 每小时补跑待清理队列（KV/DO 清理失败留下的尾巴） |
+| Cron `23 * * * *` | Trigger | 每小时补跑待清理队列，并给最近一页漫游信补建缺失的 `roamid:` 索引 |
 
 ### GitHub Actions Secrets / Variables
 
@@ -431,7 +431,7 @@ Workers 运行时 WebCrypto 的 PBKDF2 迭代上限是 **10 万次**（超过会
 - 漫游空间只做「最新漫游」：列表固定返回最新 60 封，前端页面提示、API 文档都写明**不支持翻页与搜索**（`page`/`limit`/`q` 等参数会被忽略），更早的树需知道 ID 才能打开；「我种过的树」按本机凭证用 `?ids=` 回查最多 50 个。单棵分享页 `/roam/l/:id` 已由 Worker 从公开信元数据注入标题/摘要/OG/canonical 后回跳漫游场景，但仍不按树生成独立预览图，`og:image` 仍是站点通用图。
 - 漫游公开信按 id 的删除/举报/分享页优先查 `roamid:<id>` 索引，缺索引时回退扫描最近 3 页（600 键）并惰性补建；仍超出窗口时返回 `503 pending`（前端保留本机凭证可重试），历史全量补齐用 `npm run backfill:roam`。漫游列表、举报、限流与删除扫描目前都基于 KV，早期规模够用；数据量或并发再涨时适合迁到 D1、有序索引或独立 Durable Object。
 - 像素字体已按界面用字 + GB2312 常用字做子集（约 174–177KB，`check.mjs` 限制 ≤300KB），生僻字和生僻姓氏回退系统字体；还没有做按需动态子集。
-- 正文上限按 Unicode 码点 300（emoji 按 1 个算）；`fitText` 从 12px 逐级缩到最小 9px、留 1px 溢出判断，尽量把 300 个 emoji 也留在纸面内。若个别平台字体度量导致 9px 仍放不下，会保留上一版内容并提示「这张纸写满了」（不会把放不下的输入写进去）。不同系统字体度量会差几像素，E2E 不写死用例数量，以 CI 实跑为准。
+- 正文上限按 Unicode 码点 300（emoji 按 1 个算）；`fitText` 从 12px 逐级缩到最小 9px、留 1px 溢出判断，尽量把 300 个 emoji 也留在纸面内。若个别平台字体度量导致 9px 仍放不下，编辑态与阅读态都启用纸面内滚动并提示「内容较长，可以在纸面上下滑动查看」，**不会因排版放不下而回滚已写下的合法正文**；只有超过 300 码点、草稿校验失败或服务端明确拒绝时才恢复上一合法状态。不同系统字体度量会差几像素，E2E 不写死用例数量，以 CI 实跑为准（360px 窄屏下有 300 emoji / 300 中文的保留用例）。
 - 创建限流、打开次数、漫游种树限频/全站日配额、举报限频/计数与去重已迁移到 Durable Object（`COUNTERS` 绑定）做原子计数；“只看一次”跨并发/跨 isolate 严格生效。无 DO 绑定的本地或降级环境仍走 KV 读改写 + isolate 内占位，并明确标记为近似值；配置了 DO 但调用失败时拒绝写入（503）。
 - 前端 `js/app.js` 已拆出 ui/telemetry/turnstile/i18n/qr 五个模块，核心状态机、加密、绘制仍在 `app.js`；界面文案已接入 i18n 字典但只保留 `zh-CN` 一套文案（未提供语言切换入口，也不再内置未接入的英文半成品词条；未直接引用的键须在 `worker/i18n-allowlist.mjs` 登记，单测会扫描），新增语言需补字典与对应页面静态文案；照片已支持本地旋转 90°、上下/左右裁切位置、缩放 100%–200%、恢复原图与清除照片，仍无自由裁剪框与实时树预览。
 - 后台列表与导出默认直接读取索引 metadata（已冗余备注、风险时间、更新时间等展示字段），旧索引自动回退读取 `admin:meta:<id>` 并在更新时补齐；信件量达到扩容阈值后仍应迁移到 D1 或 Durable Object 有序索引。
@@ -451,8 +451,9 @@ Workers 运行时 WebCrypto 的 PBKDF2 迭代上限是 **10 万次**（超过会
 
 ## 版本历史
 
-当前版本：**v75**（前端 `?v=75`、Service Worker 缓存 `shuxin-v60`、`APP_VERSION=75`）。
+当前版本：**v76**（前端 `?v=76`、Service Worker 缓存 `shuxin-v61`、`APP_VERSION=76`）。
 
+- 第二十八轮（v76）：长正文/300 emoji 在纸面缩到 9px 仍放不下时改为编辑态与阅读态都内部滚动并提示，不再把合法输入回滚清空（修复本地 E2E emoji 用例失败的布局耦合）；自助删除与后台删除漫游信后清理对应 `roam-rep:<id>` 举报 DO 状态，举报计数 DO 失败时释放已占用的 IP 限频名额，删除失败只记 `roam.report_purge_failed` 诊断；每小时 cron 顺带为最近一页漫游信补建缺失的 `roamid:<id>` 索引；全站日配额 `hour` 固定传 0；README 不再写死单测断言数。
 - 第二十七轮（v75）：漫游按 id 查找统一为索引优先（`findRoamLetter`），删除/举报/分享页/后台删除在索引缺失且超出扫描窗口或 KV 失败时返回 `503 pending` 且前端保留本机凭证；新增 `worker/backfill-roam-index.mjs` 与 `npm run backfill:roam` 回填历史索引；漫游页写明只展示最近 60 封；部署运维手册拆到 `docs/OPERATIONS.md`，新增 `SECURITY.md` 与贡献/安全说明。
 - 第二十六轮（v74）：漫游凭证一致性（`missing`/`pending` 语义、缺索引回退扫描与惰性补建、临时失败保留凭证）、漫游限频/日配额/举报计数迁入 Durable Object、隐私页字段与保留期补全、`/roam/l/:id` 单树 OG 分享页、页面缓存头与 `/api/*` 安全头、i18n 白名单清理、README 重排与 CHANGELOG 拆分。
 - 各轮详细变更、测试与版本记录见 [CHANGELOG.md](CHANGELOG.md)。

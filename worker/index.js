@@ -28,7 +28,7 @@ const EXPORT_MAX = 1000;         // 一次最多导出多少封
 const ADMIN_EXPORT_COOLDOWN = 30; // 同一后台会话两次导出最短间隔（秒）
 const ADMIN_BATCH_COOLDOWN = 5;   // 同一后台会话两次批量操作最短间隔（秒）
 const HSTS = 'max-age=31536000; includeSubDomains';
-const APP_VERSION = '75'; // 与 public/index.html 的 ?v= 保持一致，/api/health 与发版冒烟用
+const APP_VERSION = '76'; // 与 public/index.html 的 ?v= 保持一致，/api/health 与发版冒烟用
 
 // 启动脚本已移到 js/boot.js，公开页不再需要 script-src 'unsafe-inline'
 const PUBLIC_CSP =
@@ -1720,6 +1720,40 @@ async function clearStaleRoamIndex(env, id) {
   try { await env.LETTERS.delete(ROAM_ID_PREFIX + id); } catch { /* ignore */ }
 }
 
+/* 定时增量修复：每小时扫最近一页漫游信（200 键），给缺少或写坏的 roamid 索引补建，
+   让删除、举报、分享页和本机凭证回查不再依赖 3 页回退扫描；幂等，失败留给下一次 cron。 */
+async function repairRecentRoamIndexes(env) {
+  let r;
+  try { r = await env.LETTERS.list({ prefix: ROAM_PREFIX, limit: ROAM_SCAN_PAGE_SIZE }); }
+  catch { return 0; }
+  const keys = (r && r.keys) || [];
+  const nowSec = Math.floor(Date.now() / 1000);
+  let checked = 0;
+  let repaired = 0;
+  for (const k of keys) {
+    const keyName = String(k && k.name || '');
+    const id = keyName.slice(keyName.lastIndexOf(':') + 1);
+    if (!/^[a-z0-9]{6,16}$/.test(id)) continue;
+    checked++;
+    let ref = null;
+    try { ref = await env.LETTERS.get(ROAM_ID_PREFIX + id); } catch { continue; }
+    if (ref === keyName) continue;
+    let raw;
+    try { raw = await env.LETTERS.get(keyName); } catch { continue; }
+    let d = null;
+    try { d = JSON.parse(raw); } catch { continue; }
+    if (!d || typeof d.body !== 'string' || !d.body.trim()) continue;
+    try {
+      await env.LETTERS.put(ROAM_ID_PREFIX + id, keyName, { expirationTtl: roamRemainingTtl(d, nowSec) });
+      repaired++;
+    } catch { /* 单条失败不影响其它键 */ }
+  }
+  if (repaired) {
+    try { console.log(JSON.stringify({ evt: 'roam_index_repair', checked, repaired })); } catch { /* ignore */ }
+  }
+  return repaired;
+}
+
 async function roamLettersList(env, url) {
   const idsRaw = url && url.searchParams.get('ids');
   if (idsRaw !== null) {
@@ -1846,7 +1880,8 @@ async function createRoamLetter(req, env, ctx) {
     return String(Math.max(1, Math.floor((end - now.getTime()) / 1000)));
   };
   const hasCounters = countersAvailable(env);
-  const dayHour = Math.floor(Date.now() / 86400000) * 24;
+  // 全站日配额对象名已经按 UTC 日期隔离（roam-global:<dayKey>），hour 固定传 0 即可，
+  // 不再传“当天 0 点对应的小时序号”这种容易误读的值
   let reservedDo = false;
   let fallbackSlot = false;
   let fallbackIpNext = 0;
@@ -1867,7 +1902,7 @@ async function createRoamLetter(req, env, ctx) {
     doIpUsed = Math.max(1, Number(r.used) || 1);
     let rg;
     try {
-      rg = await counterCall(env, 'roam-global:' + dayKey, '/create/reserve', { hour: dayHour, limit: globalLimit });
+      rg = await counterCall(env, 'roam-global:' + dayKey, '/create/reserve', { hour: 0, limit: globalLimit });
     } catch {
       try { await counterCall(env, 'roam-create:' + ip, '/create/release', { hour }); } catch { /* ignore */ }
       return fail('internal', 503);
@@ -1925,7 +1960,7 @@ async function createRoamLetter(req, env, ctx) {
       try { await env.LETTERS.put(dayBucket, String(globalVal), { expirationTtl: 3600 * 36 }); } catch { /* ignore */ }
     } else if (reservedDo) {
       try { await counterCall(env, 'roam-create:' + ip, '/create/release', { hour }); } catch { /* ignore */ }
-      try { await counterCall(env, 'roam-global:' + dayKey, '/create/release', { hour: dayHour }); } catch { /* ignore */ }
+      try { await counterCall(env, 'roam-global:' + dayKey, '/create/release', { hour: 0 }); } catch { /* ignore */ }
     }
   }
 }
@@ -1934,7 +1969,16 @@ async function adminRoamLetters(env) {
     .map(({ _key, _deleteHash, ...rest }) => rest);
   return adminJson({ letters, total: letters.length });
 }
-async function adminDeleteRoamLetter(id, env, actor) {
+/* 删除公开信后顺手清掉对应举报计数对象（计数与同 IP 去重状态）；失败不阻断删除，只记诊断指标 */
+async function purgeRoamReportCounter(env, ctx, id) {
+  if (!countersAvailable(env)) return;
+  try {
+    await counterCall(env, 'roam-rep:' + id, '/purge', {});
+  } catch {
+    bumpErrorMetric(env, ctx, 'roam.report_purge_failed');
+  }
+}
+async function adminDeleteRoamLetter(id, env, actor, ctx) {
   const found = await findRoamLetter(env, id);
   if (found.pending) return adminJson({ error: 'pending' }, 503, { 'retry-after': '5' });
   const hit = found.letter;
@@ -1945,6 +1989,7 @@ async function adminDeleteRoamLetter(id, env, actor) {
   await env.LETTERS.delete(hit._key);
   try { await env.LETTERS.delete('roamrep:' + id); } catch { /* ignore */ }
   try { await env.LETTERS.delete(ROAM_ID_PREFIX + id); } catch { /* ignore */ }
+  await purgeRoamReportCounter(env, ctx, id);
   await audit(env, { action: 'roam_delete', result: 'ok', actor, letterId: id, detail: '漫游空间公开信已删除' });
   return adminJson({ ok: true, id });
 }
@@ -1972,6 +2017,7 @@ async function deleteOwnRoamLetter(id, req, env, ctx) {
   await env.LETTERS.delete(hit._key);
   try { await env.LETTERS.delete('roamrep:' + id); } catch { /* ignore */ }
   try { await env.LETTERS.delete(ROAM_ID_PREFIX + id); } catch { /* ignore */ }
+  await purgeRoamReportCounter(env, ctx, id);
   return json({ ok: true, id });
 }
 
@@ -2009,6 +2055,8 @@ async function reportRoamLetter(id, req, env, ctx) {
     try {
       rep = await counterCall(env, 'roam-rep:' + id, '/report', { ipHash: ip, dedupe: 86400 });
     } catch {
+      // 举报计数失败时释放刚占用的 IP 限频名额，避免短暂故障后用户被误判为超限
+      try { await counterCall(env, 'roam-report-ip:' + ip, '/create/release', { hour }); } catch { /* ignore */ }
       bumpErrorMetric(env, ctx, 'roam.report_internal');
       return json({ error: 'internal' }, 503);
     }
@@ -4109,7 +4157,7 @@ async function handleAdminApi(req, env, url, ctx) {
   if (m) {
     if (!roleAtLeast(admin.role, 'moderator')) return forbidden();
     if (req.method !== 'DELETE' && req.method !== 'POST') return adminJson({ error: 'method_not_allowed' }, 405);
-    return adminDeleteRoamLetter(m[1], env, actor);
+    return adminDeleteRoamLetter(m[1], env, actor, ctx);
   }
   if (p === '/admin/api/audit' && req.method === 'GET') return adminAuditList(env, url);
   if (p === '/admin/api/export' && req.method === 'GET') {
@@ -4352,7 +4400,7 @@ function managePage(_id) {
   <button class="ghost" id="back">回到首页</button>
   <p class="msg" id="msg" role="status"></p>
 </div>
-<script src="/js/manage.js?v=75"></script>
+<script src="/js/manage.js?v=76"></script>
 </body></html>`;
   return new Response(html, {
     headers: {
@@ -4374,6 +4422,8 @@ export default {
   async scheduled(event, env, ctx) {
     // 定时补跑待清理队列：KV 瞬时失败或 DO 清理失败留下的尾巴不再只靠后台访问触发
     try { ctx.waitUntil(retryPendingPurges(env, 50)); } catch { /* ignore */ }
+    // 顺带给最近漫游信补建缺失的 roamid 索引（覆盖写入失败或更早的历史记录）
+    try { ctx.waitUntil(repairRecentRoamIndexes(env)); } catch { /* ignore */ }
   },
   async fetch(req, env, ctx) {
     const url = new URL(req.url);

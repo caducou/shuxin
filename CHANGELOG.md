@@ -2,6 +2,15 @@
 
 项目按轮次与版次迭代；最新版本见仓库根目录 [README.md](README.md)。每条记录保留当时的变更内容、版本号（`?v=` / Service Worker 缓存名 `shuxin-vN` / `APP_VERSION`）与验证结果。
 
+## 第二十八轮：长正文滚动不回滚、举报 DO 清理与名额释放、索引定时补建（v76）
+
+- **长正文/300 emoji 不再被纸面布局回滚**：`fitText` 在缩到 9px 仍溢出时不再让 `syncLetter` 把值恢复为上一合法状态，而是给编辑态与阅读态都加 `is-scroll` 允许纸面内上下滑动，并提示「内容较长，可以在纸面上下滑动查看」；合法正文（≤300 码点）一律保留，只有超限、草稿校验失败或服务端拒绝才恢复。补 360px 视口下 300 个 emoji 与 300 个中文的 E2E 保留断言（修复 v75 本地 Playwright 因字体度量差异导致的 emoji 用例失败）。
+- **漫游删除清理举报 DO**：`deleteOwnRoamLetter` 与 `adminDeleteRoamLetter` 删除 KV 记录、`roamrep:` 与 `roamid:` 后，best-effort 调用 `roam-rep:<id>` 的 `/purge` 清掉 atomic 举报计数与 24 小时去重状态；失败不阻断删除，记 `roam.report_purge_failed` 诊断指标。
+- **举报失败释放 IP 限频名额**：`reportRoamLetter` 的 `roam-rep:` `/report` 调用失败时，对齐创建路径释放刚占用的 `roam-report-ip:<ip>` 小时名额，避免 DO 短暂故障后用户被误判为举报超限。
+- **漫游索引定时增量修复**：每小时 cron 新增 `repairRecentRoamIndexes`，扫描最近一页（200 条）漫游信并补建缺失/写坏的 `roamid:<id>` 索引（TTL 与主记录剩余寿命对齐，幂等），增量缺口一小时内自愈；更早历史仍可用 `npm run backfill:roam` 全量回填。
+- **语义与文档**：`roam-global:<dayKey>` 日配额 reserve/release 的 `hour` 固定传 `0`（对象名已按 UTC 日期隔离），移除易误读的 `dayHour`；README 不再写死单测断言数量（改为以实跑输出为准）。
+- **版本与校验**：`?v=76`、`shuxin-v61`、`APP_VERSION=76`；`worker/test.mjs` 新增第二十八轮断言（共 1214 条），`worker/check.mjs` 同步；Playwright 35 条全部通过。
+
 ## 第二十七轮：漫游索引优先与 pending 语义、历史索引回填、文档拆分（v75）
 
 - **漫游按 id 查找统一为索引优先**：新增 `findRoamLetter`，删除、举报、`/roam/l/:id` 分享页与后台删除都先查 `roamid:<id>`（O(1)）；索引缺失时回退扫描最近 3 页（600 键）并惰性补建；索引指向已失效记录时清理悬空索引并返回 404。索引缺失且超出扫描窗口、或 KV 读失败时返回 `503 { error: "pending" }` + `retry-after`（不再误判 404），只有确认主记录不存在（404）或删除成功（200）才清本机凭证。

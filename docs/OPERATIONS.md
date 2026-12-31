@@ -56,7 +56,7 @@ npx wrangler kv namespace create LETTERS
 
 ### 发版注意
 
-- `public/_headers` 给 `/js/*`、`/style.css`、`/roam.css`、`/fonts/*` 设了 `immutable` 长缓存，靠 URL 上的 `?v=` 换版本。**改前端必须同步改版本号**：`public/index.html` 里的 `style.css?v=` / `app.js?v=` / `boot.js?v=` / `boot-legacy.js?v=` 与 modulepreload，`public/js/app.js` 里 import 的 `art.js?v=` / `tree.js?v=`，以及 `worker/index.js` 里管理页引用的 `manage.js?v=`；`npm run check` 会检查这些版本号是否一致。**每次更新静态资源时同步提升 `public/sw.js` 的 `CACHE`（`shuxin-vN`）**（当前 `shuxin-v60`，对应前端 `?v=75`、`APP_VERSION=75`）。CI 的版本门禁（`worker/version-gate.mjs`）会比较基准提交：改了前端资源却没提升 `?v=` 与 `CACHE` 版本会直接失败。`PRECACHE` 只收首屏必需资源，脚本/样式带 `?v=` 严格匹配，不再预缓存非首屏的 `og.png`；逐项 `try/catch` 容错安装，单个资源失败不会让整份预缓存失效。
+- `public/_headers` 给 `/js/*`、`/style.css`、`/roam.css`、`/fonts/*` 设了 `immutable` 长缓存，靠 URL 上的 `?v=` 换版本。**改前端必须同步改版本号**：`public/index.html` 里的 `style.css?v=` / `app.js?v=` / `boot.js?v=` / `boot-legacy.js?v=` 与 modulepreload，`public/js/app.js` 里 import 的 `art.js?v=` / `tree.js?v=`，以及 `worker/index.js` 里管理页引用的 `manage.js?v=`；`npm run check` 会检查这些版本号是否一致。**每次更新静态资源时同步提升 `public/sw.js` 的 `CACHE`（`shuxin-vN`）**（当前 `shuxin-v61`，对应前端 `?v=76`、`APP_VERSION=76`）。CI 的版本门禁（`worker/version-gate.mjs`）会比较基准提交：改了前端资源却没提升 `?v=` 与 `CACHE` 版本会直接失败。`PRECACHE` 只收首屏必需资源，脚本/样式带 `?v=` 严格匹配，不再预缓存非首屏的 `og.png`；逐项 `try/catch` 容错安装，单个资源失败不会让整份预缓存失效。
 - 发布新代码前确认线上 `ADMIN_PASSWORD_HASH` 已是 `pbkdf2-sha256$` 且迭代次数不超过 10 万（线上 Secret 已轮换为 10 万次 PBKDF2，原密码不变）；新代码已移除旧版无盐 SHA-256 兼容路径，未轮换就部署会锁死后台。
 - `wrangler.toml` 新增 `COUNTERS` Durable Object 绑定与 `new_sqlite_classes = ["Counters"]` 迁移（tag `v1`）；首次部署会自动创建迁移，旧 KV 数据无需搬迁，已有 `views:<id>` 会在该信第一次打开时作为 DO 计数基数继续累加。
 - 公开页面（首页、`/s/:id`、`/privacy`、`/m/:id`）都带限制型 CSP：`default-src 'self'`，脚本只允许同源、Cloudflare Web Analytics 信标与 Turnstile（`https://challenges.cloudflare.com`，同时放行 `connect-src` 与 `frame-src`；启动兜底和管理页脚本都已拆成独立文件，**不再保留 `script-src 'unsafe-inline'`**；后台页面用 nonce CSP），样式、连接、字体、`data:`/`blob:` 图片也限制在同源与 CF 信标；同时带 HSTS、`nosniff`、`Referrer-Policy: no-referrer` 与 `Cross-Origin-Opener-Policy: same-origin`（`_headers` 与 Worker 兜底响应都已补上）。
@@ -70,7 +70,7 @@ npx wrangler kv namespace create LETTERS
 
 ### 历史漫游信补建 `roamid:` 索引
 
-v73 之前的漫游公开信可能只有 `roam:<反转时间戳>:<id>` 主记录、没有 `roamid:<id>` 索引。线上按 id 的删除、举报和 `/roam/l/:id` 分享页会优先走索引，索引缺失时回退扫描最近 3 页（600 键）并惰性补建；超出窗口且索引缺失时返回 `503 pending`（不会误判 404）。要一次性全量补齐（之后全部按索引 O(1) 定位、不受扫描窗口限制），用回填脚本（幂等，可重复执行）：
+v73 之前的漫游公开信可能只有 `roam:<反转时间戳>:<id>` 主记录、没有 `roamid:<id>` 索引。线上按 id 的删除、举报和 `/roam/l/:id` 分享页会优先走索引，索引缺失时回退扫描最近 3 页（600 键）并惰性补建；超出窗口且索引缺失时返回 `503 pending`（不会误判 404）。每小时 cron（`23 * * * *`）还会顺带执行 `repairRecentRoamIndexes`，扫描最近一页（200 条）漫游信并为缺失/写坏的 `roamid:<id>` 索引补建（幂等，失败留给下一次），所以增量缺口会在一小时内自愈。要一次性全量补齐更早的历史记录（之后全部按索引 O(1) 定位、不受扫描窗口限制），用回填脚本（幂等，可重复执行）：
 
 ```bash
 CLOUDFLARE_API_TOKEN=... CLOUDFLARE_ACCOUNT_ID=... KV_NAMESPACE_ID=... \

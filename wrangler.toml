@@ -31,7 +31,8 @@ custom_domain = true
 #   生成带盐的 PBKDF2 哈希：node worker/hash-admin-password.mjs '你的管理员密码'
 #   npx wrangler secret put ADMIN_PASSWORD_HASH
 #   npx wrangler secret put ADMIN_SESSION_SECRET
-# 定时任务：每小时补跑待清理队列（KV 瞬时失败 / DO 清理失败留下的尾巴）
+# 定时任务：每小时补跑待清理队列（KV 瞬时失败 / DO 清理失败留下的尾巴），
+# 并顺带给最近一页漫游信补建缺失的 roamid 索引
 [triggers]
 crons = ["23 * * * *"]
 

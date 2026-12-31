@@ -482,12 +482,12 @@ ok(admin13.includes('id="healthCard"') && admin13.includes('id="healthRefresh"')
   '后台缺少运行健康视图或 Turnstile 未启用提示');
 ok(html.includes('id="shareRisk"') && html.includes('id="updateBar"') && html.includes('id="updateBtn"') &&
   !html.includes('js/tree.js?v=') && app.includes('function ensureFx') &&
-  app.includes("import('./tree.js?v=75')") && app.includes('function scheduleTreeLoad'),
+  app.includes("import('./tree.js?v=76')") && app.includes('function scheduleTreeLoad'),
   '首页缺少分享前提示/更新条，或 tree.js 未改为按需加载');
 ok(app.includes('站长寄语本地轮播') && app.includes('flushTelemetry') &&
   app.includes("fetch('/api/telemetry'") && app.includes('updatefound') && app.includes('unlock_failed') &&
   app.includes('font_failed') && app.includes('long_link_fallback'), '前端缺少遥测/更新检测');
-ok(read('public/sw.js').includes('shuxin-v60') && read('public/sw.js').includes('OFFLINE_HTML') &&
+ok(read('public/sw.js').includes('shuxin-v61') && read('public/sw.js').includes('OFFLINE_HTML') &&
   read('public/sw.js').includes("statusText: 'offline'"), 'Service Worker 缺少离线降级');
 ok(read('privacy.html').includes('短代码计数') && read('privacy.html').includes('sessionStorage'),
   '隐私说明缺少客户端上报口径');
@@ -602,7 +602,7 @@ ok(existsSync(join(root, 'docs/OPERATIONS.md')) && existsSync(join(root, 'SECURI
   read('README.md').includes('暂不接受 Pull Request') && read('README.md').includes('跳转页') &&
   read('.github/workflows/pages.yml').includes('actions/deploy-pages') &&
   read('.github/pages/index.html').includes('https://caducous.indevs.in/') &&
-  read('CHANGELOG.md').includes('第二十七轮'), '运维手册/安全文档/GitHub Pages 跳转页/贡献说明或 CHANGELOG 第二十七轮缺失');
+  read('CHANGELOG.md').includes('第二十八轮'), '运维手册/安全文档/GitHub Pages 跳转页/贡献说明或 CHANGELOG 第二十八轮缺失');
 
 if (fails.length) {
   console.error('自检失败：');
