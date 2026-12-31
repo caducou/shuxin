@@ -90,6 +90,7 @@ CLOUDFLARE_API_TOKEN=... CLOUDFLARE_ACCOUNT_ID=... KV_NAMESPACE_ID=... \
   - `.github/workflows/backup.yml`：每周日 UTC 03:17 自动备份生产 KV 并加密上传（见下节）。
   - `.github/workflows/monitor.yml`：每 30 分钟运行 `worker/monitor.mjs` 持续检查线上健康（见下节）。
   - `.github/workflows/rollback.yml`：按版本 ID 一键回滚并冒烟。
+  - `.github/workflows/pages.yml`：旧 GitHub Pages 地址（`https://caducou.github.io/shuxin/`）的跳转页。仓库 Pages 的构建源已从 legacy `main` 根目录改为 GitHub Actions（`build_type=workflow`），只发布由 `.github/pages/index.html` 复制的 `index.html` 与 `404.html`：带 `noindex` 与 canonical，通过 `meta refresh` + JS 跳转到 `https://caducous.indevs.in/` 并保留 query/hash。这样旧链接不再 404，也不会再把仓库源码/文档文件暴露到 Pages；Pages 只做静态跳转，不能运行 Worker、KV 或 Durable Object，完整站点仍以 Cloudflare 为准。修改跳转页后 push 到 main 会自动部署（也可在 Actions 页手动触发 `GitHub Pages redirect`）。
 - 手动回滚：`npx wrangler deployments list` 找到上一个正常版本 ID，再 `npx wrangler rollback <version-id>`；GitHub Actions 里也可触发 “Rollback production” workflow。
 
 

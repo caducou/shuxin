@@ -12,7 +12,7 @@
 
 ![见信如树 OG 预览](public/og.png)
 
-> 旧的 GitHub Pages 地址 `https://caducou.github.io/shuxin/` 当前已不可用（实测 404/503；仓库 Pages 仍配置为 `main` 根目录，但没有入口文件）；请以 Cloudflare 站 `https://caducous.indevs.in/` 为准。
+> 旧的 GitHub Pages 地址 `https://caducou.github.io/shuxin/` 现在只发布一个跳转页（`.github/pages/index.html`，由 `.github/workflows/pages.yml` 部署），会自动跳转到 `https://caducous.indevs.in/`；站点与接口只在 Cloudflare 上运行，Pages 不再发布仓库文件。
 
 ## 快速体验
 

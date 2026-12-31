@@ -9,6 +9,7 @@
 - **历史索引回填**：新增 `worker/backfill-roam-index.mjs` 与 `npm run backfill:roam`（幂等、支持 `--dry-run`），用 Cloudflare REST API 分页列 `roam:` 键、批量读记录并按剩余寿命写 `roamid:<id>`，补齐后删除/分享/举报不受扫描窗口限制。
 - **漫游列表口径**：`/roam` 页面提示与读屏列表标题写明「只展示最近 60 封，不提供翻页与搜索」；API 文档注明 `page`/`limit`/`q` 等参数会被忽略。
 - **文档结构与协作口径**：部署/凭证/发版注意/健康检查/备份恢复/监控拆到 `docs/OPERATIONS.md`，README 只留摘要与入口；新增 `SECURITY.md` 与「贡献与安全」小节（个人项目、暂不接受 Pull Request，欢迎 Issue）；目录结构补 `docs/`、`backfill-roam-index.mjs`；已知取舍补 300 码点与字体度量说明、漫游长期迁移建议。
+- **旧 GitHub Pages 地址修复**：Pages 构建源从 legacy `main` 根目录改为 GitHub Actions（`build_type=workflow`），新增 `.github/workflows/pages.yml` 与 `.github/pages/index.html`，只发布 `index.html`/`404.html` 跳转页（`noindex` + canonical + `meta refresh`/JS 保留 query 与 hash 跳转 `https://caducous.indevs.in/`），旧地址不再 404，也不再公开仓库文件。
 - **版本与校验**：`?v=75`、`shuxin-v60`、`APP_VERSION=75`；`worker/test.mjs` 新增第二十七轮断言（窗口外索引删除、窗口外 pending 503、KV 抖动后重试、悬空索引清理、回填脚本与文案断言，共 1202 条），`worker/check.mjs` 同步文档/脚本检查；Playwright 全量通过。
 
 ## 第二十六轮：漫游凭证一致性、原子计数、单树分享与文档规范（v74）

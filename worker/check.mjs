@@ -597,9 +597,12 @@ ok(read('public/js/roam.js').includes('res.status === 503') &&
   read('public/js/roam.js').includes('本机凭证已保留') &&
   read('public/roam.html').includes('只展示最近 60 封'), '漫游前端缺少 pending 凭证保护或列表口径文案');
 ok(existsSync(join(root, 'docs/OPERATIONS.md')) && existsSync(join(root, 'SECURITY.md')) &&
+  existsSync(join(root, '.github/workflows/pages.yml')) && existsSync(join(root, '.github/pages/index.html')) &&
   read('README.md').includes('[docs/OPERATIONS.md](docs/OPERATIONS.md)') &&
-  read('README.md').includes('暂不接受 Pull Request') &&
-  read('CHANGELOG.md').includes('第二十七轮'), '运维手册/安全文档/贡献说明或 CHANGELOG 第二十七轮缺失');
+  read('README.md').includes('暂不接受 Pull Request') && read('README.md').includes('跳转页') &&
+  read('.github/workflows/pages.yml').includes('actions/deploy-pages') &&
+  read('.github/pages/index.html').includes('https://caducous.indevs.in/') &&
+  read('CHANGELOG.md').includes('第二十七轮'), '运维手册/安全文档/GitHub Pages 跳转页/贡献说明或 CHANGELOG 第二十七轮缺失');
 
 if (fails.length) {
   console.error('自检失败：');

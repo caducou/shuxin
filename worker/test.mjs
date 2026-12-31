@@ -4105,12 +4105,17 @@ async function testRound27RoamIndexFirstAndPending() {
   ok(rh27.includes('只展示最近 60 封') && rh27.includes('不提供翻页与搜索'),
     '漫游页应写明只展示最近 60 封、不支持翻页搜索');
   const rd27 = readFileSync(new URL('../README.md', import.meta.url), 'utf8');
+  const pagesWf27 = readFileSync(new URL('../.github/workflows/pages.yml', import.meta.url), 'utf8');
+  const pagesHtml27 = readFileSync(new URL('../.github/pages/index.html', import.meta.url), 'utf8');
   ok(rd27.includes('[docs/OPERATIONS.md](docs/OPERATIONS.md)') && rd27.includes('[SECURITY.md](SECURITY.md)') &&
-    rd27.includes('暂不接受 Pull Request') && rd27.includes('GitHub Pages') && rd27.includes('已不可用') &&
-    rd27.includes('E2E 不写死用例数量'),
-    'README 应拆分运维手册、补充安全/贡献说明与 emoji 度量说明');
+    rd27.includes('暂不接受 Pull Request') && rd27.includes('GitHub Pages') && rd27.includes('跳转页') &&
+    rd27.includes('E2E 不写死用例数量') &&
+    pagesWf27.includes('actions/deploy-pages') && pagesWf27.includes('.github/pages/index.html') &&
+    pagesHtml27.includes('https://caducous.indevs.in/') && pagesHtml27.includes('noindex'),
+    'README 应拆分运维手册、补充安全/贡献说明与 GitHub Pages 跳转页说明');
   ok(existsSync(new URL('../docs/OPERATIONS.md', import.meta.url)) &&
     readFileSync(new URL('../docs/OPERATIONS.md', import.meta.url), 'utf8').includes('backfill:roam') &&
+    readFileSync(new URL('../docs/OPERATIONS.md', import.meta.url), 'utf8').includes('pages.yml') &&
     existsSync(new URL('../SECURITY.md', import.meta.url)) &&
     readFileSync(new URL('../SECURITY.md', import.meta.url), 'utf8').includes('Report a vulnerability'),
     'docs/OPERATIONS.md 或 SECURITY.md 缺失');
