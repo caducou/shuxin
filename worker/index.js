@@ -28,7 +28,7 @@ const EXPORT_MAX = 1000;         // 一次最多导出多少封
 const ADMIN_EXPORT_COOLDOWN = 30; // 同一后台会话两次导出最短间隔（秒）
 const ADMIN_BATCH_COOLDOWN = 5;   // 同一后台会话两次批量操作最短间隔（秒）
 const HSTS = 'max-age=31536000; includeSubDomains';
-const APP_VERSION = '76'; // 与 public/index.html 的 ?v= 保持一致，/api/health 与发版冒烟用
+const APP_VERSION = '77'; // 与 public/index.html 的 ?v= 保持一致，/api/health 与发版冒烟用
 
 // 启动脚本已移到 js/boot.js，公开页不再需要 script-src 'unsafe-inline'
 const PUBLIC_CSP =
@@ -1720,38 +1720,83 @@ async function clearStaleRoamIndex(env, id) {
   try { await env.LETTERS.delete(ROAM_ID_PREFIX + id); } catch { /* ignore */ }
 }
 
-/* 定时增量修复：每小时扫最近一页漫游信（200 键），给缺少或写坏的 roamid 索引补建，
-   让删除、举报、分享页和本机凭证回查不再依赖 3 页回退扫描；幂等，失败留给下一次 cron。 */
+/* 以有限并发逐项执行异步任务；单条失败不影响其它项 */
+async function forEachLimited(items, concurrency, fn) {
+  let next = 0;
+  const workers = Array.from({ length: Math.min(concurrency, items.length) }, async () => {
+    for (;;) {
+      const i = next++;
+      if (i >= items.length) return;
+      try { await fn(items[i], i); } catch { /* 单条失败不影响其它项 */ }
+    }
+  });
+  await Promise.all(workers);
+}
+
+/* 定时增量修复：每小时扫最近一页漫游信（200 键），给缺失/写坏的 roamid 索引补建；
+   再扫一页 roamid 索引，确认主记录已不存在（过期/被删）或索引值非法时清理悬空索引；
+   幂等，读取按 16 并发分批，单条失败留给下一次 cron。 */
 async function repairRecentRoamIndexes(env) {
   let r;
   try { r = await env.LETTERS.list({ prefix: ROAM_PREFIX, limit: ROAM_SCAN_PAGE_SIZE }); }
   catch { return 0; }
   const keys = (r && r.keys) || [];
-  const nowSec = Math.floor(Date.now() / 1000);
-  let checked = 0;
-  let repaired = 0;
+  const entries = [];
+  const seen = new Set();
   for (const k of keys) {
     const keyName = String(k && k.name || '');
     const id = keyName.slice(keyName.lastIndexOf(':') + 1);
-    if (!/^[a-z0-9]{6,16}$/.test(id)) continue;
-    checked++;
-    let ref = null;
-    try { ref = await env.LETTERS.get(ROAM_ID_PREFIX + id); } catch { continue; }
-    if (ref === keyName) continue;
+    if (!/^[a-z0-9]{6,16}$/.test(id) || seen.has(id)) continue;
+    seen.add(id);
+    entries.push({ keyName, id });
+  }
+  const nowSec = Math.floor(Date.now() / 1000);
+  let checked = entries.length;
+  let repaired = 0;
+  let cleaned = 0;
+  await forEachLimited(entries, 16, async ({ keyName, id }) => {
+    let ref;
+    try { ref = await env.LETTERS.get(ROAM_ID_PREFIX + id); } catch { return; }
+    if (ref === keyName) return;
     let raw;
-    try { raw = await env.LETTERS.get(keyName); } catch { continue; }
+    try { raw = await env.LETTERS.get(keyName); } catch { return; }
     let d = null;
-    try { d = JSON.parse(raw); } catch { continue; }
-    if (!d || typeof d.body !== 'string' || !d.body.trim()) continue;
+    try { d = JSON.parse(raw); } catch { return; }
+    if (!d || typeof d.body !== 'string' || !d.body.trim()) return;
     try {
       await env.LETTERS.put(ROAM_ID_PREFIX + id, keyName, { expirationTtl: roamRemainingTtl(d, nowSec) });
       repaired++;
     } catch { /* 单条失败不影响其它键 */ }
+  });
+
+  let ir;
+  try { ir = await env.LETTERS.list({ prefix: ROAM_ID_PREFIX, limit: ROAM_SCAN_PAGE_SIZE }); }
+  catch { ir = null; }
+  const idxKeys = (ir && ir.keys) || [];
+  await forEachLimited(idxKeys, 16, async k => {
+    const idxName = String(k && k.name || '');
+    const id = idxName.slice(ROAM_ID_PREFIX.length);
+    if (!/^[a-z0-9]{6,16}$/.test(id)) return;
+    let target = null;
+    try { target = await env.LETTERS.get(idxName); } catch { return; }
+    if (target && target.startsWith(ROAM_PREFIX) && target.endsWith(':' + id)) {
+      let raw;
+      try { raw = await env.LETTERS.get(target); } catch { return; }
+      let d = null;
+      try { d = JSON.parse(raw); } catch { d = null; }
+      if (d && typeof d.body === 'string' && d.body.trim()) return;
+    }
+    // 主记录读成功且为空/损坏，或索引值本身非法：确认悬空后删除；
+    // 上面的读取异常已提前 return，不会因 KV 抖动误删索引。
+    try { await env.LETTERS.delete(idxName); cleaned++; } catch { /* ignore */ }
+  });
+
+  if (repaired || cleaned) {
+    try {
+      console.log(JSON.stringify({ evt: 'roam_index_repair', checked, repaired, cleaned }));
+    } catch { /* ignore */ }
   }
-  if (repaired) {
-    try { console.log(JSON.stringify({ evt: 'roam_index_repair', checked, repaired })); } catch { /* ignore */ }
-  }
-  return repaired;
+  return repaired + cleaned;
 }
 
 async function roamLettersList(env, url) {
@@ -4400,7 +4445,7 @@ function managePage(_id) {
   <button class="ghost" id="back">回到首页</button>
   <p class="msg" id="msg" role="status"></p>
 </div>
-<script src="/js/manage.js?v=76"></script>
+<script src="/js/manage.js?v=77"></script>
 </body></html>`;
   return new Response(html, {
     headers: {

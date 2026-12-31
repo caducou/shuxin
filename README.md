@@ -80,9 +80,9 @@ npm run backfill:roam                            # 历史漫游公开信补建 r
 | --- | --- |
 | **8787** | 主 Worker（`npx wrangler dev`，也是 `npm run dev` 默认端口）；首页、`/api/*`、`/roam` 都在这里 |
 | **8788** | Turnstile mock（`node tests/e2e/turnstile-mock.mjs`，提供 `/health` 与 `/siteverify`），只在 E2E 时由 `playwright.config.mjs` 拉起 |
-| **8789** | 带 Turnstile 配置的第二个本地 Worker（`--persist-to .wrangler/e2e-turnstile --var TURNSTILE_SITE_KEY:test-site-key --var TURNSTILE_SECRET:test-secret --var TURNSTILE_VERIFY_URL=http://127.0.0.1:8788/siteverify`），供 E2E 验证「先验证后生成」 |
+| **8789** | 带 Turnstile 配置的第二个本地 Worker（`--var TURNSTILE_SITE_KEY:test-site-key --var TURNSTILE_SECRET:test-secret --var TURNSTILE_VERIFY_URL=http://127.0.0.1:8788/siteverify`），供 E2E 验证「先验证后生成」 |
 
-`playwright.config.mjs` 会自动拉起上述三个服务（`reuseExistingServer` 本地可复用），并默认跑 `mobile-chromium`（Pixel 5）与 `desktop-chromium`（仅视觉基线）。测试条数随用例增删、`skip` 与 project 矩阵变化，**不在 README 写死数量**，以 `npx playwright test` 实跑报告与 GitHub Actions 的 CI 结果为准。本地连续跑 E2E 可能触发本地限流（429），重跑前清一次 `.wrangler/state`、`.wrangler/e2e-turnstile` 与 `test-results/` 即可。只改前端时也可以用 `python3 -m http.server 8787` 静态预览（没有接口，分享会自动退回长链接）。
+`playwright.config.mjs` 会自动拉起上述三个服务（`reuseExistingServer` 本地可复用），并默认跑 `mobile-chromium`（Pixel 5）与 `desktop-chromium`（仅视觉基线）。每次 E2E 运行都会用系统临时目录下独立的 `shuxin-e2e-*` 目录作为两个 `wrangler dev` 的 `--persist-to`，结束后由 `tests/e2e/global-teardown.mjs` 自动清理，不需要手动删 `.wrangler/state` / `.wrangler/e2e-turnstile`，连续运行也不会从上一轮继承本地限流计数；测试条数随用例增删、`skip` 与 project 矩阵变化，**不在 README 写死数量**，以 `npx playwright test` 实跑报告与 GitHub Actions 的 CI 结果为准。只改前端时也可以用 `python3 -m http.server 8787` 静态预览（没有接口，分享会自动退回长链接）。
 
 单测不依赖 wrangler / miniflare：`worker/test.mjs` 用内存 KV 与 `FakeCounters`（直接实例化 `Counters` 并按对象排队串行执行）调 Worker `fetch`，改接口时先跑一遍；本地 `wrangler dev` 会按 `wrangler.toml` 的迁移自动模拟 `COUNTERS` Durable Object，没有绑定的旧环境走 KV 兜底。`.github/workflows/ci.yml` 会在 push / PR 时自动跑 `npm run lint`、`npm test`、`npm run check`、版本门禁、`wrangler deploy --dry-run` 与 Playwright E2E。E2E 位于 `tests/e2e/`：`core.spec.mjs`（启动/主题/字数/短链/限次/隐私）、`flows.spec.mjs`（加密信、照片、管理链接撤回、Turnstile mock）、`a11y.spec.mjs`（axe-core、390/360px 溢出与深色模式）、`pwa.spec.mjs`（预缓存/离线/更新提示，版本动态读取）、`roam-mine.spec.mjs`（「我种过的树」与自删）、`round18.spec.mjs`（引导/分享面板/撤回闭锁等）、`visual.spec.mjs`（首页/分享面板/深色隐私页截图基线，容差 2%；axe 显式忽略 `nested-interactive`）。
 
@@ -117,7 +117,7 @@ npm run backfill:roam                            # 历史漫游公开信补建 r
 | `ASSETS` | Static Assets | `directory = "public"`，静态白名单目录；新增根目录文件默认不公开 |
 | `LETTERS` | KV namespace | 生产 `b5fdd394bfea4afabb7cc1179b10a6fb`（`shuxin-letters`）；预览 `994def0cfbba46e198b0ff3421a4dd7d`（`shuxin-letters-preview`）；恢复演练 `5e129d949c1d45649b99843655e1e51c`（`shuxin-letters-restore`）；备份归档 `c0ef30ef76ed46b597a8acd8a66936d3`（`shuxin-backups`） |
 | `COUNTERS` | Durable Object（类 `Counters`） | 原子计数：创建限流/打开次数/ID 发号/登录失败限流/漫游种树限频与日上限/举报限频、计数与去重；`new_sqlite_classes` 迁移 `v1` |
-| Cron `23 * * * *` | Trigger | 每小时补跑待清理队列，并给最近一页漫游信补建缺失的 `roamid:` 索引 |
+| Cron `23 * * * *` | Trigger | 每小时补跑待清理队列，给最近一页漫游信补建缺失的 `roamid:` 索引，并清理主记录已不存在的悬空索引 |
 
 ### GitHub Actions Secrets / Variables
 
@@ -164,7 +164,7 @@ npm run backfill:roam                            # 历史漫游公开信补建 r
 ├── tests/e2e/                  # Playwright E2E 与视觉基线
 │   ├── core.spec.mjs / flows.spec.mjs / a11y.spec.mjs / pwa.spec.mjs
 │   ├── roam-mine.spec.mjs / round18.spec.mjs / visual.spec.mjs
-│   ├── fixtures.mjs / helpers.mjs / turnstile-mock.mjs / visual-share.css
+│   ├── fixtures.mjs / helpers.mjs / turnstile-mock.mjs / global-teardown.mjs / visual-share.css
 │   └── visual.spec.mjs-snapshots/
 ├── .github/workflows/          # ci.yml、deploy.yml、preview.yml、rollback.yml、backup.yml、monitor.yml
 ├── wrangler.toml               # 生产配置：assets/KV/DO 绑定/自定义域/cron/vars
@@ -429,7 +429,7 @@ Workers 运行时 WebCrypto 的 PBKDF2 迭代上限是 **10 万次**（超过会
 - 管理密钥只在生成时返回一次，丢了就只能等过期；这是为了不在服务端保存可用的凭证。撤回后的信保留 30 天再清理，旧永久信撤回后同样补 30 天 TTL。
 - 短链的 `og:image` 还是通用图：要按信件出图，得把缩略图存到 R2 或单独的 `thumb:<id>`，再让 Worker 返回图片地址；加密信仍只显示通用锁图。
 - 漫游空间只做「最新漫游」：列表固定返回最新 60 封，前端页面提示、API 文档都写明**不支持翻页与搜索**（`page`/`limit`/`q` 等参数会被忽略），更早的树需知道 ID 才能打开；「我种过的树」按本机凭证用 `?ids=` 回查最多 50 个。单棵分享页 `/roam/l/:id` 已由 Worker 从公开信元数据注入标题/摘要/OG/canonical 后回跳漫游场景，但仍不按树生成独立预览图，`og:image` 仍是站点通用图。
-- 漫游公开信按 id 的删除/举报/分享页优先查 `roamid:<id>` 索引，缺索引时回退扫描最近 3 页（600 键）并惰性补建；仍超出窗口时返回 `503 pending`（前端保留本机凭证可重试），历史全量补齐用 `npm run backfill:roam`。漫游列表、举报、限流与删除扫描目前都基于 KV，早期规模够用；数据量或并发再涨时适合迁到 D1、有序索引或独立 Durable Object。
+- 漫游公开信按 id 的删除/举报/分享页优先查 `roamid:<id>` 索引，缺索引时回退扫描最近 3 页（600 键）并惰性补建；仍超出窗口时返回 `503 pending`（前端保留本机凭证可重试），历史全量补齐用 `npm run backfill:roam`；每小时 cron 会补建最近一页的缺失索引并清理悬空索引。漫游列表、举报、限流与删除扫描目前都基于 KV，早期规模够用；数据量或并发再涨时适合迁到 D1、有序索引或独立 Durable Object。
 - 像素字体已按界面用字 + GB2312 常用字做子集（约 174–177KB，`check.mjs` 限制 ≤300KB），生僻字和生僻姓氏回退系统字体；还没有做按需动态子集。
 - 正文上限按 Unicode 码点 300（emoji 按 1 个算）；`fitText` 从 12px 逐级缩到最小 9px、留 1px 溢出判断，尽量把 300 个 emoji 也留在纸面内。若个别平台字体度量导致 9px 仍放不下，编辑态与阅读态都启用纸面内滚动并提示「内容较长，可以在纸面上下滑动查看」，**不会因排版放不下而回滚已写下的合法正文**；只有超过 300 码点、草稿校验失败或服务端明确拒绝时才恢复上一合法状态。不同系统字体度量会差几像素，E2E 不写死用例数量，以 CI 实跑为准（360px 窄屏下有 300 emoji / 300 中文的保留用例）。
 - 创建限流、打开次数、漫游种树限频/全站日配额、举报限频/计数与去重已迁移到 Durable Object（`COUNTERS` 绑定）做原子计数；“只看一次”跨并发/跨 isolate 严格生效。无 DO 绑定的本地或降级环境仍走 KV 读改写 + isolate 内占位，并明确标记为近似值；配置了 DO 但调用失败时拒绝写入（503）。
@@ -451,8 +451,9 @@ Workers 运行时 WebCrypto 的 PBKDF2 迭代上限是 **10 万次**（超过会
 
 ## 版本历史
 
-当前版本：**v76**（前端 `?v=76`、Service Worker 缓存 `shuxin-v61`、`APP_VERSION=76`）。
+当前版本：**v77**（前端 `?v=77`、Service Worker 缓存 `shuxin-v62`、`APP_VERSION=77`）。
 
+- 第二十九轮（v77）：cron 定时修复改 16 并发分批读取，补建最近一页缺失索引后顺带清理主记录已失效或值非法的悬空 `roamid:` 索引（KV 读失败不误删）；E2E 每次运行改用系统临时目录下的独立持久化目录并在结束后自动清理（`tests/e2e/global-teardown.mjs`）；生产已核对 2 条漫游主记录均有 `roamid:` 索引并执行正式回填，cron 每小时成功调用，错误指标中无 `roam.report_purge_failed`。
 - 第二十八轮（v76）：长正文/300 emoji 在纸面缩到 9px 仍放不下时改为编辑态与阅读态都内部滚动并提示，不再把合法输入回滚清空（修复本地 E2E emoji 用例失败的布局耦合）；自助删除与后台删除漫游信后清理对应 `roam-rep:<id>` 举报 DO 状态，举报计数 DO 失败时释放已占用的 IP 限频名额，删除失败只记 `roam.report_purge_failed` 诊断；每小时 cron 顺带为最近一页漫游信补建缺失的 `roamid:<id>` 索引；全站日配额 `hour` 固定传 0；README 不再写死单测断言数。
 - 第二十七轮（v75）：漫游按 id 查找统一为索引优先（`findRoamLetter`），删除/举报/分享页/后台删除在索引缺失且超出扫描窗口或 KV 失败时返回 `503 pending` 且前端保留本机凭证；新增 `worker/backfill-roam-index.mjs` 与 `npm run backfill:roam` 回填历史索引；漫游页写明只展示最近 60 封；部署运维手册拆到 `docs/OPERATIONS.md`，新增 `SECURITY.md` 与贡献/安全说明。
 - 第二十六轮（v74）：漫游凭证一致性（`missing`/`pending` 语义、缺索引回退扫描与惰性补建、临时失败保留凭证）、漫游限频/日配额/举报计数迁入 Durable Object、隐私页字段与保留期补全、`/roam/l/:id` 单树 OG 分享页、页面缓存头与 `/api/*` 安全头、i18n 白名单清理、README 重排与 CHANGELOG 拆分。

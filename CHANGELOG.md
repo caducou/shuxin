@@ -2,6 +2,13 @@
 
 项目按轮次与版次迭代；最新版本见仓库根目录 [README.md](README.md)。每条记录保留当时的变更内容、版本号（`?v=` / Service Worker 缓存名 `shuxin-vN` / `APP_VERSION`）与验证结果。
 
+## 第二十九轮：cron 并发修复与悬空索引清理、E2E 独立临时状态目录（v77）
+
+- **cron 定时修复加固**：`repairRecentRoamIndexes` 对最近一页漫游信与 `roamid:` 索引的 KV 读取改为 16 并发分批；补建缺失/写坏索引后，再扫一页 `roamid:` 索引，确认主记录已不存在（过期/被删）或索引值非法时删除悬空索引，读取异常时跳过、不会因 KV 抖动误删有效索引；日志事件 `roam_index_repair` 新增 `cleaned`，只在有修复或清理时输出。
+- **E2E 状态隔离**：`playwright.config.mjs` 每次运行用 `mkdtemp` 在系统临时目录创建独立的 `shuxin-e2e-*` 持久化目录（主 Worker 与 Turnstile Worker 各用子目录），新增 `tests/e2e/global-teardown.mjs` 结束后自动清理，并顺手清掉 24 小时前异常退出留下的残留目录；不再需要手动删 `.wrangler/state` / `.wrangler/e2e-turnstile`。
+- **生产运维核对**：用 Cloudflare 凭据对生产 KV 执行 `npm run backfill:roam -- --dry-run` 与正式回填，当前 2 条漫游主记录均有对应 `roamid:` 索引（2 条写入、0 失败）；最近 24 小时 Worker 每小时 `:23` 定时调用均成功，错误指标中无 `roam.report_purge_failed`。
+- **版本与校验**：`?v=77`、`shuxin-v62`、`APP_VERSION=77`；`worker/test.mjs` 新增第二十九轮断言（悬空索引清理、非法索引值清理、KV 抖动不误删、E2E 临时目录配置，共 1221 条），`worker/check.mjs` 同步；Playwright 全量通过。
+
 ## 第二十八轮：长正文滚动不回滚、举报 DO 清理与名额释放、索引定时补建（v76）
 
 - **长正文/300 emoji 不再被纸面布局回滚**：`fitText` 在缩到 9px 仍溢出时不再让 `syncLetter` 把值恢复为上一合法状态，而是给编辑态与阅读态都加 `is-scroll` 允许纸面内上下滑动，并提示「内容较长，可以在纸面上下滑动查看」；合法正文（≤300 码点）一律保留，只有超限、草稿校验失败或服务端拒绝才恢复。补 360px 视口下 300 个 emoji 与 300 个中文的 E2E 保留断言（修复 v75 本地 Playwright 因字体度量差异导致的 emoji 用例失败）。
