@@ -575,6 +575,14 @@ ok(read('public/privacy.html').includes('不可逆删除凭证哈希') &&
   read('public/privacy.html').includes('回退 KV 近似计数'), '隐私说明缺少漫游字段与 DO 计数说明');
 ok(read('README.md').includes('color-scheme: light dark'), 'README 深色模式描述过期');
 
+// 许可证：保留所有权利
+ok(existsSync(join(root, 'LICENSE')) && read('LICENSE').includes('保留所有权利') &&
+  read('LICENSE').includes('All rights reserved.') && !read('LICENSE').includes('MIT License') &&
+  JSON.parse(read('package.json')).license === 'UNLICENSED' &&
+  JSON.parse(read('package.json')).private === true &&
+  read('README.md').includes('[LICENSE](LICENSE)') && !read('README.md').includes('待站长决定'),
+  '许可证文件或 package.json/README 的许可口径不一致');
+
 if (fails.length) {
   console.error('自检失败：');
   for (const f of fails) console.error(' - ' + f);

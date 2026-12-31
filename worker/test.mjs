@@ -3963,6 +3963,18 @@ async function testRound26RoamConsistencyAndHardening() {
     !I18N_DYNAMIC_PREFIXES.some(p => k.startsWith(p)) && !I18N_ALLOWLIST.includes(k));
   ok(stray.length === 0, '存在未引用且未登记的 i18n 键：' + stray.join(', '));
   ok(I18N_ALLOWLIST.every(k => keys.includes(k)), 'i18n 白名单里的键应仍在字典中');
+
+  // 12) 许可证：保留所有权利，且 package.json 与 README 口径一致
+  const licSrc = readFileSync(new URL('../LICENSE', import.meta.url), 'utf8');
+  ok(licSrc.includes('保留所有权利') && licSrc.includes('All rights reserved.') &&
+    licSrc.includes('Copyright (c) 2026 caducou') && !licSrc.includes('MIT License') &&
+    !licSrc.includes('Apache License'), 'LICENSE 应为保留所有权利声明而非开源许可');
+  const pkgSrc = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+  ok(pkgSrc.private === true && pkgSrc.license === 'UNLICENSED', 'package.json 应保持 private 且 license 为 UNLICENSED');
+  const readmeSrc = readFileSync(new URL('../README.md', import.meta.url), 'utf8');
+  ok(readmeSrc.includes('[LICENSE](LICENSE)') && readmeSrc.includes('保留所有权利') &&
+    readmeSrc.includes('"license": "UNLICENSED"') && !readmeSrc.includes('待站长决定'),
+    'README 应说明源码保留所有权利且不再写待定');
 }
 
 /* ---------- 跑 ---------- */

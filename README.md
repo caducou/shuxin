@@ -64,7 +64,7 @@ TURNSTILE_SECRET=1x0000000000000000000000000000000AA
 npm ci                                           # 按 package-lock.json 安装
 npx wrangler dev --port 8787 --ip 127.0.0.1      # 主 Worker：http://127.0.0.1:8787，KV/DO 用本地模拟
 curl http://127.0.0.1:8787/api/health            # 健康检查：{ ok, version, kv, counters, time }
-npm test                                         # Worker 单测（内存 KV + FakeCounters；当前 1168 条断言，以实跑为准）
+npm test                                         # Worker 单测（内存 KV + FakeCounters；当前 1171 条断言，以实跑为准）
 npm run check                                    # 发版自检：版本号一致、关键文件、主题/文案清单、PWA、SW、安全头、Wrangler 配置
 npm run lint                                     # ESLint 9（Worker、public/js、SW、E2E 与配置）
 npm run test:e2e                                 # Playwright E2E（自动拉起本地服务，见下）
@@ -529,7 +529,7 @@ Workers 运行时 WebCrypto 的 PBKDF2 迭代上限是 **10 万次**（超过会
 - 创建/打开限流由 Durable Object 原子计数，只挡基础脚本；公开传播后在 Cloudflare 侧叠加 WAF 速率规则作为第二道防线。
 - 导出最多 1000 条且一次扫描最多 50 页索引，更大量级需要分批筛选导出或迁移 D1。
 - Durable Object 计数是强一致的，但后台列表/导出读的是 KV 镜像，极端情况下可能短暂滞后；页面与隐私说明均按“以原子计数为准、镜像可能延迟”的措辞披露。
-- 仓库尚未添加 `LICENSE` 文件，`package.json` 为 `private: true`：公开源码不等于允许复用，采用 MIT、Apache-2.0 还是保留所有权利待站长决定。
+- 源码采用「保留所有权利」声明（见 [LICENSE](LICENSE)），`package.json` 标为 `private: true` 与 `"license": "UNLICENSED"`：可以浏览源码、提交 issue 或 pull request，但复制、修改、再分发或商业使用须事先取得作者书面许可；通过线上站点正常写信、读信与分享不受影响。
 - 漫游公开信的举报只做计数与管理员事后删除，不提供写信人申诉通道；公开信内容展示给所有进入漫游空间的人，请不要写个人信息。
 
 ## 版本历史

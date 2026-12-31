@@ -1,6 +1,7 @@
 {
   "name": "shuxin",
   "private": true,
+  "license": "UNLICENSED",
   "version": "1.0.0",
   "description": "见信如树 — 写一封信，种成一棵树，把短链接寄出去",
   "scripts": {

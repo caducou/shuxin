@@ -10,8 +10,9 @@
 - **单棵漫游树分享页**：新增 `GET /roam/l/:id`，从 KV 元数据在服务端注入 `title` / `description` / `og:*` / `twitter:*` / `canonical` 并用 `meta refresh` 回跳 `/roam?planted=<id>`，无记录返回 404；读信弹窗新增「复制这棵树的链接」按钮，种树响应带 `shareUrl`。
 - **缓存与安全头**：`/roam`、`/roam/write`、`/privacy` 改为 `public, max-age=300, s-maxage=3600, stale-while-revalidate=86400`；`/roam/l/:id` 同款边缘缓存（404 `no-store`）；`_headers` 补 `/roam.css`（1 年 immutable）、`/icon-*.png`（30 天）、`/sitemap.xml`（1 小时）；`/api/*` 与后台/405 响应补 `X-Frame-Options`、`Referrer-Policy`、`Permissions-Policy`。
 - **i18n 白名单**：删除 11 个确认未使用的中文键（`common.*`、`share.share_text`、`gen.fail.*`、`toast.copied/copy_failed`），新增 `worker/i18n-allowlist.mjs` 登记静态 HTML 镜像键与动态前缀，单测扫描字典与 `t()` 引用，未登记未使用键会失败。
+- **许可证**：新增根目录 `LICENSE`（保留所有权利 / All Rights Reserved，中英双语），`package.json` 增加 `"license": "UNLICENSED"` 并保留 `private: true`；README「已知取舍」说明公开源码不等于允许复用。
 - **代码与文档修正**：`fitText` 去掉 4px 容差，300 码点（含 emoji）保留在纸面内；`readLetter` 注释更正为限次信 GET 交付时原子消费；README 按「快速体验 → 本地开发 → 环境变量 → 目录结构 → 部署发布 → 功能架构 → 隐私与后台 → 已知取舍 → 版本历史」重排，历史轮次迁入本文件；修正旧 GitHub Pages 地址（已 404 下线）、本地端口（Worker 8787 / Turnstile mock 8788 / Turnstile Worker 8789）、`GET /api/letters/:id` 计数口径与 E2E 条数不写死的约定。
-- **版本与校验**：`?v=74`、`shuxin-v59`、`APP_VERSION=74`；`worker/test.mjs` 新增第二十六轮断言（共 1168 条），`worker/check.mjs` 同步关键检查；Playwright 全量通过并更新两端深色隐私页视觉基线。
+- **版本与校验**：`?v=74`、`shuxin-v59`、`APP_VERSION=74`；`worker/test.mjs` 新增第二十六轮断言（共 1171 条），`worker/check.mjs` 同步关键检查；Playwright 全量通过并更新两端深色隐私页视觉基线。
 
 ## 第十轮：审查清单修复
 

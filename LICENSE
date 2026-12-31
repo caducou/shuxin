@@ -1,0 +1,32 @@
+Copyright (c) 2026 caducou
+保留所有权利 / All rights reserved.
+
+本仓库中的源代码、静态资源、字体、图像、界面文案与文档（下称“本作品”）的著作权归作者所有，受《中华人民共和国著作权法》及适用的国际著作权条约保护。
+
+未经作者事先书面许可，任何人不得以任何方式复制、修改、翻译、改编、汇编、分发、出版、出租、出借、再许可、出售本作品或其衍生作品，也不得将本作品的全部或任何部分用于商业用途，或部署、嵌入到其他网站、服务或产品中。
+
+以下情形不视为授权：
+1. 通过 https://caducous.indevs.in 公开访问站点，按正常使用方式撰写、查看和分享信件，仅属于作者允许的线上服务使用，不构成对复制、再分发源码的许可；
+2. 浏览本仓库以了解实现，或为提交 issue / pull request 作必要引用，不授予任何使用许可；
+3. 法律明确规定不可排除的合理使用（如个人学习研究中的少量引用）仍受法律保护。
+
+本作品按“现状”提供，不附带任何明示或默示的保证，包括但不限于适销性、特定用途适用性与不侵权的保证。在任何情况下，作者均不对因使用或无法使用本作品而产生的任何直接、间接、偶然、特殊、惩罚性或后果性损害承担责任。
+
+如需获得复制、修改、分发或商业使用授权，请先联系作者。
+
+---
+
+All rights reserved.
+
+The source code, static assets, fonts, images, interface copy, and documentation in this repository (the "Work") are the copyrighted property of the copyright holder and are protected by the Copyright Law of the People's Republic of China and applicable international copyright treaties.
+
+No part of the Work may be reproduced, modified, translated, adapted, compiled, distributed, published, rented, lent, sublicensed, sold, or otherwise used in any form or by any means, nor may the Work or any part of it be used for commercial purposes or deployed, embedded, or incorporated into any other website, service, or product, without the prior written permission of the copyright holder.
+
+The following do not constitute a license:
+1. Public access to https://caducous.indevs.in to write, read, and share letters through the normal user interface is use of the hosted service only and does not grant any right to copy or redistribute the source code;
+2. Viewing this repository to understand the implementation, or quoting it as necessary to file an issue or pull request, grants no license to use the Work;
+3. Statutory fair use that cannot be excluded by law (such as limited quotation for personal study and research) remains protected by law.
+
+THE WORK IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE, AND NONINFRINGEMENT. IN NO EVENT SHALL THE COPYRIGHT HOLDER BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES ARISING FROM THE USE OR INABILITY TO USE THE WORK.
+
+To obtain permission to reproduce, modify, distribute, or commercially use the Work, please contact the author first.
