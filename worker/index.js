@@ -28,7 +28,7 @@ const EXPORT_MAX = 1000;         // 一次最多导出多少封
 const ADMIN_EXPORT_COOLDOWN = 30; // 同一后台会话两次导出最短间隔（秒）
 const ADMIN_BATCH_COOLDOWN = 5;   // 同一后台会话两次批量操作最短间隔（秒）
 const HSTS = 'max-age=31536000; includeSubDomains';
-const APP_VERSION = '81'; // 与 public/index.html 的 ?v= 保持一致，/api/health 与发版冒烟用
+const APP_VERSION = '82'; // 与 public/index.html 的 ?v= 保持一致，/api/health 与发版冒烟用
 
 // 启动脚本已移到 js/boot.js，公开页不再需要 script-src 'unsafe-inline'
 const PUBLIC_CSP =
@@ -1642,6 +1642,7 @@ const ROAM_GLOBAL_DAILY_LIMIT = 100; // 全站每天最多新种 100 棵，防�
 const ROAM_REPORT_LIMIT = 10;    // 同一 IP 每小时最多举报 10 次
 const ROAM_TTL = 180 * 86400;    // 公开信保留 180 天，到期自动清理
 const ROAM_LIST_LIMIT = 60;      // 漫游页一次最多带回最新 60 封公开信
+const ROAM_CURSOR_LIMIT = 20;    // 翻看更早的信时每页最多返回 20 封
 const ROAM_MINE_LIMIT = 50;      // 「我种过的树」按本机凭证一次最多回查 50 棵
 const ROAM_SCAN_PAGES = 3;       // 索引缺失时最多回退扫描的页数（每页 200 键）
 const ROAM_SCAN_PAGE_SIZE = 200;
@@ -1745,6 +1746,38 @@ async function listRoamLetters(env, limit = ROAM_LIST_LIMIT, { reports = false }
     cursor = r.cursor;
   }
   return out;
+}
+
+/* 公开列表分页：按 KV 键顺序（反转时间戳，最新在前）向后翻。
+   startCursor 为空时从最新开始；返回 { letters, nextCursor }，
+   nextCursor 为 null 表示已到尽头。游标原样来自 KV list，不自行拼接偏移。 */
+async function listRoamLettersPage(env, limit, startCursor) {
+  const out = [];
+  let cursorIn = startCursor;
+  let nextCursor = null;
+  for (let page = 0; page < 12 && out.length < limit; page++) {
+    const want = Math.max(1, limit - out.length);
+    const r = await env.LETTERS.list({ prefix: ROAM_PREFIX, limit: want, cursor: cursorIn });
+    const keys = (r && r.keys) || [];
+    const rows = await mapLimit(keys, 8, async k => {
+      try {
+        const raw = await env.LETTERS.get(k.name);
+        if (!raw) return null;
+        const d = JSON.parse(raw);
+        if (!d || typeof d.body !== 'string' || !d.body.trim()) return null;
+        return roamPublicFields(d, k.name);
+      } catch { return null; /* 坏记录跳过，不拖垮列表 */ }
+    });
+    for (const rec of rows) {
+      if (rec && out.length < limit) out.push(rec);
+    }
+    if (!r || r.list_complete || !r.cursor) { nextCursor = null; break; }
+    nextCursor = r.cursor;
+    if (out.length >= limit) break;
+    cursorIn = r.cursor;
+  }
+  if (out.length < limit) nextCursor = null;
+  return { letters: out, nextCursor };
 }
 
 /* 按 id 找一条公开信：先查 roamid:<id> 索引（O(1)），索引缺失（v73 前历史记录或写入失败）
@@ -1964,8 +1997,22 @@ async function roamLettersList(env, url) {
     }
     return json({ letters, missing, pending }, 200, { 'cache-control': 'no-store' });
   }
-  const letters = (await listRoamLetters(env)).map(({ _key, _deleteHash, ...rest }) => rest);
-  return json({ letters }, 200, { 'cache-control': 'public, max-age=30' });
+  const cursorRaw = url && url.searchParams.get('cursor');
+  if (cursorRaw) {
+    // 翻看更早的信：游标来自上一页响应的 nextCursor，非法游标返回 400 而不是悄悄回到第一页
+    if (!/^[A-Za-z0-9+/_=-]{1,512}$/.test(cursorRaw)) {
+      return json({ error: 'bad_cursor' }, 400, { 'cache-control': 'no-store' });
+    }
+    const limitRaw = Number(url.searchParams.get('limit'));
+    const limit = Math.min(ROAM_CURSOR_LIMIT,
+      Math.max(1, Number.isFinite(limitRaw) && limitRaw > 0 ? Math.floor(limitRaw) : ROAM_CURSOR_LIMIT));
+    let page;
+    try { page = await listRoamLettersPage(env, limit, cursorRaw); }
+    catch { return json({ error: 'bad_cursor' }, 400, { 'cache-control': 'no-store' }); }
+    return json({ letters: page.letters, nextCursor: page.nextCursor }, 200, { 'cache-control': 'no-store' });
+  }
+  const page = await listRoamLettersPage(env, ROAM_LIST_LIMIT, undefined);
+  return json({ letters: page.letters, nextCursor: page.nextCursor }, 200, { 'cache-control': 'public, max-age=30' });
 }
 async function createRoamLetter(req, env, ctx) {
   const fail = (code, status = 400, extra = {}) => {
@@ -4543,7 +4590,7 @@ function managePage(_id) {
   <button class="ghost" id="back">回到首页</button>
   <p class="msg" id="msg" role="status"></p>
 </div>
-<script src="/js/manage.js?v=81"></script>
+<script src="/js/manage.js?v=82"></script>
 </body></html>`;
   return new Response(html, {
     headers: {

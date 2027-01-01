@@ -45,7 +45,9 @@ export default defineConfig({
       timeout: 15000,
     },
     {
-      command: `npx wrangler dev --port 8787 --ip 127.0.0.1${persistFlag('main')}`,
+      // 本地测试放开漫游发帖限流（生产默认每 IP 每小时 5 棵 / 全站每日 100 棵），
+      // 便于同一 IP 的 E2E 连续造几十封信验证分页与搜索；只影响本地测试实例
+      command: `npx wrangler dev --port 8787 --ip 127.0.0.1${persistFlag('main')} --var ROAM_RATE_LIMIT:200 --var ROAM_GLOBAL_DAILY_LIMIT:1000`,
       url: 'http://127.0.0.1:8787/api/health',
       reuseExistingServer: !process.env.CI,
       timeout: 90000,

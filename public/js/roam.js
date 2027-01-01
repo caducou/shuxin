@@ -12,9 +12,9 @@
 import {
   clamp, rng, TREE_PALETTES,
   leafShade, leafDir, leafSize, leafCap, drawLeaf, drawLeafCap,
-} from './tree.js?v=81';
-import { t } from './i18n.js?v=81';
-import { createTelemetry } from './telemetry.js?v=81';
+} from './tree.js?v=82';
+import { t } from './i18n.js?v=82';
+import { createTelemetry } from './telemetry.js?v=82';
 const { reportClientError } = createTelemetry({ toast: () => {} });
 
 const OWN_KEY = 'shuxin-roam-own';
@@ -52,6 +52,7 @@ function mapLetter(l) {
     from: String(l.from || '种树的人').slice(0, 14),
     body: String(l.body).slice(0, 300),
     theme: THEME_IDS.includes(l.theme) ? l.theme : 'leaves',
+    createdAt: Number(l.createdAt) || 0,
     public: true,
   };
 }
@@ -79,6 +80,7 @@ async function fetchLetterById(id) {
 async function loadLetters() {
   let userLetters = [];
   let failed = false;
+  let nextCursor = null;
   try {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 3500);
@@ -88,6 +90,7 @@ async function loadLetters() {
     if (res.ok) {
       const data = await res.json().catch(() => null);
       const list = data && Array.isArray(data.letters) ? data.letters : [];
+      if (data && typeof data.nextCursor === 'string' && data.nextCursor) nextCursor = data.nextCursor;
       userLetters = list.filter(l => l && typeof l.body === 'string' && l.body.trim())
         .map(mapLetter);
     }
@@ -112,8 +115,11 @@ async function loadLetters() {
     return {
       letters: SAMPLE_LETTERS, sample: true, failed,
       plantedId, plantedFound: false, plantedSettled, fromShare,
+      browseLetters: [], nextCursor: null,
     };
   }
+  // 浏览弹窗用完整的最新 60 封（场景里只摆前 36 棵，但更早的仍可翻看/搜索/读整封）
+  const allUserLetters = userLetters.slice();
   userLetters.sort((a, b) => (b.id === plantedId) - (a.id === plantedId));
   userLetters = userLetters.slice(0, 36);
   const merged = [];
@@ -126,7 +132,10 @@ async function loadLetters() {
     const idx = merged.findIndex(l => l.id === plantedId);
     if (idx > 0) merged.unshift(merged.splice(idx, 1)[0]);
   }
-  return { letters: merged, sample: false, plantedId, plantedFound, plantedSettled, fromShare, failed };
+  return {
+    letters: merged, sample: false, plantedId, plantedFound, plantedSettled, fromShare, failed,
+    browseLetters: allUserLetters, nextCursor,
+  };
 }
 
 /* ---------- 树精灵：与首页树冠同一套叶片绘制 ---------- */
@@ -558,6 +567,7 @@ function draw(t, dt) {
 /* ---------- 读信 ---------- */
 let letterSeq = [];      // 当前可读信件序列（供读屏列表）
 let letterIndex = -1;
+let currentLetter = null; // 当前弹窗里的那封信（可能来自浏览列表，不在场景里）
 
 function ownTokens() {
   try {
@@ -596,10 +606,9 @@ function reportedIds() {
   catch { return []; }
 }
 
-function showLetterAt(index) {
-  if (!letterSeq.length) return;
-  letterIndex = (index + letterSeq.length) % letterSeq.length;
-  const l = letterSeq[letterIndex];
+function showLetter(l) {
+  if (!l) return;
+  currentLetter = l;
   document.getElementById('letterTheme').textContent =
     '挂在' + (THEME_NAMES[l.theme] || '绿叶') + '树上的信' + (l.public ? ' · 路人公开信' : ' · 站长的话');
   document.getElementById('letterTo').textContent = '亲爱的' + l.to + '，';
@@ -618,17 +627,23 @@ function showLetterAt(index) {
   deleteBtn.hidden = !(l.public && l.id && ownTokens()[l.id]);
   if (!dialog.open) dialog.showModal();
 }
+function showLetterAt(index) {
+  if (!letterSeq.length) return;
+  letterIndex = (index % letterSeq.length + letterSeq.length) % letterSeq.length;
+  showLetter(letterSeq[letterIndex]);
+}
 function openLetter(tree) {
   const l = tree.letter;
   if (!l) return;
   const idx = letterSeq.indexOf(l);
-  showLetterAt(idx >= 0 ? idx : 0);
+  if (idx >= 0) showLetterAt(idx);
+  else showLetter(l);
   document.getElementById('letterClose').focus();
 }
 document.getElementById('letterClose').addEventListener('click', () => dialog.close());
 const letterShareBtn = document.getElementById('letterShare');
 if (letterShareBtn) letterShareBtn.addEventListener('click', async e => {
-  const l = letterSeq[letterIndex];
+  const l = currentLetter;
   if (!l || !l.id) return;
   const btn = e.currentTarget;
   const feedback = document.getElementById('letterFeedback');
@@ -648,7 +663,7 @@ if (letterShareBtn) letterShareBtn.addEventListener('click', async e => {
   btn.blur();
 });
 document.getElementById('letterReport').addEventListener('click', async e => {
-  const l = letterSeq[letterIndex];
+  const l = currentLetter;
   if (!l || !l.id) return;
   const btn = e.currentTarget;
   const feedback = document.getElementById('letterFeedback');
@@ -668,7 +683,7 @@ document.getElementById('letterReport').addEventListener('click', async e => {
   }
 });
 document.getElementById('letterDelete').addEventListener('click', async e => {
-  const l = letterSeq[letterIndex];
+  const l = currentLetter;
   if (!l || !l.id) return;
   if (!window.confirm('确定删掉你种的这棵树吗？删掉后这封公开信立即从路上消失，无法恢复。')) return;
   const btn = e.currentTarget;
@@ -681,13 +696,16 @@ document.getElementById('letterDelete').addEventListener('click', async e => {
       body: JSON.stringify({ deleteToken: ownTokens()[l.id] }),
     });
     if (!res.ok) throw new Error('delete failed');
+    const wasInSeq = letterSeq.includes(l);
     dropOwnToken(l.id);
     letterSeq = letterSeq.filter(x => x !== l);
+    browseLetters = browseLetters.filter(x => x.id !== l.id);
+    if (browseDialog && browseDialog.open) renderBrowse();
     for (const t of trees) if (t.letter === l) t.letter = null;
     buildLetterList();
     feedback.textContent = '已经删掉了，这棵树从路上消失了。';
     btn.hidden = true;
-    if (letterSeq.length) showLetterAt(letterIndex);
+    if (wasInSeq && letterSeq.length) showLetterAt(letterIndex);
     else dialog.close();
   } catch {
     btn.disabled = false;
@@ -869,6 +887,126 @@ if (mineDialog) mineDialog.addEventListener('click', e => {
   if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) mineDialog.close();
 });
 
+/* ---------- 路边的信：浏览 / 搜索 / 加载更早 ---------- */
+let browseLetters = [];
+let browseCursor = null;
+const browseBtn = document.getElementById('browseBtn');
+const browseDialog = document.getElementById('browseDialog');
+const browseSearch = document.getElementById('browseSearch');
+const browseList = document.getElementById('browseList');
+const browseEmpty = document.getElementById('browseEmpty');
+const browseMore = document.getElementById('browseMore');
+const browseFeedback = document.getElementById('browseFeedback');
+const browseCount = document.getElementById('browseCount');
+const browseClose = document.getElementById('browseClose');
+
+function renderBrowse() {
+  const q = (browseSearch.value || '').trim();
+  const needle = q.toLowerCase();
+  const list = needle
+    ? browseLetters.filter(l => (l.to + '\n' + l.from + '\n' + l.body).toLowerCase().includes(needle))
+    : browseLetters;
+  const total = browseLetters.length;
+  browseCount.textContent = '已加载 ' + total + ' 封' +
+    (browseCursor ? ' · 还有更早的信' : (total ? ' · 已到路的尽头' : ''));
+  if (needle) browseEmpty.textContent = list.length ? '找到 ' + list.length + ' 封' : '没有找到匹配的信，换个词试试。';
+  else browseEmpty.textContent = total ? '' : '路上还没有公开信，你可以种下第一棵。';
+  browseMore.hidden = !browseCursor;
+  browseList.textContent = '';
+  for (const l of list) {
+    const item = document.createElement('article');
+    item.className = 'mine-item';
+    item.dataset.id = l.id;
+    const meta = document.createElement('p');
+    meta.className = 'mine-meta';
+    const date = mineDate(l.createdAt);
+    meta.textContent = '写给 ' + (l.to || '路过的人') + ' · ' + (l.from || '种树的人') + (date ? ' · ' + date : '');
+    const body = document.createElement('p');
+    body.className = 'mine-body';
+    const flat = Array.from(l.body.replace(/\s+/g, ' ').trim());
+    body.textContent = flat.slice(0, 64).join('') + (flat.length > 64 ? '…' : '');
+    const ops = document.createElement('div');
+    ops.className = 'mine-ops';
+    const read = document.createElement('button');
+    read.type = 'button';
+    read.className = 'mine-op';
+    read.textContent = '读整封';
+    read.addEventListener('click', () => {
+      if (browseDialog.open) browseDialog.close();
+      showLetter(l);
+      document.getElementById('letterClose').focus();
+    });
+    ops.appendChild(read);
+    const tree = trees.find(t => t.letter && t.letter.id === l.id);
+    if (tree) {
+      const go = document.createElement('button');
+      go.type = 'button';
+      go.className = 'mine-op';
+      go.textContent = '去树旁';
+      go.addEventListener('click', () => {
+        if (browseDialog.open) browseDialog.close();
+        goToTree(tree);
+      });
+      ops.appendChild(go);
+    }
+    item.append(meta, body, ops);
+    browseList.appendChild(item);
+  }
+}
+function openBrowse() {
+  if (dialog.open) dialog.close();
+  if (mineDialog && mineDialog.open) mineDialog.close();
+  browseSearch.value = '';
+  browseFeedback.textContent = '';
+  renderBrowse();
+  if (!browseDialog.open) browseDialog.showModal();
+  const fine = typeof matchMedia === 'function' && matchMedia('(pointer: fine)').matches;
+  if (fine) browseSearch.focus();
+  else document.getElementById('browseClose').focus();
+}
+if (browseBtn) browseBtn.addEventListener('click', openBrowse);
+if (browseClose) browseClose.addEventListener('click', () => browseDialog.close());
+if (browseDialog) browseDialog.addEventListener('click', e => {
+  const r = browseDialog.getBoundingClientRect();
+  if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) browseDialog.close();
+});
+if (browseSearch) browseSearch.addEventListener('input', renderBrowse);
+if (browseMore) browseMore.addEventListener('click', async () => {
+  if (!browseCursor || browseMore.disabled) return;
+  browseMore.disabled = true;
+  browseFeedback.textContent = '正在翻更早的信…';
+  try {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 8000);
+    let res;
+    try {
+      res = await fetch('/api/roam/letters?limit=20&cursor=' + encodeURIComponent(browseCursor), {
+        cache: 'no-store', signal: ctrl.signal,
+      });
+    } finally { clearTimeout(timer); }
+    if (!res.ok) throw new Error('browse failed');
+    const data = await res.json().catch(() => null);
+    if (!data || !Array.isArray(data.letters)) throw new Error('browse bad');
+    const have = new Set(browseLetters.map(l => l.id));
+    for (const raw of data.letters) {
+      if (!raw || typeof raw.body !== 'string' || !raw.body.trim()) continue;
+      const l = mapLetter(raw);
+      if (!l.id || have.has(l.id)) continue;
+      have.add(l.id);
+      browseLetters.push(l);
+    }
+    // eslint-disable-next-line require-atomic-updates -- 翻页请求单飞，按钮在请求期间禁用，游标只由本次响应推进
+    browseCursor = typeof data.nextCursor === 'string' && data.nextCursor ? data.nextCursor : null;
+    browseFeedback.textContent = '';
+  } catch {
+    browseFeedback.textContent = '没翻出来，网络或服务出了点问题，稍后再试。';
+  } finally {
+    // eslint-disable-next-line require-atomic-updates -- 与上面的单飞标记配对，请求结束后恢复按钮
+    browseMore.disabled = false;
+    renderBrowse();
+  }
+});
+
 function pickTree(px, py) {
   let best = null, bestScore = Infinity;
   for (const tree of trees) {
@@ -905,7 +1043,7 @@ const KEYMAP = {
   KeyQ: 'turnLeft', KeyE: 'turnRight',
 };
 window.addEventListener('keydown', e => {
-  if (dialog.open || (mineDialog && mineDialog.open)) return;
+  if (dialog.open || document.querySelector('dialog[open]')) return;
   if (e.code === 'Enter' && document.activeElement === canvas) {
     let nearest = null, nd = Infinity;
     for (const tree of trees) {
@@ -1025,7 +1163,11 @@ async function boot() {
   const loadingNote = document.getElementById('dataNote');
   loadingNote.textContent = t('roam.loading');
   loadingNote.hidden = false;
-  const { letters, plantedId, plantedFound, plantedSettled, fromShare, failed } = await loadLetters();
+  const bootData = await loadLetters();
+  const { letters, plantedId, plantedFound, plantedSettled, fromShare, failed } = bootData;
+  browseLetters = Array.isArray(bootData.browseLetters) ? bootData.browseLetters : [];
+  browseCursor = typeof bootData.nextCursor === 'string' && bootData.nextCursor ? bootData.nextCursor : null;
+  if (browseDialog && browseDialog.open) renderBrowse();
   if (failed) reportClientError('roam_load_failed');
   buildWorld(letters);
   letterSeq = letters;

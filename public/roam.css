@@ -1,7 +1,7 @@
 /* 见信如树 — 信的漫游空间 */
 @font-face{
   font-family:"Fusion Pixel";
-  src:url("fonts/fusion-pixel-12-hans.woff2?v=81") format("woff2");
+  src:url("fonts/fusion-pixel-12-hans.woff2?v=82") format("woff2");
   font-display:swap;
 }
 :root{
@@ -229,6 +229,23 @@ body.write-page{overflow:auto;-webkit-user-select:auto;user-select:auto;
 .letter-report[disabled]{opacity:.5;text-decoration:none}
 .letter-feedback{margin-top:8px;text-align:center;font-size:11px;color:var(--ink-soft);min-height:1em}
 
+/* ---------- 路边的信：浏览 / 搜索 / 加载更早 ---------- */
+.hud-browse{position:absolute;z-index:5;left:max(12px,env(safe-area-inset-left));
+  top:calc(max(10px,env(safe-area-inset-top)) + 46px)}
+.browse-dialog{width:min(460px,calc(100vw - 28px));max-height:84vh;overflow:auto}
+.browse-search{width:100%;font:inherit;font-size:13px;color:var(--ink);background:rgba(255,255,255,.9);
+  border:1px solid rgba(47,74,44,.25);border-radius:10px;padding:10px 12px;margin-bottom:12px}
+.browse-search::placeholder{color:rgba(38,40,44,.42)}
+.browse-search:focus{outline:2px solid rgba(47,74,44,.55);outline-offset:1px}
+.browse-list{display:flex;flex-direction:column;gap:10px}
+.browse-list:empty{display:none}
+.browse-more-wrap{display:flex;justify-content:center;margin-top:12px}
+.browse-more-wrap:has(.browse-more[hidden]){display:none}
+.browse-more{min-height:36px;padding:0 16px;border-radius:18px;font-size:12px;
+  background:rgba(47,74,44,.08);box-shadow:inset 0 0 0 1px rgba(47,74,44,.18)}
+.browse-more:hover{background:rgba(47,74,44,.14)}
+.browse-more[disabled]{opacity:.55;cursor:default}
+
 /* ---------- 我种过的树 ---------- */
 .mine-dialog{width:min(440px,calc(100vw - 28px));max-height:84vh;overflow:auto}
 .mine-list{display:flex;flex-direction:column;gap:12px}
@@ -250,4 +267,8 @@ body.write-page{overflow:auto;-webkit-user-select:auto;user-select:auto;
 @media (prefers-color-scheme:dark){
   .letter-list:focus-within{background:rgba(34,40,34,.95);color:#eae8e3}
   .letter-list button{border-bottom-color:rgba(255,255,255,.12)}
+  .browse-search{background:rgba(34,40,34,.9);color:#eae8e3;border-color:rgba(255,255,255,.18)}
+  .browse-search::placeholder{color:rgba(234,232,227,.45)}
+  .browse-more{background:rgba(255,255,255,.09);box-shadow:inset 0 0 0 1px rgba(255,255,255,.16)}
+  .browse-more:hover{background:rgba(255,255,255,.16)}
 }

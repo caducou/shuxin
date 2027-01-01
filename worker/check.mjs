@@ -482,12 +482,12 @@ ok(admin13.includes('id="healthCard"') && admin13.includes('id="healthRefresh"')
   '后台缺少运行健康视图或 Turnstile 未启用提示');
 ok(html.includes('id="shareRisk"') && html.includes('id="updateBar"') && html.includes('id="updateBtn"') &&
   !html.includes('js/tree.js?v=') && app.includes('function ensureFx') &&
-  app.includes("import('./tree.js?v=81')") && app.includes('function scheduleTreeLoad'),
+  app.includes("import('./tree.js?v=82')") && app.includes('function scheduleTreeLoad'),
   '首页缺少分享前提示/更新条，或 tree.js 未改为按需加载');
 ok(app.includes('站长寄语本地轮播') && app.includes('flushTelemetry') &&
   app.includes("fetch('/api/telemetry'") && app.includes('updatefound') && app.includes('unlock_failed') &&
   app.includes('font_failed') && app.includes('long_link_fallback'), '前端缺少遥测/更新检测');
-ok(read('public/sw.js').includes('shuxin-v66') && read('public/sw.js').includes('OFFLINE_HTML') &&
+ok(read('public/sw.js').includes('shuxin-v67') && read('public/sw.js').includes('OFFLINE_HTML') &&
   read('public/sw.js').includes("statusText: 'offline'"), 'Service Worker 缺少离线降级');
 ok(read('privacy.html').includes('短代码计数') && read('privacy.html').includes('sessionStorage'),
   '隐私说明缺少客户端上报口径');
@@ -651,6 +651,18 @@ ok(w33.includes("&from=share") && w33.includes('await mapLimit(chunk, 8,') &&
   read('public/js/i18n.js').includes("'roam.planted_gone'") &&
   read('CHANGELOG.md').includes('第三十三轮'),
   '旧树分享链接按 id 回查、漫游并发读取或 CHANGELOG 第三十三轮缺失');
+
+// 第三十四轮：漫游列表游标分页与「路边的信」浏览面板
+const w34 = read('worker/index.js');
+ok(w34.includes('async function listRoamLettersPage') && w34.includes("error: 'bad_cursor'") &&
+  w34.includes('nextCursor: page.nextCursor') &&
+  read('public/roam.html').includes('id="browseBtn"') &&
+  read('public/roam.html').includes('id="browseDialog"') &&
+  read('public/js/roam.js').includes('function renderBrowse') &&
+  read('public/js/roam.js').includes('/api/roam/letters?limit=20&cursor=') &&
+  existsSync(join(root, 'tests/e2e/roam-browse.spec.mjs')) &&
+  read('CHANGELOG.md').includes('第三十四轮'),
+  '漫游列表游标分页、「路边的信」面板或 CHANGELOG 第三十四轮缺失');
 
 if (fails.length) {
   console.error('自检失败：');
