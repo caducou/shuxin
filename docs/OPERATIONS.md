@@ -56,7 +56,7 @@ npx wrangler kv namespace create LETTERS
 
 ### 发版注意
 
-- `public/_headers` 给 `/js/*`、`/style.css`、`/roam.css`、`/fonts/*` 设了 `immutable` 长缓存，靠 URL 上的 `?v=` 换版本。**改前端必须同步改版本号**：`public/index.html` 里的 `style.css?v=` / `app.js?v=` / `boot.js?v=` / `boot-legacy.js?v=` 与 modulepreload，`public/js/app.js` 里 import 的 `art.js?v=` / `tree.js?v=`，以及 `worker/index.js` 里管理页引用的 `manage.js?v=`；`npm run check` 会检查这些版本号是否一致。**每次更新静态资源时同步提升 `public/sw.js` 的 `CACHE`（`shuxin-vN`）**（当前 `shuxin-v62`，对应前端 `?v=77`、`APP_VERSION=77`）。CI 的版本门禁（`worker/version-gate.mjs`）会比较基准提交：改了前端资源却没提升 `?v=` 与 `CACHE` 版本会直接失败。`PRECACHE` 只收首屏必需资源，脚本/样式带 `?v=` 严格匹配，不再预缓存非首屏的 `og.png`；逐项 `try/catch` 容错安装，单个资源失败不会让整份预缓存失效。
+- `public/_headers` 给 `/js/*`、`/style.css`、`/roam.css`、`/fonts/*` 设了 `immutable` 长缓存，靠 URL 上的 `?v=` 换版本。**改前端必须同步改版本号**：`public/index.html` 里的 `style.css?v=` / `app.js?v=` / `boot.js?v=` / `boot-legacy.js?v=` 与 modulepreload，`public/js/app.js` 里 import 的 `art.js?v=` / `tree.js?v=`，以及 `worker/index.js` 里管理页引用的 `manage.js?v=`；`npm run check` 会检查这些版本号是否一致。**每次更新静态资源时同步提升 `public/sw.js` 的 `CACHE`（`shuxin-vN`）**（当前 `shuxin-v63`，对应前端 `?v=78`、`APP_VERSION=78`）。CI 的版本门禁（`worker/version-gate.mjs`）会比较基准提交：改了前端资源却没提升 `?v=` 与 `CACHE` 版本会直接失败。`PRECACHE` 只收首屏必需资源，脚本/样式带 `?v=` 严格匹配，不再预缓存非首屏的 `og.png`；逐项 `try/catch` 容错安装，单个资源失败不会让整份预缓存失效。
 - 发布新代码前确认线上 `ADMIN_PASSWORD_HASH` 已是 `pbkdf2-sha256$` 且迭代次数不超过 10 万（线上 Secret 已轮换为 10 万次 PBKDF2，原密码不变）；新代码已移除旧版无盐 SHA-256 兼容路径，未轮换就部署会锁死后台。
 - `wrangler.toml` 新增 `COUNTERS` Durable Object 绑定与 `new_sqlite_classes = ["Counters"]` 迁移（tag `v1`）；首次部署会自动创建迁移，旧 KV 数据无需搬迁，已有 `views:<id>` 会在该信第一次打开时作为 DO 计数基数继续累加。
 - 公开页面（首页、`/s/:id`、`/privacy`、`/m/:id`）都带限制型 CSP：`default-src 'self'`，脚本只允许同源、Cloudflare Web Analytics 信标与 Turnstile（`https://challenges.cloudflare.com`，同时放行 `connect-src` 与 `frame-src`；启动兜底和管理页脚本都已拆成独立文件，**不再保留 `script-src 'unsafe-inline'`**；后台页面用 nonce CSP），样式、连接、字体、`data:`/`blob:` 图片也限制在同源与 CF 信标；同时带 HSTS、`nosniff`、`Referrer-Policy: no-referrer` 与 `Cross-Origin-Opener-Policy: same-origin`（`_headers` 与 Worker 兜底响应都已补上）。
@@ -87,7 +87,7 @@ CLOUDFLARE_API_TOKEN=... CLOUDFLARE_ACCOUNT_ID=... KV_NAMESPACE_ID=... \
 - 发布后冒烟：`npm run smoke`（或 `node worker/smoke.mjs https://caducous.indevs.in`）检查健康接口、前端版本一致、首页/隐私页/入口脚本/SW 缓存版本。
 - 自动化：所有 workflow 都显式声明最小权限（普通 job 仅 `contents: read`，`preview.yml` 为评论另加 `pull-requests: write`）。
   - `.github/workflows/ci.yml`：push / PR 时跑 `npm run lint`（ESLint 9 flat config，覆盖 Worker、`public/js`、SW 与 E2E 脚本）、`npm test`、`npm run check`、版本门禁、`wrangler deploy --dry-run`，以及 Playwright E2E（`mobile-chromium` 390/360px + `desktop-chromium` 视觉基线，本地自动拉起 Turnstile mock 与两个 `wrangler dev`）。
-  - `.github/workflows/deploy.yml`：push 到 main（或手动）时用 `CLOUDFLARE_API_TOKEN` / `CLOUDFLARE_ACCOUNT_ID` 部署，部署前跑 lint 与单测/自检，部署后自动冒烟。
+  - `.github/workflows/deploy.yml`：push 到 main（或手动）时用 `CLOUDFLARE_API_TOKEN` / `CLOUDFLARE_ACCOUNT_ID` 部署，部署前跑 lint、单测、自检与版本门禁，部署后自动冒烟。
   - `.github/workflows/preview.yml`：PR 上 `wrangler versions upload --config wrangler.preview.toml --preview-alias ...` 上传不切流量的预览版本，`LETTERS` 绑定独立预览 KV `shuxin-letters-preview` 并注入 `PREVIEW_READONLY=1`；预览域（`*.workers.dev`）或 `PREVIEW_READONLY=1` 时所有非 GET/HEAD 的 `/api*`、`/admin/api*` 请求直接返回 `403 { "error": "preview_readonly" }` 和 `x-shuxin-preview: readonly`，预览页面不能创建/撤回/清理信件、写遥测或登录后台，不会污染生产 KV/DO；生产域 `caducous.indevs.in` 与本地 `localhost/127.0.0.1` 正常可写。
   - `.github/workflows/backup.yml`：每周日 UTC 03:17 自动备份生产 KV 并加密上传（见下节）。
   - `.github/workflows/monitor.yml`：每 30 分钟运行 `worker/monitor.mjs` 持续检查线上健康（见下节）。

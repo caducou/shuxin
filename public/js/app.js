@@ -1,9 +1,9 @@
-import { CARD, byId, paintCover, paintSwatch, paintPaper, pixelatePhoto } from './art.js?v=77';
-import { t } from './i18n.js?v=77';
-import { toast, pop, setStagger, replay } from './ui.js?v=77';
-import { createTelemetry } from './telemetry.js?v=77';
-import { createTurnstileVerifier } from './turnstile.js?v=77';
-import { makeQrSvg } from './qr.js?v=77';
+import { CARD, byId, paintCover, paintSwatch, paintPaper, pixelatePhoto } from './art.js?v=78';
+import { t } from './i18n.js?v=78';
+import { toast, pop, setStagger, replay } from './ui.js?v=78';
+import { createTelemetry } from './telemetry.js?v=78';
+import { createTurnstileVerifier } from './turnstile.js?v=78';
+import { makeQrSvg } from './qr.js?v=78';
 
 const $ = s => document.querySelector(s);
 const app = $('#app');
@@ -71,7 +71,7 @@ const fxQueue = [];
 function ensureFx() {
   if (fxReal) return Promise.resolve(fxReal);
   if (!fxLoading) {
-    fxLoading = import('./tree.js?v=77').then(mod => {
+    fxLoading = import('./tree.js?v=78').then(mod => {
       fxReal = new mod.Fx($('#fx'), $('#fx2'));
       const q = fxQueue.splice(0);
       for (const [name, args] of q) {

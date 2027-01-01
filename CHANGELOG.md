@@ -2,6 +2,14 @@
 
 项目按轮次与版次迭代；最新版本见仓库根目录 [README.md](README.md)。每条记录保留当时的变更内容、版本号（`?v=` / Service Worker 缓存名 `shuxin-vN` / `APP_VERSION`）与验证结果。
 
+## 第三十轮：日配额闹钟修复、DO 状态保留期、回查索引校验（v78）
+
+- **修复全站日配额失效**：v76 把日配额 DO 的 `hour` 固定为 `0` 后，`/create/reserve` 仍按 `(hour + 1) * 3600` 设闹钟，把闹钟时间算到 1970 年并立即触发，`alarm()` 随即删掉计数记录，导致线上 `ROAM_GLOBAL_DAILY_LIMIT` 实际失效。现在支持显式 `resetAt`（次日 UTC 0 点），计数记录携带重置时间并按它设闹钟与判断过期；`retry-after` 也统一按次日 UTC 0 点计算。
+- **DO 状态保留期清理**：举报 DO 状态写入 180 天 `expiresAt`（`/report` 传入 `retention: ROAM_TTL`），到期由闹钟清掉计数与同 IP 去重哈希；打开次数 DO 在 `/open` 记录到期时间（信件过期后再保留 30 天）并由闹钟清理，`/value` 计算结果为 0 时不再落盘空记录，避免预览/读取为每封信创建零值 DO 状态；`/purge` 与既有清理逻辑不变。
+- **回查索引校验**：`GET /api/roam/letters?ids=` 命中 `roamid:<id>` 时要求键尾与记录 `id` 都与请求一致，写坏的索引不再可能把别的公开信当成目标，而是回退扫描并修复索引。
+- **部署门禁**：`deploy.yml` 在部署前补跑版本门禁（`worker/version-gate.mjs`），与 CI 一致，避免未经前端版本号提升的提交绕过门禁直接部署。
+- **版本与校验**：`?v=78`、`shuxin-v63`、`APP_VERSION=78`；`worker/test.mjs` 让 `FakeCounters` 支持闹钟模拟并新增第三十轮断言（日配额闹钟不立即触发/计数不被清、过期闹钟清理、举报与打开次数保留期、`/value` 零值不落盘、回查索引 id 校验与修复，共 1241 条），`worker/check.mjs` 同步；Playwright 全量通过。
+
 ## 第二十九轮：cron 并发修复与悬空索引清理、E2E 独立临时状态目录（v77）
 
 - **cron 定时修复加固**：`repairRecentRoamIndexes` 对最近一页漫游信与 `roamid:` 索引的 KV 读取改为 16 并发分批；补建缺失/写坏索引后，再扫一页 `roamid:` 索引，确认主记录已不存在（过期/被删）或索引值非法时删除悬空索引，读取异常时跳过、不会因 KV 抖动误删有效索引；日志事件 `roam_index_repair` 新增 `cleaned`，只在有修复或清理时输出。

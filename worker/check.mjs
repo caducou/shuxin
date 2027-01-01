@@ -482,12 +482,12 @@ ok(admin13.includes('id="healthCard"') && admin13.includes('id="healthRefresh"')
   '后台缺少运行健康视图或 Turnstile 未启用提示');
 ok(html.includes('id="shareRisk"') && html.includes('id="updateBar"') && html.includes('id="updateBtn"') &&
   !html.includes('js/tree.js?v=') && app.includes('function ensureFx') &&
-  app.includes("import('./tree.js?v=77')") && app.includes('function scheduleTreeLoad'),
+  app.includes("import('./tree.js?v=78')") && app.includes('function scheduleTreeLoad'),
   '首页缺少分享前提示/更新条，或 tree.js 未改为按需加载');
 ok(app.includes('站长寄语本地轮播') && app.includes('flushTelemetry') &&
   app.includes("fetch('/api/telemetry'") && app.includes('updatefound') && app.includes('unlock_failed') &&
   app.includes('font_failed') && app.includes('long_link_fallback'), '前端缺少遥测/更新检测');
-ok(read('public/sw.js').includes('shuxin-v62') && read('public/sw.js').includes('OFFLINE_HTML') &&
+ok(read('public/sw.js').includes('shuxin-v63') && read('public/sw.js').includes('OFFLINE_HTML') &&
   read('public/sw.js').includes("statusText: 'offline'"), 'Service Worker 缺少离线降级');
 ok(read('privacy.html').includes('短代码计数') && read('privacy.html').includes('sessionStorage'),
   '隐私说明缺少客户端上报口径');
@@ -614,6 +614,16 @@ ok(read('playwright.config.mjs').includes('mkdtempSync') &&
   existsSync(join(root, 'tests/e2e/global-teardown.mjs')) &&
   read('CHANGELOG.md').includes('第二十九轮'),
   'E2E 临时状态目录或 CHANGELOG 第二十九轮缺失');
+
+// 第三十轮：DO 闹钟/保留期清理 / 回查索引校验 / 部署版本门禁
+const w30 = read('worker/index.js');
+ok(w30.includes('recReset !== resetAt') && w30.includes('resetAt: dayResetAt') &&
+  w30.includes('retention: ROAM_TTL') && w30.includes('expiresAt: meta.e ? Number(meta.e) + KEEP_AFTER_EXPIRY : 0') &&
+  w30.includes('if (pub.id === id)'),
+  'DO 闹钟/保留期清理或回查索引校验缺失');
+ok(read('.github/workflows/deploy.yml').includes('worker/version-gate.mjs') &&
+  read('CHANGELOG.md').includes('第三十轮'),
+  '部署工作流缺少版本门禁或 CHANGELOG 第三十轮缺失');
 
 if (fails.length) {
   console.error('自检失败：');

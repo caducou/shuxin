@@ -28,7 +28,7 @@ const EXPORT_MAX = 1000;         // 一次最多导出多少封
 const ADMIN_EXPORT_COOLDOWN = 30; // 同一后台会话两次导出最短间隔（秒）
 const ADMIN_BATCH_COOLDOWN = 5;   // 同一后台会话两次批量操作最短间隔（秒）
 const HSTS = 'max-age=31536000; includeSubDomains';
-const APP_VERSION = '77'; // 与 public/index.html 的 ?v= 保持一致，/api/health 与发版冒烟用
+const APP_VERSION = '78'; // 与 public/index.html 的 ?v= 保持一致，/api/health 与发版冒烟用
 
 // 启动脚本已移到 js/boot.js，公开页不再需要 script-src 'unsafe-inline'
 const PUBLIC_CSP =
@@ -132,9 +132,29 @@ export class Counters {
   async alarm() {
     try {
       const nowSec = Math.floor(Date.now() / 1000);
-      const rec = await this.state.storage.get('create');
-      if (rec && (Number(rec.hour) + 1) * 3600 <= nowSec) {
-        await this.state.storage.delete('create');
+      const storage = this.state.storage;
+      const reschedule = async exp => {
+        if (exp > nowSec && typeof storage.setAlarm === 'function') {
+          try { await storage.setAlarm(exp * 1000 + 60000); } catch { /* ignore */ }
+        }
+      };
+      const rec = await storage.get('create');
+      if (rec) {
+        const resetAt = Number(rec.resetAt) > 0 ? Number(rec.resetAt) : (Number(rec.hour) + 1) * 3600;
+        if (resetAt <= nowSec) await storage.delete('create');
+        else await reschedule(resetAt);
+      }
+      const views = await storage.get('views');
+      if (views) {
+        const exp = Number(views.expiresAt) || 0;
+        if (exp && exp <= nowSec) await storage.delete('views');
+        else await reschedule(exp);
+      }
+      const rep = await storage.get('report');
+      if (rep) {
+        const exp = Number(rep.expiresAt) || 0;
+        if (exp && exp <= nowSec) await storage.delete('report');
+        else await reschedule(exp);
       }
     } catch { /* ignore */ }
   }
@@ -151,19 +171,29 @@ export class Counters {
 
     if (url.pathname === '/create/reserve') {
       const hour = Number.isFinite(Number(body.hour)) ? Math.floor(Number(body.hour)) : Math.floor(nowSec / 3600);
+      // 可选 resetAt（Unix 秒）：按自然日计数的对象（roam-global:<day>）需要它来设定真正的重置时间；
+      // 不传时退回按小时窗口计算（(hour + 1) * 3600）
+      const resetRaw = Number(body.resetAt);
+      const resetAt = Number.isFinite(resetRaw) && resetRaw > nowSec
+        ? Math.floor(resetRaw)
+        : (hour + 1) * 3600;
       const limit = Math.max(1, Math.floor(Number(body.limit) || RATE_LIMIT));
       let rec = await storage.get('create');
-      if (!rec || Number(rec.hour) !== hour) rec = { hour, n: 0 };
+      const recReset = rec
+        ? (Number(rec.resetAt) > 0 ? Number(rec.resetAt) : (Number(rec.hour) + 1) * 3600)
+        : 0;
+      if (!rec || Number(rec.hour) !== hour || recReset !== resetAt) rec = { hour, n: 0, resetAt };
       const used = Math.max(0, Number(rec.n) || 0);
       if (used >= limit) {
-        return reply({ ok: false, used, limit, retryAfter: Math.max(1, (hour + 1) * 3600 - nowSec) });
+        return reply({ ok: false, used, limit, retryAfter: Math.max(1, resetAt - nowSec) });
       }
       rec.n = used + 1;
+      rec.resetAt = resetAt;
       await storage.put('create', rec);
-      // 下一个整点后自动清掉过期限额记录，DO storage 不会随着运行时间无限保留
+      // 到期后再等 60 秒清掉记录，DO storage 不会随运行时间无限保留
       try {
         if (typeof storage.setAlarm === 'function') {
-          await storage.setAlarm((hour + 1) * 3600 * 1000 + 60000);
+          await storage.setAlarm(resetAt * 1000 + 60000);
         }
       } catch { /* ignore */ }
       return reply({ ok: true, used: rec.n, limit });
@@ -222,7 +252,12 @@ export class Counters {
       const base = Math.max(0, Math.floor(Number(body.base) || 0));
       const rec = await storage.get('views');
       const views = Math.max(Number(rec && rec.v) || 0, base);
-      if (!rec || Number(rec.v) !== views) await storage.put('views', { v: views });
+      // 没记录且 views 为 0 时不落盘，避免仅预览/读取就为每封信创建一个空 DO 记录
+      if ((!rec && views > 0) || (rec && Number(rec.v) !== views)) {
+        const nextRec = { v: views };
+        if (rec && Number(rec.expiresAt) > 0) nextRec.expiresAt = Number(rec.expiresAt);
+        await storage.put('views', nextRec);
+      }
       return reply({ ok: true, views });
     }
     if (url.pathname === '/purge') {
@@ -237,11 +272,21 @@ export class Counters {
       const base = Math.max(0, Math.floor(Number(body.base) || 0));
       const maxRaw = body.max == null ? null : Number(body.max);
       const max = Number.isFinite(maxRaw) && maxRaw > 0 ? Math.floor(maxRaw) : null;
+      const expRaw = Number(body.expiresAt);
+      const expiresAt = Number.isFinite(expRaw) && expRaw > 0 ? Math.floor(expRaw) : 0;
       const rec = await storage.get('views');
       const views = Math.max(Number(rec && rec.v) || 0, base);
       if (max && views >= max) return reply({ ok: false, limit: true, views, maxViews: max });
       const next = views + 1;
-      await storage.put('views', { v: next });
+      const keepExp = expiresAt || Number(rec && rec.expiresAt) || 0;
+      const nextRec = { v: next };
+      if (keepExp > 0) nextRec.expiresAt = keepExp;
+      await storage.put('views', nextRec);
+      if (keepExp > 0) {
+        try {
+          if (typeof storage.setAlarm === 'function') await storage.setAlarm(keepExp * 1000 + 60000);
+        } catch { /* ignore */ }
+      }
       return reply({ ok: true, views: next, maxViews: max });
     }
     if (url.pathname === '/login/begin') {
@@ -268,28 +313,40 @@ export class Counters {
     }
     if (url.pathname === '/report') {
       // 单封公开信的举报计数与同 IP 去重：对象内串行执行，跨 isolate 并发不会丢计数。
+      // 状态保留 retention 秒（默认 180 天），到期由闹钟清理，避免举报计数与 IP 哈希长期滞留。
       const ipHash = typeof body.ipHash === 'string' ? body.ipHash.slice(0, 96) : '';
       const dedupeSec = Math.max(60, Math.floor(Number(body.dedupe) || 86400));
+      const retentionRaw = Number(body.retention);
+      const retention = Number.isFinite(retentionRaw) && retentionRaw >= 3600
+        ? Math.floor(retentionRaw)
+        : 180 * 86400;
       let rec = await storage.get('report');
       if (!rec || typeof rec !== 'object') rec = { count: 0, seen: {} };
+      if (Number(rec.expiresAt) > 0 && Number(rec.expiresAt) <= nowSec) rec = { count: 0, seen: {} };
       const count0 = Math.max(0, Number(rec.count) || 0);
       const seen = (rec.seen && typeof rec.seen === 'object' && !Array.isArray(rec.seen)) ? rec.seen : {};
       for (const [k, exp] of Object.entries(seen)) {
         if (Number(exp) <= nowSec) delete seen[k];
       }
+      const prevExp = Number(rec.expiresAt) || 0;
       if (ipHash && Number(seen[ipHash]) > nowSec) {
-        await storage.put('report', { count: count0, seen });
-        return reply({ ok: true, already: true, count: count0 });
+        const expiresAt = prevExp > nowSec ? prevExp : nowSec + retention;
+        await storage.put('report', { count: count0, seen, expiresAt });
+        try {
+          if (typeof storage.setAlarm === 'function') await storage.setAlarm(expiresAt * 1000 + 60000);
+        } catch { /* ignore */ }
+        return reply({ ok: true, already: true, count: count0, expiresAt });
       }
       if (ipHash) seen[ipHash] = nowSec + dedupeSec;
       const count = count0 + 1;
-      await storage.put('report', { count, seen });
+      const expiresAt = nowSec + retention;
+      await storage.put('report', { count, seen, expiresAt });
       try {
         if (typeof storage.setAlarm === 'function') {
-          await storage.setAlarm((nowSec + dedupeSec + 60) * 1000);
+          await storage.setAlarm(expiresAt * 1000 + 60000);
         }
       } catch { /* ignore */ }
-      return reply({ ok: true, already: false, count });
+      return reply({ ok: true, already: false, count, expiresAt });
     }
     return reply({ ok: false, error: 'not_found' }, 404);
   }
@@ -1815,13 +1872,16 @@ async function roamLettersList(env, url) {
     for (const id of ids) {
       try {
         const ref = await env.LETTERS.get(ROAM_ID_PREFIX + id);
-        if (ref && ref.startsWith(ROAM_PREFIX)) {
+        if (ref && ref.startsWith(ROAM_PREFIX) && ref.endsWith(':' + id)) {
           const raw = await env.LETTERS.get(ref);
           if (raw) {
             const d = JSON.parse(raw);
             if (d && typeof d.body === 'string' && d.body.trim()) {
-              found.set(id, roamPublicFields(d, ref));
-              continue;
+              const pub = roamPublicFields(d, ref);
+              if (pub.id === id) {
+                found.set(id, pub);
+                continue;
+              }
             }
           }
         }
@@ -1916,17 +1976,15 @@ async function createRoamLetter(req, env, ctx) {
   const hour = Math.floor(Date.now() / 3600000);
   const retry = () => String(Math.max(1, (hour + 1) * 3600 - Math.floor(Date.now() / 1000)));
   // 全站日上限：换 IP 也刷不满列表，站长寄语另有固定占位（前端合并逻辑）
-  const dayKey = new Date().toISOString().slice(0, 10);
+  const nowDate = new Date();
+  const dayKey = nowDate.toISOString().slice(0, 10);
   const dayBucket = 'rl:roam:global:' + dayKey;
+  const dayResetAt = Math.floor(Date.UTC(nowDate.getUTCFullYear(), nowDate.getUTCMonth(), nowDate.getUTCDate() + 1) / 1000);
   const globalLimit = Number(env.ROAM_GLOBAL_DAILY_LIMIT) || ROAM_GLOBAL_DAILY_LIMIT;
-  const retryTomorrow = () => {
-    const now = new Date();
-    const end = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1);
-    return String(Math.max(1, Math.floor((end - now.getTime()) / 1000)));
-  };
+  const retryTomorrow = () => String(Math.max(1, dayResetAt - Math.floor(Date.now() / 1000)));
   const hasCounters = countersAvailable(env);
-  // 全站日配额对象名已经按 UTC 日期隔离（roam-global:<dayKey>），hour 固定传 0 即可，
-  // 不再传“当天 0 点对应的小时序号”这种容易误读的值
+  // 全站日配额对象名已经按 UTC 日期隔离（roam-global:<dayKey>）；hour 固定传 0，
+  // 另用 resetAt 告诉 DO 真正的重置时间（次日 UTC 0 点），避免按小时公式把闹钟算到 1970 年
   let reservedDo = false;
   let fallbackSlot = false;
   let fallbackIpNext = 0;
@@ -1947,7 +2005,7 @@ async function createRoamLetter(req, env, ctx) {
     doIpUsed = Math.max(1, Number(r.used) || 1);
     let rg;
     try {
-      rg = await counterCall(env, 'roam-global:' + dayKey, '/create/reserve', { hour: 0, limit: globalLimit });
+      rg = await counterCall(env, 'roam-global:' + dayKey, '/create/reserve', { hour: 0, limit: globalLimit, resetAt: dayResetAt });
     } catch {
       try { await counterCall(env, 'roam-create:' + ip, '/create/release', { hour }); } catch { /* ignore */ }
       return fail('internal', 503);
@@ -2098,7 +2156,7 @@ async function reportRoamLetter(id, req, env, ctx) {
     }
     let rep;
     try {
-      rep = await counterCall(env, 'roam-rep:' + id, '/report', { ipHash: ip, dedupe: 86400 });
+      rep = await counterCall(env, 'roam-rep:' + id, '/report', { ipHash: ip, dedupe: 86400, retention: ROAM_TTL });
     } catch {
       // 举报计数失败时释放刚占用的 IP 限频名额，避免短暂故障后用户被误判为超限
       try { await counterCall(env, 'roam-report-ip:' + ip, '/create/release', { hour }); } catch { /* ignore */ }
@@ -2203,6 +2261,7 @@ async function consumeView(env, id, meta, now) {
       r = await counterCall(env, 'view:' + id, '/open', {
         base: storedViews,
         max: meta.m == null ? null : Number(meta.m),
+        expiresAt: meta.e ? Number(meta.e) + KEEP_AFTER_EXPIRY : 0,
       });
     } catch {
       // 配置了原子计数却调不通时失败关闭（503），不再退回 KV 近似多放行一次
@@ -2294,7 +2353,11 @@ async function openLetter(id, req, env, ctx) {
   if (countersAvailable(env)) {
     let r = null;
     try {
-      r = await counterCall(env, 'view:' + id, '/open', { base: storedViews, max: meta.m == null ? null : Number(meta.m) });
+      r = await counterCall(env, 'view:' + id, '/open', {
+        base: storedViews,
+        max: meta.m == null ? null : Number(meta.m),
+        expiresAt: meta.e ? Number(meta.e) + KEEP_AFTER_EXPIRY : 0,
+      });
     } catch {
       bumpErrorMetric(env, ctx, 'open.internal');
       return json({ error: 'internal' }, 503);
@@ -4445,7 +4508,7 @@ function managePage(_id) {
   <button class="ghost" id="back">回到首页</button>
   <p class="msg" id="msg" role="status"></p>
 </div>
-<script src="/js/manage.js?v=77"></script>
+<script src="/js/manage.js?v=78"></script>
 </body></html>`;
   return new Response(html, {
     headers: {

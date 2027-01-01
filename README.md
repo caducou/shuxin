@@ -183,7 +183,7 @@ npm run backfill:roam                            # 历史漫游公开信补建 r
 
 ## 部署与运维
 
-站点跑在 Cloudflare Worker（自定义域 `caducous.indevs.in`）+ KV + Durable Object（`COUNTERS`）+ Static Assets；push 到 `main` 由 `.github/workflows/deploy.yml` 自动部署并冒烟，`ci.yml` 负责 lint、单测、自检、版本门禁与 Playwright E2E。日常手动发布一条命令：`npx wrangler deploy`（需先配置 `CLOUDFLARE_API_TOKEN` 或 Global API Key，见运维文档）。
+站点跑在 Cloudflare Worker（自定义域 `caducous.indevs.in`）+ KV + Durable Object（`COUNTERS`）+ Static Assets；push 到 `main` 由 `.github/workflows/deploy.yml` 自动部署并冒烟（部署前同样跑 lint、单测、自检与版本门禁），`ci.yml` 负责 lint、单测、自检、版本门禁与 Playwright E2E。日常手动发布一条命令：`npx wrangler deploy`（需先配置 `CLOUDFLARE_API_TOKEN` 或 Global API Key，见运维文档）。
 
 | 文档 | 内容 |
 | --- | --- |
@@ -451,8 +451,9 @@ Workers 运行时 WebCrypto 的 PBKDF2 迭代上限是 **10 万次**（超过会
 
 ## 版本历史
 
-当前版本：**v77**（前端 `?v=77`、Service Worker 缓存 `shuxin-v62`、`APP_VERSION=77`）。
+当前版本：**v78**（前端 `?v=78`、Service Worker 缓存 `shuxin-v63`、`APP_VERSION=78`）。
 
+- 第三十轮（v78）：修复 v76 引入的全站漫游日配额闹钟计算错误（`hour: 0` 导致闹钟落在 1970 年、计数被立即清空）；日配额 DO 改为显式 `resetAt`（次日 UTC 0 点）并统一 `retry-after`；举报 DO 状态写入 180 天过期时间、打开次数 DO 写入信件到期后 30 天过期时间并由闹钟清理，`/value` 零值不再落盘空记录；回查「我种过的树」时校验 `roamid:` 索引与记录 id 一致并修复写坏索引；部署工作流补跑版本门禁。
 - 第二十九轮（v77）：cron 定时修复改 16 并发分批读取，补建最近一页缺失索引后顺带清理主记录已失效或值非法的悬空 `roamid:` 索引（KV 读失败不误删）；E2E 每次运行改用系统临时目录下的独立持久化目录并在结束后自动清理（`tests/e2e/global-teardown.mjs`）；生产已核对 2 条漫游主记录均有 `roamid:` 索引并执行正式回填，cron 每小时成功调用，错误指标中无 `roam.report_purge_failed`。
 - 第二十八轮（v76）：长正文/300 emoji 在纸面缩到 9px 仍放不下时改为编辑态与阅读态都内部滚动并提示，不再把合法输入回滚清空（修复本地 E2E emoji 用例失败的布局耦合）；自助删除与后台删除漫游信后清理对应 `roam-rep:<id>` 举报 DO 状态，举报计数 DO 失败时释放已占用的 IP 限频名额，删除失败只记 `roam.report_purge_failed` 诊断；每小时 cron 顺带为最近一页漫游信补建缺失的 `roamid:<id>` 索引；全站日配额 `hour` 固定传 0；README 不再写死单测断言数。
 - 第二十七轮（v75）：漫游按 id 查找统一为索引优先（`findRoamLetter`），删除/举报/分享页/后台删除在索引缺失且超出扫描窗口或 KV 失败时返回 `503 pending` 且前端保留本机凭证；新增 `worker/backfill-roam-index.mjs` 与 `npm run backfill:roam` 回填历史索引；漫游页写明只展示最近 60 封；部署运维手册拆到 `docs/OPERATIONS.md`，新增 `SECURITY.md` 与贡献/安全说明。
