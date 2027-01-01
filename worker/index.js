@@ -28,7 +28,7 @@ const EXPORT_MAX = 1000;         // 一次最多导出多少封
 const ADMIN_EXPORT_COOLDOWN = 30; // 同一后台会话两次导出最短间隔（秒）
 const ADMIN_BATCH_COOLDOWN = 5;   // 同一后台会话两次批量操作最短间隔（秒）
 const HSTS = 'max-age=31536000; includeSubDomains';
-const APP_VERSION = '82'; // 与 public/index.html 的 ?v= 保持一致，/api/health 与发版冒烟用
+const APP_VERSION = '83'; // 与 public/index.html 的 ?v= 保持一致，/api/health 与发版冒烟用
 
 // 启动脚本已移到 js/boot.js，公开页不再需要 script-src 'unsafe-inline'
 const PUBLIC_CSP =
@@ -1646,6 +1646,9 @@ const ROAM_CURSOR_LIMIT = 20;    // 翻看更早的信时每页最多返回 20 �
 const ROAM_MINE_LIMIT = 50;      // 「我种过的树」按本机凭证一次最多回查 50 棵
 const ROAM_SCAN_PAGES = 3;       // 索引缺失时最多回退扫描的页数（每页 200 键）
 const ROAM_SCAN_PAGE_SIZE = 200;
+const ADMIN_ROAM_LIMIT = 20;       // 后台漫游公开信列表默认每页条数
+const ADMIN_ROAM_MAX_LIMIT = 50;   // 后台漫游公开信列表每页上限
+const ADMIN_ROAM_SCAN_MAX = 200;   // 后台带筛选时单次最多扫描的公开信数量
 const ROAM_PREFIX = 'roam:';
 const ROAM_ID_PREFIX = 'roamid:'; // ID 到 KV key 的索引，供本机凭证回查自己种的树
 const pendingRoamCreates = new Map();
@@ -1706,78 +1709,57 @@ function roamPublicFields(d, key) {
     createdAt: Number(d.createdAt) || 0,
   };
 }
-async function listRoamLetters(env, limit = ROAM_LIST_LIMIT, { reports = false } = {}) {
-  const out = [];
-  let cursor;
-  for (let page = 0; page < ROAM_SCAN_PAGES && out.length < limit; page++) {
-    const r = await env.LETTERS.list({ prefix: ROAM_PREFIX, limit: ROAM_SCAN_PAGE_SIZE, cursor });
-    const keys = (r && r.keys) || [];
-    // 同一页内按 8 并发读取记录（结果保持原始顺序），比逐条串行等 KV 快得多；
-    // 每读完一批再检查是否已凑满，避免为一页 200 条全量发起读请求
-    for (let i = 0; i < keys.length && out.length < limit; i += 8) {
-      const chunk = keys.slice(i, i + 8);
-      const rows = await mapLimit(chunk, 8, async k => {
-        try {
-          const raw = await env.LETTERS.get(k.name);
-          if (!raw) return null;
-          const d = JSON.parse(raw);
-          if (!d || typeof d.body !== 'string' || !d.body.trim()) return null;
-          const rec = {
-            ...roamPublicFields(d, k.name),
-            _key: k.name,
-            _deleteHash: typeof d.deleteHash === 'string' ? d.deleteHash : '',
-          };
-          if (reports) {
-            let count = 0;
-            try {
-              const rep = JSON.parse(await env.LETTERS.get('roamrep:' + rec.id) || 'null');
-              count = Math.max(0, Number(rep && rep.count) || 0);
-            } catch { count = 0; }
-            rec.reports = count;
-          }
-          return rec;
-        } catch { return null; /* 坏记录跳过，不拖垮列表 */ }
-      });
-      for (const rec of rows) {
-        if (rec && out.length < limit) out.push(rec);
-      }
-    }
-    if (!r || r.list_complete || !r.cursor) break;
-    cursor = r.cursor;
-  }
-  return out;
-}
-
 /* 公开列表分页：按 KV 键顺序（反转时间戳，最新在前）向后翻。
-   startCursor 为空时从最新开始；返回 { letters, nextCursor }，
-   nextCursor 为 null 表示已到尽头。游标原样来自 KV list，不自行拼接偏移。 */
-async function listRoamLettersPage(env, limit, startCursor) {
+   startCursor 为空时从最新开始；返回 { letters, nextCursor, scanned, scanCapped }，
+   nextCursor 为 null 表示已到尽头。游标原样来自 KV list，不自行拼接偏移。
+   opts.reports=true 时为每条附带后台用的举报计数（公开接口不要打开）。
+   opts.filter 存在时在服务端逐条过滤：每页只取“还差几封”的键数，保证游标推进后
+   不会跳过同一页里尚未返回的匹配项；单次最多扫描 opts.maxScan 封，到上限时
+   scanCapped=true 并保留 nextCursor，供“下一页”继续扫描。 */
+async function listRoamLettersPage(env, limit, startCursor, { reports = false, filter = null, maxScan = 0 } = {}) {
   const out = [];
   let cursorIn = startCursor;
   let nextCursor = null;
-  for (let page = 0; page < 12 && out.length < limit; page++) {
+  let scanned = 0;
+  let scanCapped = false;
+  let exhausted = false;
+  // 有筛选且 limit 很小（如 1）时要多翻几页才能扫到扫描上限，页数上限跟着 maxScan 走
+  const pageCap = filter ? Math.max(12, Math.min(400, (maxScan || 200) + 2)) : 12;
+  for (let page = 0; page < pageCap && out.length < limit; page++) {
     const want = Math.max(1, limit - out.length);
     const r = await env.LETTERS.list({ prefix: ROAM_PREFIX, limit: want, cursor: cursorIn });
     const keys = (r && r.keys) || [];
+    scanned += keys.length;
     const rows = await mapLimit(keys, 8, async k => {
       try {
         const raw = await env.LETTERS.get(k.name);
         if (!raw) return null;
         const d = JSON.parse(raw);
         if (!d || typeof d.body !== 'string' || !d.body.trim()) return null;
-        return roamPublicFields(d, k.name);
+        const rec = roamPublicFields(d, k.name);
+        if (filter && !filter(rec)) return null;
+        if (reports) {
+          let count = 0;
+          try {
+            const rep = JSON.parse(await env.LETTERS.get('roamrep:' + rec.id) || 'null');
+            count = Math.max(0, Number(rep && rep.count) || 0);
+          } catch { count = 0; }
+          rec.reports = count;
+        }
+        return rec;
       } catch { return null; /* 坏记录跳过，不拖垮列表 */ }
     });
     for (const rec of rows) {
       if (rec && out.length < limit) out.push(rec);
     }
-    if (!r || r.list_complete || !r.cursor) { nextCursor = null; break; }
+    if (!r || r.list_complete || !r.cursor) { exhausted = true; break; }
     nextCursor = r.cursor;
     if (out.length >= limit) break;
+    if (maxScan && scanned >= maxScan) { scanCapped = true; break; }
     cursorIn = r.cursor;
   }
-  if (out.length < limit) nextCursor = null;
-  return { letters: out, nextCursor };
+  if (exhausted) nextCursor = null;
+  return { letters: out, nextCursor, scanned, scanCapped };
 }
 
 /* 按 id 找一条公开信：先查 roamid:<id> 索引（O(1)），索引缺失（v73 前历史记录或写入失败）
@@ -2145,10 +2127,42 @@ async function createRoamLetter(req, env, ctx) {
     }
   }
 }
-async function adminRoamLetters(env) {
-  const letters = (await listRoamLetters(env, 200, { reports: true }))
-    .map(({ _key, _deleteHash, ...rest }) => rest);
-  return adminJson({ letters, total: letters.length });
+/* 后台漫游公开信列表：游标分页（默认每页 20，最多 50），支持关键词/收件人/署名/主题
+   服务端筛选（按最新顺序扫描，单次最多扫 200 封，扫不完用 nextCursor 继续）；
+   每条附带举报数，不返回内部字段。 */
+async function adminRoamLetters(env, url) {
+  const cursorRaw = (url && url.searchParams.get('cursor')) || '';
+  if (cursorRaw && !/^[A-Za-z0-9+/_=-]{1,512}$/.test(cursorRaw)) {
+    return adminJson({ error: 'bad_cursor' }, 400);
+  }
+  const limitRaw = Number(url && url.searchParams.get('limit'));
+  const limit = Math.min(ADMIN_ROAM_MAX_LIMIT,
+    Math.max(1, Number.isFinite(limitRaw) && limitRaw > 0 ? Math.floor(limitRaw) : ADMIN_ROAM_LIMIT));
+  const q = String((url && url.searchParams.get('q')) || '').trim().toLowerCase().slice(0, 100);
+  const to = String((url && url.searchParams.get('to')) || '').trim().slice(0, MAX_NAME);
+  const from = String((url && url.searchParams.get('from')) || '').trim().slice(0, MAX_NAME);
+  const theme = String((url && url.searchParams.get('theme')) || '').trim().slice(0, 24);
+  const hasFilter = !!(q || to || from || theme);
+  const filter = hasFilter ? rec => {
+    if (to && rec.to.indexOf(to) < 0) return false;
+    if (from && rec.from.indexOf(from) < 0) return false;
+    if (theme && rec.theme !== theme) return false;
+    if (q && (rec.id + ' ' + rec.to + ' ' + rec.from + ' ' + rec.body).toLowerCase().indexOf(q) < 0) return false;
+    return true;
+  } : null;
+  let page;
+  try {
+    page = await listRoamLettersPage(env, limit, cursorRaw || undefined,
+      { reports: true, filter, maxScan: hasFilter ? ADMIN_ROAM_SCAN_MAX : 0 });
+  } catch {
+    return adminJson({ error: 'bad_cursor' }, 400);
+  }
+  return adminJson({
+    letters: page.letters,
+    nextCursor: page.nextCursor,
+    scanned: page.scanned,
+    scanCapped: page.scanCapped,
+  });
 }
 /* 删除公开信后顺手清掉对应举报计数对象（计数与同 IP 去重状态）；失败不阻断删除，只记诊断指标 */
 async function purgeRoamReportCounter(env, ctx, id) {
@@ -4340,7 +4354,7 @@ async function handleAdminApi(req, env, url, ctx) {
   if (p === '/admin/api/letters' && req.method === 'GET') return adminListLetters(env, url, ctx, previewReadonly);
   if (p === '/admin/api/roam/letters' && req.method === 'GET') {
     if (!roleAtLeast(admin.role, 'moderator')) return forbidden();
-    return adminRoamLetters(env);
+    return adminRoamLetters(env, url);
   }
   m = p.match(/^\/admin\/api\/roam\/letters\/([a-z0-9]{6,16})\/?$/);
   if (m) {
@@ -4590,7 +4604,7 @@ function managePage(_id) {
   <button class="ghost" id="back">回到首页</button>
   <p class="msg" id="msg" role="status"></p>
 </div>
-<script src="/js/manage.js?v=82"></script>
+<script src="/js/manage.js?v=83"></script>
 </body></html>`;
   return new Response(html, {
     headers: {

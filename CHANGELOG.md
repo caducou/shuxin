@@ -2,6 +2,13 @@
 
 项目按轮次与版次迭代；最新版本见仓库根目录 [README.md](README.md)。每条记录保留当时的变更内容、版本号（`?v=` / Service Worker 缓存名 `shuxin-vN` / `APP_VERSION`）与验证结果。
 
+## 第三十五轮：后台漫游公开信游标分页与服务端筛选（v83）
+
+- **后台漫游列表分页**：`GET /admin/api/roam/letters` 改为游标分页（默认每页 20 封、`limit` 上限 50，按 KV 键顺序最新在前，返回 `nextCursor`），不再受旧版“只拉最新 200 封”的上限限制；后台“漫游公开信”页复用上一页/下一页翻更早的信，删光当前页最后一条自动退回上一页；列表继续带举报数、不返回 `_key/deleteHash`，本页内举报多的在前。旧的不分页 `listRoamLetters` 已移除，后台复用 `listRoamLettersPage`。
+- **服务端筛选**：关键词 `q`（ID/收件人/署名/正文）、收件人 `to`、署名 `from`、主题 `theme` 改由服务端按最新顺序扫描匹配（`listRoamLettersPage` 新增 `filter/reports/maxScan` 选项），单次最多扫描 200 封；未扫完时返回 `scanCapped: true` 与 `nextCursor`，后台可继续点“下一页”接着找，不再因为分页只能筛当前页。非法游标返回 400 `bad_cursor`，后台响应统一 `no-store`；后台提示与错误文案同步更新。
+- **测试**：`worker/test.mjs` 新增第三十五轮断言（45 封下的默认 20 封/第二页 25 封、举报数、内部字段不泄露、非法游标、q/to/from+theme 跨页筛选、300 封下的扫描上限与游标续扫、筛选翻页不重不漏、后台前端静态断言，共 1315 条）；`worker/check.mjs` 同步。
+- **版本与校验**：`?v=83`、`shuxin-v68`、`APP_VERSION=83`；Playwright 全量通过。
+
 ## 第三十四轮：漫游「路边的信」浏览面板与列表游标分页（v82）
 
 - **列表游标分页**：`GET /api/roam/letters` 默认仍返回最新 60 封并新增 `nextCursor`；带 `?cursor=<nextCursor>` 时按 KV 键顺序继续返回更早的信（`limit` 1～20，默认 20，响应 `no-store`），非法或异常游标返回 400 `bad_cursor`（不会悄悄回到第一页）。新增 `listRoamLettersPage` 处理分页与坏记录跳过；`?ids=` 与「我种过的树」保持原样。

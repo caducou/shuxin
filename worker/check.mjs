@@ -482,12 +482,12 @@ ok(admin13.includes('id="healthCard"') && admin13.includes('id="healthRefresh"')
   '后台缺少运行健康视图或 Turnstile 未启用提示');
 ok(html.includes('id="shareRisk"') && html.includes('id="updateBar"') && html.includes('id="updateBtn"') &&
   !html.includes('js/tree.js?v=') && app.includes('function ensureFx') &&
-  app.includes("import('./tree.js?v=82')") && app.includes('function scheduleTreeLoad'),
+  app.includes("import('./tree.js?v=83')") && app.includes('function scheduleTreeLoad'),
   '首页缺少分享前提示/更新条，或 tree.js 未改为按需加载');
 ok(app.includes('站长寄语本地轮播') && app.includes('flushTelemetry') &&
   app.includes("fetch('/api/telemetry'") && app.includes('updatefound') && app.includes('unlock_failed') &&
   app.includes('font_failed') && app.includes('long_link_fallback'), '前端缺少遥测/更新检测');
-ok(read('public/sw.js').includes('shuxin-v67') && read('public/sw.js').includes('OFFLINE_HTML') &&
+ok(read('public/sw.js').includes('shuxin-v68') && read('public/sw.js').includes('OFFLINE_HTML') &&
   read('public/sw.js').includes("statusText: 'offline'"), 'Service Worker 缺少离线降级');
 ok(read('privacy.html').includes('短代码计数') && read('privacy.html').includes('sessionStorage'),
   '隐私说明缺少客户端上报口径');
@@ -643,7 +643,7 @@ ok(w32.includes('async function scheduleCounterAlarm(storage)') &&
 
 // 第三十三轮：旧树分享链接按 id 回查 / 漫游读取并发化
 const w33 = read('worker/index.js');
-ok(w33.includes("&from=share") && w33.includes('await mapLimit(chunk, 8,') &&
+ok(w33.includes("&from=share") && w33.includes('await mapLimit(keys, 8,') &&
   w33.includes('await mapLimit(ids, 8,') && w33.includes('await mapLimit(cand, 8,') &&
   read('public/js/roam.js').includes('async function fetchLetterById') &&
   read('public/js/roam.js').includes('plantedSettled') &&
@@ -663,6 +663,16 @@ ok(w34.includes('async function listRoamLettersPage') && w34.includes("error: 'b
   existsSync(join(root, 'tests/e2e/roam-browse.spec.mjs')) &&
   read('CHANGELOG.md').includes('第三十四轮'),
   '漫游列表游标分页、「路边的信」面板或 CHANGELOG 第三十四轮缺失');
+
+// 第三十五轮：后台漫游公开信游标分页与服务端筛选
+const w35 = read('worker/index.js');
+ok(w35.includes('async function adminRoamLetters(env, url)') &&
+  w35.includes('ADMIN_ROAM_SCAN_MAX') && w35.includes('maxScan: hasFilter ? ADMIN_ROAM_SCAN_MAX : 0') &&
+  w35.includes('scanCapped') && !w35.includes('async function listRoamLetters(env') &&
+  read('worker/admin-page.js').includes('function roamQueryParams') &&
+  read('worker/admin-page.js').includes("/admin/api/roam/letters?'") &&
+  read('CHANGELOG.md').includes('第三十五轮'),
+  '后台漫游公开信分页筛选或 CHANGELOG 第三十五轮缺失');
 
 if (fails.length) {
   console.error('自检失败：');

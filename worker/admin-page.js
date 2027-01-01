@@ -307,7 +307,7 @@ export function adminPage(nonce) {
       </span></h2>
       <button class="btn ghost sm admin-only" id="backfillBtn" type="button">补建旧信索引</button>
     </div>
-    <p class="idx-note" id="roamNotice" hidden>漫游公开信是用户在漫游空间种下的公开信，每个进入漫游空间的人都能读；删除后立即从路上消失。下方筛选中的关键词/收件人/署名/主题对公开信同样生效（本地过滤最新 200 封）。</p>
+    <p class="idx-note" id="roamNotice" hidden>漫游公开信是用户在漫游空间种下的公开信，每个进入漫游空间的人都能读；删除后立即从路上消失。列表按最新在前分页（每页 20 封，可点“下一页”翻更早的信）；下方筛选中的关键词/收件人/署名/主题会由服务端按最新顺序扫描匹配，每次最多扫描 200 封，未扫完可继续点“下一页”。</p>
     <p class="idx-note" id="idxNotice" hidden>旧信索引正在后台生成，列表可能暂时不完整；完成后会自动刷新。</p>
     <div class="batch-bar admin-only" id="batchBar">
       <span class="muted" id="selInfo">已选 0 封（当前页）</span>
@@ -529,7 +529,7 @@ export function adminPage(nonce) {
   function errLabel(e){
     if (!e) return '请求失败';
     if (e.code === 'rate_limited') return '操作太频繁，请 ' + (e.retryAfter ? e.retryAfter + ' 秒后' : '稍后') + '再试';
-    var map = { audit_failed: '审计写入失败，请重试', note_too_long: '备注合并后超过 1000 字', not_found: '未找到', bad_ids: '选择中包含无效信件', forbidden: '没有权限', bad_note: '备注内容无效或为空', bad_mode: '备注保存方式无效', bad_risk: '风险等级无效', bad_action: '批量动作无效', method_not_allowed: '请求方法不对，刷新页面再试', bad_origin: '请求来源校验失败，请刷新后台页面后重试', internal: '内部错误', timeout: '请求超时，请稍后重试', network: '网络没接通，请检查连接后重试', partial: '主体已清理，部分残留已进入待清理队列，稍后自动重试' };
+    var map = { audit_failed: '审计写入失败，请重试', note_too_long: '备注合并后超过 1000 字', not_found: '未找到', bad_ids: '选择中包含无效信件', forbidden: '没有权限', bad_note: '备注内容无效或为空', bad_mode: '备注保存方式无效', bad_risk: '风险等级无效', bad_action: '批量动作无效', method_not_allowed: '请求方法不对，刷新页面再试', bad_origin: '请求来源校验失败，请刷新后台页面后重试', bad_cursor: '分页游标已失效，请重新查询', internal: '内部错误', timeout: '请求超时，请稍后重试', network: '网络没接通，请检查连接后重试', partial: '主体已清理，部分残留已进入待清理队列，稍后自动重试' };
     return map[e.code] || e.message || '请求失败';
   }
   function clearSelection(){
@@ -753,28 +753,45 @@ export function adminPage(nonce) {
     loadList(null);
   }
 
+  function roamQueryParams(cursor){
+    var p = new URLSearchParams();
+    p.set('limit', '20');
+    if (cursor) p.set('cursor', cursor);
+    var q = $('#q').value.trim();
+    var to = $('#fTo').value.trim();
+    var from = $('#fFrom').value.trim();
+    var theme = $('#fTheme').value;
+    if (q) p.set('q', q);
+    if (to) p.set('to', to);
+    if (from) p.set('from', from);
+    if (theme) p.set('theme', theme);
+    return p;
+  }
+
   function loadRoamList(){
     var seq = ++state.listSeq;
-    return api('/admin/api/roam/letters').then(function(d){
+    var cursor = state.stack[state.stack.length - 1];
+    var filtered = !!($('#q').value.trim() || $('#fTo').value.trim() || $('#fFrom').value.trim() || $('#fTheme').value);
+    return api('/admin/api/roam/letters?' + roamQueryParams(cursor).toString()).then(function(d){
       if (seq !== state.listSeq) return;
+      state.nextCursor = d.nextCursor || null;
       var items = d.letters || [];
-      var q = $('#q').value.trim().toLowerCase();
-      var fTo = $('#fTo').value.trim();
-      var fFrom = $('#fFrom').value.trim();
-      var fTheme = $('#fTheme').value;
-      items = items.filter(function(it){
-        if (fTo && (it.to || '').indexOf(fTo) < 0) return false;
-        if (fFrom && (it.from || '').indexOf(fFrom) < 0) return false;
-        if (fTheme && it.theme !== fTheme) return false;
-        if (q && ((it.id + ' ' + (it.to || '') + ' ' + (it.from || '') + ' ' + (it.body || '')).toLowerCase().indexOf(q) < 0)) return false;
-        return true;
-      });
+      // 分页后只在当前页内按举报数优先展示，跨页不做重排，保证翻页不重不漏
       items.sort(function(a, b){ return (b.reports || 0) - (a.reports || 0); });
       renderRoamRows(items);
-      $('#pageInfo').textContent = '漫游公开信共 ' + (d.total != null ? d.total : items.length) + ' 封 · 当前显示 ' + items.length + ' 封（最新在前）';
+      $('#prevBtn').disabled = state.stack.length <= 1;
+      $('#nextBtn').disabled = !state.nextCursor;
+      var info = '第 ' + state.stack.length + ' 页 · 本页 ' + items.length + ' 条（本页内举报多的在前）';
+      if (filtered) {
+        info += ' · 筛选本次已扫描 ' + (d.scanned || 0) + ' 封' +
+          (d.scanCapped ? '（达本次扫描上限，可点“下一页”继续找）' : '');
+      }
+      $('#pageInfo').textContent = info;
       say('listMsg', '');
     }).catch(function(e){
-      if (seq === state.listSeq) say('listMsg', '漫游公开信加载失败：' + errLabel(e), true);
+      if (seq === state.listSeq) {
+        say('listMsg', '漫游公开信加载失败：' + errLabel(e) + (cursor ? '（分页游标可能已失效，请重新查询）' : ''), true);
+      }
     });
   }
 
@@ -839,6 +856,8 @@ export function adminPage(nonce) {
     btnEl.disabled = true;
     api('/admin/api/roam/letters/' + encodeURIComponent(it.id), { method: 'DELETE' }).then(function(){
       say('listMsg', '已删除漫游公开信 ' + it.id);
+      // 删完当前页最后一条时退回上一页，避免停在空页
+      if (state.pageItems.length <= 1 && state.stack.length > 1) state.stack.pop();
       loadRoamList();
       loadAudit(it.id, $('#auditAction').value);
     }).catch(function(e){

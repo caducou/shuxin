@@ -272,7 +272,7 @@ Cloudflare KV
 | GET | `/admin/api/audit` | 审计日志：`letterId / action / cursor / limit` |
 | GET | `/admin/api/backfill` | 旧信补建进度：`{ indexing, done, stage, scanned, total, remaining, startedAt, updatedAt }`（`stage` 为 `queued/counting/scanning/paused/done`，后台显示“补建中 X/Y”） |
 | POST | `/admin/api/backfill` | 手动触发旧信补建（异步启动，立即返回 `{ started: true }`） |
-| GET | `/admin/api/roam/letters` | 漫游公开信列表（moderator 及以上，含举报计数） |
+| GET | `/admin/api/roam/letters` | 漫游公开信列表（moderator 及以上，含举报计数）：游标分页，默认每页 20（`limit` 上限 50），按最新在前返回并带 `nextCursor`；`q / to / from / theme` 由服务端按最新顺序筛选，单次最多扫描 200 封，未扫完时保留 `nextCursor` 并置 `scanCapped`；非法游标 400 `bad_cursor` |
 | DELETE | `/admin/api/roam/letters/:id` | 管理员删除漫游公开信并同步清理 `roamid:` 索引与举报记录（记 `roam_delete` 审计）；走同一套索引优先查找，无法确认时 `503 { error: "pending" }` |
 
 公开与后台接口对已知路径都做方法限制：方法不对时返回 JSON `405 { error: "method_not_allowed" }` 并带 `Allow` 头（`/api/config` 只接受 GET/HEAD，`/api/letters` 只接受 POST，`/api/letters/:id` 只接受 GET，`opened / revoke / manage` 只接受 POST），路径不存在仍是 404；`/s/:id`、`/m/:id`、`/privacy`、`/roam`、`/roam/write`、`/roam/l/:id` 只接受 GET/HEAD。所有 `/api/*` 与后台/405 响应带 `X-Frame-Options`、`Referrer-Policy: no-referrer`、`Permissions-Policy: camera=(), microphone=(), geolocation=()`、`X-Content-Type-Options: nosniff` 与 HSTS；`/roam`、`/roam/write`、`/privacy` 与单树分享页使用 `public, max-age=300, s-maxage=3600, stale-while-revalidate=86400` 缓存头，版本化 CSS/JS/字体与 `/roam.css` 走 `_headers` 的 1 年 `immutable` 长缓存，图标 30 天、`/sitemap.xml` 与 `manifest` 1 小时。
@@ -451,8 +451,9 @@ Workers 运行时 WebCrypto 的 PBKDF2 迭代上限是 **10 万次**（超过会
 
 ## 版本历史
 
-当前版本：**v82**（前端 `?v=82`、Service Worker 缓存 `shuxin-v67`、`APP_VERSION=82`）。
+当前版本：**v83**（前端 `?v=83`、Service Worker 缓存 `shuxin-v68`、`APP_VERSION=83`）。
 
+- 第三十五轮（v83）：后台漫游公开信列表改为游标分页（每页 20 封、`limit` 上限 50，按最新在前，按钮翻页），不再受“最新 200 封”上限限制、更早的信也能查看与删除；关键词/收件人/署名/主题筛选改由服务端按最新顺序扫描匹配（单次最多扫描 200 封，扫不完可继续点“下一页”），举报数仍在列表显示、本页内举报多的在前；删光当前页最后一条时自动退回上一页；非法游标 400 `bad_cursor` 并提示重新查询。
 - 第三十四轮（v82）：漫游公开信列表新增游标分页（默认最新 60 封 + `nextCursor`，`?cursor=&limit=` 每页最多 20 封继续翻更早的信，`no-store`，非法游标 400），漫游页左上角新增「路边的信」面板：可浏览已加载的信、在已加载范围里按收件人/署名/正文搜索、读整封、加载更早的信；场景仍只摆最新 36 棵，其余信通过面板也能读。
 - 第三十三轮（v81）：修复单棵树分享链接（`/roam/l/:id` → `/roam?planted=<id>`）在树不在最新 60 封里或列表缓存尚未刷新时找不到的问题，前端改为按 id 单独回查兜底并区分「分享给你的树」与「这棵树已经不在了」提示；漫游列表、「我种过的树」按 id 回查与回退扫描改为 8 并发读取，降低 KV 串行等待。
 - 第三十二轮（v80）：同一个 `Counters` DO 的 create / views / report 三类记录由 `scheduleCounterAlarm` 统一收集到期时间、只设置最早的闹钟（避免后写入的较晚到期时间覆盖更早的闹钟），`alarm()` 一次清理所有到期记录后按剩余记录最早到期重设；`deploy.yml` 部署前补跑完整 Playwright E2E；回补 `v53`～`v79` annotated tag，`ci.yml` 的 push 触发限定为分支，推送版本标签不再触发 CI。
