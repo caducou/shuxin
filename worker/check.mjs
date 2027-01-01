@@ -482,12 +482,12 @@ ok(admin13.includes('id="healthCard"') && admin13.includes('id="healthRefresh"')
   '后台缺少运行健康视图或 Turnstile 未启用提示');
 ok(html.includes('id="shareRisk"') && html.includes('id="updateBar"') && html.includes('id="updateBtn"') &&
   !html.includes('js/tree.js?v=') && app.includes('function ensureFx') &&
-  app.includes("import('./tree.js?v=78')") && app.includes('function scheduleTreeLoad'),
+  app.includes("import('./tree.js?v=79')") && app.includes('function scheduleTreeLoad'),
   '首页缺少分享前提示/更新条，或 tree.js 未改为按需加载');
 ok(app.includes('站长寄语本地轮播') && app.includes('flushTelemetry') &&
   app.includes("fetch('/api/telemetry'") && app.includes('updatefound') && app.includes('unlock_failed') &&
   app.includes('font_failed') && app.includes('long_link_fallback'), '前端缺少遥测/更新检测');
-ok(read('public/sw.js').includes('shuxin-v63') && read('public/sw.js').includes('OFFLINE_HTML') &&
+ok(read('public/sw.js').includes('shuxin-v64') && read('public/sw.js').includes('OFFLINE_HTML') &&
   read('public/sw.js').includes("statusText: 'offline'"), 'Service Worker 缺少离线降级');
 ok(read('privacy.html').includes('短代码计数') && read('privacy.html').includes('sessionStorage'),
   '隐私说明缺少客户端上报口径');
@@ -624,6 +624,13 @@ ok(w30.includes('recReset !== resetAt') && w30.includes('resetAt: dayResetAt') &
 ok(read('.github/workflows/deploy.yml').includes('worker/version-gate.mjs') &&
   read('CHANGELOG.md').includes('第三十轮'),
   '部署工作流缺少版本门禁或 CHANGELOG 第三十轮缺失');
+
+// 第三十一轮：/value 读取路径补齐打开次数过期时间
+const w31 = read('worker/index.js');
+ok(w31.includes('async function currentViews(env, id, kvViews, expiresAt = 0)') &&
+  w31.includes('const reqExp = Number.isFinite(expRaw) && expRaw > 0 ? Math.floor(expRaw) : 0') &&
+  read('CHANGELOG.md').includes('第三十一轮'),
+  '打开次数读取路径缺少过期时间或 CHANGELOG 第三十一轮缺失');
 
 if (fails.length) {
   console.error('自检失败：');

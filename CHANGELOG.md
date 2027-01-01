@@ -2,6 +2,11 @@
 
 项目按轮次与版次迭代；最新版本见仓库根目录 [README.md](README.md)。每条记录保留当时的变更内容、版本号（`?v=` / Service Worker 缓存名 `shuxin-vN` / `APP_VERSION`）与验证结果。
 
+## 第三十一轮：读取路径补齐打开次数保留期（v79）
+
+- **修复 `/value` 读取路径重建无过期视图记录**：`currentViews` 读取打开次数时没有把信件到期时间传给计数 DO，`/value` 在记录不存在或计数变化时写回 `views` 不带 `expiresAt`、也不设闹钟；管理页、后台详情等读取路径会为信件重新创建没有到期时间的记录，绕过 v78 的“到期后 30 天清理”。现在 `currentViews` 接受 `expiresAt` 并传给 `/value`（`meta.e + 30 天`），写入时带过期时间并设置到期闹钟；DO 中已到期的视图记录在读取时顺手删除，超过保留期的读取只返回计数、不再落盘。
+- **版本与校验**：`?v=79`、`shuxin-v64`、`APP_VERSION=79`；`worker/test.mjs` 第三十轮补充断言（`/value` 路径重建记录带过期时间与闹钟，共 1244 条），`worker/check.mjs` 同步；Playwright 全量通过。
+
 ## 第三十轮：日配额闹钟修复、DO 状态保留期、回查索引校验（v78）
 
 - **修复全站日配额失效**：v76 把日配额 DO 的 `hour` 固定为 `0` 后，`/create/reserve` 仍按 `(hour + 1) * 3600` 设闹钟，把闹钟时间算到 1970 年并立即触发，`alarm()` 随即删掉计数记录，导致线上 `ROAM_GLOBAL_DAILY_LIMIT` 实际失效。现在支持显式 `resetAt`（次日 UTC 0 点），计数记录携带重置时间并按它设闹钟与判断过期；`retry-after` 也统一按次日 UTC 0 点计算。

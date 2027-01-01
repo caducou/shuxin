@@ -12,9 +12,9 @@
 import {
   clamp, rng, TREE_PALETTES,
   leafShade, leafDir, leafSize, leafCap, drawLeaf, drawLeafCap,
-} from './tree.js?v=78';
-import { t } from './i18n.js?v=78';
-import { createTelemetry } from './telemetry.js?v=78';
+} from './tree.js?v=79';
+import { t } from './i18n.js?v=79';
+import { createTelemetry } from './telemetry.js?v=79';
 const { reportClientError } = createTelemetry({ toast: () => {} });
 
 const OWN_KEY = 'shuxin-roam-own';

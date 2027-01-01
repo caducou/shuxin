@@ -28,7 +28,7 @@ const EXPORT_MAX = 1000;         // 一次最多导出多少封
 const ADMIN_EXPORT_COOLDOWN = 30; // 同一后台会话两次导出最短间隔（秒）
 const ADMIN_BATCH_COOLDOWN = 5;   // 同一后台会话两次批量操作最短间隔（秒）
 const HSTS = 'max-age=31536000; includeSubDomains';
-const APP_VERSION = '78'; // 与 public/index.html 的 ?v= 保持一致，/api/health 与发版冒烟用
+const APP_VERSION = '79'; // 与 public/index.html 的 ?v= 保持一致，/api/health 与发版冒烟用
 
 // 启动脚本已移到 js/boot.js，公开页不再需要 script-src 'unsafe-inline'
 const PUBLIC_CSP =
@@ -109,10 +109,10 @@ async function counterCall(env, name, path, body) {
     return await res.json();
   } finally { clearTimeout(timer); }
 }
-async function currentViews(env, id, kvViews) {
+async function currentViews(env, id, kvViews, expiresAt = 0) {
   if (!countersAvailable(env)) return kvViews;
   try {
-    const r = await counterCall(env, 'view:' + id, '/value', { base: kvViews });
+    const r = await counterCall(env, 'view:' + id, '/value', { base: kvViews, expiresAt });
     return Math.max(0, Number(r.views) || 0);
   } catch { return kvViews; }
 }
@@ -250,13 +250,33 @@ export class Counters {
     }
     if (url.pathname === '/value') {
       const base = Math.max(0, Math.floor(Number(body.base) || 0));
-      const rec = await storage.get('views');
+      const expRaw = Number(body.expiresAt);
+      const reqExp = Number.isFinite(expRaw) && expRaw > 0 ? Math.floor(expRaw) : 0;
+      let rec = await storage.get('views');
+      // 清理已经到期的计数记录（闹钟延迟时由读取顺手兜底）
+      if (rec && Number(rec.expiresAt) > 0 && Number(rec.expiresAt) <= nowSec) {
+        await storage.delete('views');
+        rec = undefined;
+      }
+      const prevExp = Number(rec && rec.expiresAt) || 0;
+      const expiresAt = reqExp > 0 ? reqExp : prevExp;
       const views = Math.max(Number(rec && rec.v) || 0, base);
-      // 没记录且 views 为 0 时不落盘，避免仅预览/读取就为每封信创建一个空 DO 记录
-      if ((!rec && views > 0) || (rec && Number(rec.v) !== views)) {
+      // 已超过保留期：返回计数但不再落盘
+      if (reqExp > 0 && reqExp <= nowSec) {
+        if (rec) await storage.delete('views');
+        return reply({ ok: true, views });
+      }
+      // 没记录且 views 为 0 时不落盘，避免仅预览/读取就为每封信创建一个空 DO 记录；
+      // 读取路径也要带上 expiresAt，否则重建出来的记录没有到期时间、永远清不掉
+      if (views > 0 && (!rec || Number(rec.v) !== views || expiresAt !== prevExp)) {
         const nextRec = { v: views };
-        if (rec && Number(rec.expiresAt) > 0) nextRec.expiresAt = Number(rec.expiresAt);
+        if (expiresAt > 0) nextRec.expiresAt = expiresAt;
         await storage.put('views', nextRec);
+        if (expiresAt > 0) {
+          try {
+            if (typeof storage.setAlarm === 'function') await storage.setAlarm(expiresAt * 1000 + 60000);
+          } catch { /* ignore */ }
+        }
       }
       return reply({ ok: true, views });
     }
@@ -2219,7 +2239,8 @@ async function readLetter(id, req, env, ctx) {
     return json({ error: 'expired' }, 410);
   }
 
-  let views = await currentViews(env, id, Number(await env.LETTERS.get('views:' + id)) || 0);
+  let views = await currentViews(env, id, Number(await env.LETTERS.get('views:' + id)) || 0,
+    meta.e ? Number(meta.e) + KEEP_AFTER_EXPIRY : 0);
   // 限次信（“只看一次”等）在服务端交付时原子消费：不再依赖前端事后调用 /opened，
   // 绕过页面直接反复 GET 也会消耗次数；/opened 对限次信不再累加，无法替别人刷掉次数。
   if (meta.m) {
@@ -2342,7 +2363,7 @@ async function openLetter(id, req, env, ctx) {
 
   // 限次信在 GET 交付时已原子消费，这里不再累加，避免重复计数或被人无凭证刷掉次数
   if (meta.m != null) {
-    const views = await currentViews(env, id, storedViews);
+    const views = await currentViews(env, id, storedViews, meta.e ? Number(meta.e) + KEEP_AFTER_EXPIRY : 0);
     if (views >= Number(meta.m)) {
       bumpErrorMetric(env, ctx, 'open.limit');
       return json({ error: 'limit' }, 410);
@@ -2437,7 +2458,8 @@ async function manageLetter(id, req, env, ctx) {
   }
 
   const kvViews = Number(await env.LETTERS.get('views:' + id)) || 0;
-  const views = await currentViews(env, id, kvViews);
+  const views = await currentViews(env, id, kvViews,
+    got.metadata.e ? Number(got.metadata.e) + KEEP_AFTER_EXPIRY : 0);
   return json({
     id,
     createdAt: got.metadata.c,
@@ -3336,7 +3358,8 @@ async function adminGetLetter(id, env, actor = 'admin', readonly = false) {
   const rec = (await getAdminMeta(env, id, got.metadata)) || defaultAdminMeta(id, got.metadata, null);
   if (got.metadata.r) rec.revoked = true;
   const kvViews = Number(await env.LETTERS.get('views:' + id)) || 0;
-  const views = await currentViews(env, id, kvViews);
+  const views = await currentViews(env, id, kvViews,
+    got.metadata.e ? Number(got.metadata.e) + KEEP_AFTER_EXPIRY : 0);
   const row = publicRow(rec, views);
 
   if (!readonly) await audit(env, { actor,  letterId: id, action: 'letter_viewed', result: 'ok' });
@@ -4425,7 +4448,8 @@ async function letterPage(id, url, env, _req) {
     if (meta.r || (meta.e && now > meta.e)) dead = true;
     else if (meta.m) {
       const kvViews = Number(await env.LETTERS.get('views:' + id)) || 0;
-      const v = await currentViews(env, id, kvViews);
+      const v = await currentViews(env, id, kvViews,
+        meta.e ? Number(meta.e) + KEEP_AFTER_EXPIRY : 0);
       if (v >= meta.m) dead = true;
     }
   }
@@ -4508,7 +4532,7 @@ function managePage(_id) {
   <button class="ghost" id="back">回到首页</button>
   <p class="msg" id="msg" role="status"></p>
 </div>
-<script src="/js/manage.js?v=78"></script>
+<script src="/js/manage.js?v=79"></script>
 </body></html>`;
   return new Response(html, {
     headers: {
