@@ -12,9 +12,9 @@
 import {
   clamp, rng, TREE_PALETTES,
   leafShade, leafDir, leafSize, leafCap, drawLeaf, drawLeafCap,
-} from './tree.js?v=80';
-import { t } from './i18n.js?v=80';
-import { createTelemetry } from './telemetry.js?v=80';
+} from './tree.js?v=81';
+import { t } from './i18n.js?v=81';
+import { createTelemetry } from './telemetry.js?v=81';
 const { reportClientError } = createTelemetry({ toast: () => {} });
 
 const OWN_KEY = 'shuxin-roam-own';
@@ -45,6 +45,37 @@ const SAMPLE_LETTERS = [
 /* ---------- 数据 ----------
    站长寄语常驻；用户公开信从 GET /api/roam/letters 拉取后与寄语交错合并，
    接口失败/为空时只显示站长寄语。公开信是所有人都能读的，页面左下角注明来源。 */
+function mapLetter(l) {
+  return {
+    id: typeof l.id === 'string' ? l.id : '',
+    to: String(l.to || '路过的人').slice(0, 14),
+    from: String(l.from || '种树的人').slice(0, 14),
+    body: String(l.body).slice(0, 300),
+    theme: THEME_IDS.includes(l.theme) ? l.theme : 'leaves',
+    public: true,
+  };
+}
+
+/* 按 id 单独取一棵树：/roam?planted=<id> 打开的是分享链接或刚种下的树，
+   它可能不在最新 60 封里（或列表缓存还没刷新），用 ?ids= 精确回查兜底。
+   返回 { letter, settled }：settled=true 表示服务端明确答复过（找到/确认不存在），
+   网络失败时不误报「这棵树已经不在了」。 */
+async function fetchLetterById(id) {
+  try {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 3500);
+    const res = await fetch('/api/roam/letters?ids=' + encodeURIComponent(id), { signal: ctrl.signal });
+    clearTimeout(timer);
+    if (!res.ok) return { letter: null, settled: false };
+    const data = await res.json().catch(() => null);
+    if (!data || !Array.isArray(data.letters)) return { letter: null, settled: false };
+    const hit = data.letters.find(l => l && l.id === id && typeof l.body === 'string' && l.body.trim());
+    return { letter: hit ? mapLetter(hit) : null, settled: true };
+  } catch {
+    return { letter: null, settled: false };
+  }
+}
+
 async function loadLetters() {
   let userLetters = [];
   let failed = false;
@@ -58,20 +89,31 @@ async function loadLetters() {
       const data = await res.json().catch(() => null);
       const list = data && Array.isArray(data.letters) ? data.letters : [];
       userLetters = list.filter(l => l && typeof l.body === 'string' && l.body.trim())
-        .map(l => ({
-          id: typeof l.id === 'string' ? l.id : '',
-          to: String(l.to || '路过的人').slice(0, 14),
-          from: String(l.from || '种树的人').slice(0, 14),
-          body: String(l.body).slice(0, 300),
-          theme: THEME_IDS.includes(l.theme) ? l.theme : 'leaves',
-          public: true,
-        }));
+        .map(mapLetter);
     }
   } catch { failed = true; /* 接口不通：只显示站长寄语，并给重试入口 */ }
-  if (!userLetters.length) return { letters: SAMPLE_LETTERS, sample: true, failed };
+  const params = new URLSearchParams(location.search);
+  const plantedId = params.get('planted') || '';
+  const fromShare = params.get('from') === 'share';
+  // 分享出去的树可能超出最新 60 封（或刚种下时列表缓存尚未刷新），单独按 id 回查
+  let plantedFound = !!plantedId && userLetters.some(l => l.id === plantedId);
+  let plantedSettled = false;
+  if (plantedId && !plantedFound) {
+    const extra = await fetchLetterById(plantedId);
+    plantedSettled = extra.settled;
+    if (extra.letter) {
+      userLetters.unshift(extra.letter);
+      plantedFound = true;
+    }
+  }
   // 刚种下的树排最前面，回来就能找到；站长寄语固定占位（每隔一棵必有一封寄语，
   // 12 封全在前 24 个位置），公开信再多也挤不掉；展示的公开信封顶 36 封
-  const plantedId = new URLSearchParams(location.search).get('planted') || '';
+  if (!userLetters.length) {
+    return {
+      letters: SAMPLE_LETTERS, sample: true, failed,
+      plantedId, plantedFound: false, plantedSettled, fromShare,
+    };
+  }
   userLetters.sort((a, b) => (b.id === plantedId) - (a.id === plantedId));
   userLetters = userLetters.slice(0, 36);
   const merged = [];
@@ -84,7 +126,7 @@ async function loadLetters() {
     const idx = merged.findIndex(l => l.id === plantedId);
     if (idx > 0) merged.unshift(merged.splice(idx, 1)[0]);
   }
-  return { letters: merged, sample: false, plantedId, failed };
+  return { letters: merged, sample: false, plantedId, plantedFound, plantedSettled, fromShare, failed };
 }
 
 /* ---------- 树精灵：与首页树冠同一套叶片绘制 ---------- */
@@ -983,7 +1025,7 @@ async function boot() {
   const loadingNote = document.getElementById('dataNote');
   loadingNote.textContent = t('roam.loading');
   loadingNote.hidden = false;
-  const { letters, plantedId, failed } = await loadLetters();
+  const { letters, plantedId, plantedFound, plantedSettled, fromShare, failed } = await loadLetters();
   if (failed) reportClientError('roam_load_failed');
   buildWorld(letters);
   letterSeq = letters;
@@ -995,9 +1037,12 @@ async function boot() {
   if (plantedId) {
     const mine = trees.find(t => t.letter && t.letter.id === plantedId);
     if (mine) {
-      document.getElementById('hint').textContent = t('roam.planted_hint');
+      document.getElementById('hint').textContent = fromShare ? t('roam.shared_hint') : t('roam.planted_hint');
       player.z = Math.max(0, mine.z - 9);
       setTimeout(() => goToTree(mine), 350);
+    } else if (plantedSettled && !plantedFound) {
+      // 服务端确认这棵树已过期/被删：明确告知，不让人对着空路找
+      document.getElementById('hint').textContent = t('roam.planted_gone');
     }
   }
 }

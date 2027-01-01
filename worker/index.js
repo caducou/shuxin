@@ -28,7 +28,7 @@ const EXPORT_MAX = 1000;         // 一次最多导出多少封
 const ADMIN_EXPORT_COOLDOWN = 30; // 同一后台会话两次导出最短间隔（秒）
 const ADMIN_BATCH_COOLDOWN = 5;   // 同一后台会话两次批量操作最短间隔（秒）
 const HSTS = 'max-age=31536000; includeSubDomains';
-const APP_VERSION = '80'; // 与 public/index.html 的 ?v= 保持一致，/api/health 与发版冒烟用
+const APP_VERSION = '81'; // 与 public/index.html 的 ?v= 保持一致，/api/health 与发版冒烟用
 
 // 启动脚本已移到 js/boot.js，公开页不再需要 script-src 'unsafe-inline'
 const PUBLIC_CSP =
@@ -1711,28 +1711,35 @@ async function listRoamLetters(env, limit = ROAM_LIST_LIMIT, { reports = false }
   for (let page = 0; page < ROAM_SCAN_PAGES && out.length < limit; page++) {
     const r = await env.LETTERS.list({ prefix: ROAM_PREFIX, limit: ROAM_SCAN_PAGE_SIZE, cursor });
     const keys = (r && r.keys) || [];
-    for (const k of keys) {
-      if (out.length >= limit) break;
-      try {
-        const raw = await env.LETTERS.get(k.name);
-        if (!raw) continue;
-        const d = JSON.parse(raw);
-        if (!d || typeof d.body !== 'string' || !d.body.trim()) continue;
-        const rec = {
-          ...roamPublicFields(d, k.name),
-          _key: k.name,
-          _deleteHash: typeof d.deleteHash === 'string' ? d.deleteHash : '',
-        };
-        if (reports) {
-          let count = 0;
-          try {
-            const rep = JSON.parse(await env.LETTERS.get('roamrep:' + rec.id) || 'null');
-            count = Math.max(0, Number(rep && rep.count) || 0);
-          } catch { count = 0; }
-          rec.reports = count;
-        }
-        out.push(rec);
-      } catch { /* 坏记录跳过，不拖垮列表 */ }
+    // 同一页内按 8 并发读取记录（结果保持原始顺序），比逐条串行等 KV 快得多；
+    // 每读完一批再检查是否已凑满，避免为一页 200 条全量发起读请求
+    for (let i = 0; i < keys.length && out.length < limit; i += 8) {
+      const chunk = keys.slice(i, i + 8);
+      const rows = await mapLimit(chunk, 8, async k => {
+        try {
+          const raw = await env.LETTERS.get(k.name);
+          if (!raw) return null;
+          const d = JSON.parse(raw);
+          if (!d || typeof d.body !== 'string' || !d.body.trim()) return null;
+          const rec = {
+            ...roamPublicFields(d, k.name),
+            _key: k.name,
+            _deleteHash: typeof d.deleteHash === 'string' ? d.deleteHash : '',
+          };
+          if (reports) {
+            let count = 0;
+            try {
+              const rep = JSON.parse(await env.LETTERS.get('roamrep:' + rec.id) || 'null');
+              count = Math.max(0, Number(rep && rep.count) || 0);
+            } catch { count = 0; }
+            rec.reports = count;
+          }
+          return rec;
+        } catch { return null; /* 坏记录跳过，不拖垮列表 */ }
+      });
+      for (const rec of rows) {
+        if (rec && out.length < limit) out.push(rec);
+      }
     }
     if (!r || r.list_complete || !r.cursor) break;
     cursor = r.cursor;
@@ -1886,7 +1893,8 @@ async function roamLettersList(env, url) {
     const nowSec = Math.floor(Date.now() / 1000);
     const found = new Map();
     const unresolved = new Set();
-    for (const id of ids) {
+    // 多个 id 并行查索引（最多 8 并发），「我种过的树」有 50 棵时不再串行等 100 次 KV
+    const lookedUp = await mapLimit(ids, 8, async id => {
       try {
         const ref = await env.LETTERS.get(ROAM_ID_PREFIX + id);
         if (ref && ref.startsWith(ROAM_PREFIX) && ref.endsWith(':' + id)) {
@@ -1895,16 +1903,17 @@ async function roamLettersList(env, url) {
             const d = JSON.parse(raw);
             if (d && typeof d.body === 'string' && d.body.trim()) {
               const pub = roamPublicFields(d, ref);
-              if (pub.id === id) {
-                found.set(id, pub);
-                continue;
-              }
+              if (pub.id === id) return pub;
             }
           }
         }
       } catch { /* 单条坏记录或 KV 抖动：留给下面扫描兜底 */ }
-      unresolved.add(id);
-    }
+      return null;
+    });
+    ids.forEach((id, i) => {
+      if (lookedUp[i]) found.set(id, lookedUp[i]);
+      else unresolved.add(id);
+    });
     let complete = true;
     if (unresolved.size) {
       let cursor;
@@ -1913,27 +1922,32 @@ async function roamLettersList(env, url) {
         try { r = await env.LETTERS.list({ prefix: ROAM_PREFIX, limit: ROAM_SCAN_PAGE_SIZE, cursor }); }
         catch { complete = false; break; }
         const keys = (r && r.keys) || [];
+        // 先挑出本页里还没解决的 id，再按 8 并发读取，避免串行扫整页
+        const cand = [];
         for (const k of keys) {
-          if (!unresolved.size) break;
           const keyName = String(k && k.name || '');
           const tail = keyName.split(':').pop() || '';
-          if (!unresolved.has(tail)) continue;
+          if (unresolved.has(tail)) cand.push(keyName);
+        }
+        const rows = await mapLimit(cand, 8, async keyName => {
           try {
             const raw = await env.LETTERS.get(keyName);
-            if (!raw) continue;
+            if (!raw) return null;
             const d = JSON.parse(raw);
-            if (!d || typeof d.body !== 'string' || !d.body.trim()) continue;
-            const pub = roamPublicFields(d, keyName);
-            if (!unresolved.has(pub.id)) continue;
-            found.set(pub.id, pub);
-            unresolved.delete(pub.id);
-            // 惰性补建索引，TTL 与记录剩余寿命对齐
-            try {
-              await env.LETTERS.put(ROAM_ID_PREFIX + pub.id, keyName, {
-                expirationTtl: roamRemainingTtl(d, nowSec),
-              });
-            } catch { /* 索引补建失败下次回查会再扫到 */ }
-          } catch { /* 单条坏记录跳过 */ }
+            if (!d || typeof d.body !== 'string' || !d.body.trim()) return null;
+            return { keyName, d, pub: roamPublicFields(d, keyName) };
+          } catch { return null; /* 单条坏记录跳过 */ }
+        });
+        for (const row of rows) {
+          if (!row || !unresolved.has(row.pub.id)) continue;
+          found.set(row.pub.id, row.pub);
+          unresolved.delete(row.pub.id);
+          // 惰性补建索引，TTL 与记录剩余寿命对齐
+          try {
+            await env.LETTERS.put(ROAM_ID_PREFIX + row.pub.id, row.keyName, {
+              expirationTtl: roamRemainingTtl(row.d, nowSec),
+            });
+          } catch { /* 索引补建失败下次回查会再扫到 */ }
         }
         if (!r || r.list_complete || !r.cursor) break;
         cursor = r.cursor;
@@ -4398,7 +4412,7 @@ async function roamLetterPage(id, url, env) {
   const title = '写给' + pub.to + '的信 · ' + pub.from + ' · 见信如树';
   const desc = Array.from(pub.body.replace(/\s+/g, ' ').trim()).slice(0, 72).join('') || '路边的一棵树上挂着一封信，点开读一读。';
   const canonical = url.origin + '/roam/l/' + id;
-  const go = '/roam?planted=' + id;
+  const go = '/roam?planted=' + id + '&from=share';
   let res;
   try { res = await env.ASSETS.fetch(new URL('/roam.html', url)); }
   catch { return notFound(); }
@@ -4529,7 +4543,7 @@ function managePage(_id) {
   <button class="ghost" id="back">回到首页</button>
   <p class="msg" id="msg" role="status"></p>
 </div>
-<script src="/js/manage.js?v=80"></script>
+<script src="/js/manage.js?v=81"></script>
 </body></html>`;
   return new Response(html, {
     headers: {

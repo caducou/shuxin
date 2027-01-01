@@ -482,12 +482,12 @@ ok(admin13.includes('id="healthCard"') && admin13.includes('id="healthRefresh"')
   '后台缺少运行健康视图或 Turnstile 未启用提示');
 ok(html.includes('id="shareRisk"') && html.includes('id="updateBar"') && html.includes('id="updateBtn"') &&
   !html.includes('js/tree.js?v=') && app.includes('function ensureFx') &&
-  app.includes("import('./tree.js?v=80')") && app.includes('function scheduleTreeLoad'),
+  app.includes("import('./tree.js?v=81')") && app.includes('function scheduleTreeLoad'),
   '首页缺少分享前提示/更新条，或 tree.js 未改为按需加载');
 ok(app.includes('站长寄语本地轮播') && app.includes('flushTelemetry') &&
   app.includes("fetch('/api/telemetry'") && app.includes('updatefound') && app.includes('unlock_failed') &&
   app.includes('font_failed') && app.includes('long_link_fallback'), '前端缺少遥测/更新检测');
-ok(read('public/sw.js').includes('shuxin-v65') && read('public/sw.js').includes('OFFLINE_HTML') &&
+ok(read('public/sw.js').includes('shuxin-v66') && read('public/sw.js').includes('OFFLINE_HTML') &&
   read('public/sw.js').includes("statusText: 'offline'"), 'Service Worker 缺少离线降级');
 ok(read('privacy.html').includes('短代码计数') && read('privacy.html').includes('sessionStorage'),
   '隐私说明缺少客户端上报口径');
@@ -640,6 +640,17 @@ ok(w32.includes('async function scheduleCounterAlarm(storage)') &&
   read('.github/workflows/ci.yml').includes("branches: ['**']") &&
   read('CHANGELOG.md').includes('第三十二轮'),
   'DO 闹钟调度、部署 E2E 门禁、CI 分支过滤或 CHANGELOG 第三十二轮缺失');
+
+// 第三十三轮：旧树分享链接按 id 回查 / 漫游读取并发化
+const w33 = read('worker/index.js');
+ok(w33.includes("&from=share") && w33.includes('await mapLimit(chunk, 8,') &&
+  w33.includes('await mapLimit(ids, 8,') && w33.includes('await mapLimit(cand, 8,') &&
+  read('public/js/roam.js').includes('async function fetchLetterById') &&
+  read('public/js/roam.js').includes('plantedSettled') &&
+  read('public/js/i18n.js').includes("'roam.shared_hint'") &&
+  read('public/js/i18n.js').includes("'roam.planted_gone'") &&
+  read('CHANGELOG.md').includes('第三十三轮'),
+  '旧树分享链接按 id 回查、漫游并发读取或 CHANGELOG 第三十三轮缺失');
 
 if (fails.length) {
   console.error('自检失败：');

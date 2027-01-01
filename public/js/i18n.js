@@ -137,6 +137,8 @@ const DICT = {
     'roam.delete_own': '删掉我种的这棵树',
     'roam.continue': '继续漫游',
     'roam.planted_hint': '你的树种好了，就在前面',
+    'roam.shared_hint': '分享给你的那棵树，就在前面',
+    'roam.planted_gone': '这棵树已经不在这条路上了，看看别的信吧',
   },
 };
 
