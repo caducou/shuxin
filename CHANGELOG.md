@@ -2,6 +2,13 @@
 
 项目按轮次与版次迭代；最新版本见仓库根目录 [README.md](README.md)。每条记录保留当时的变更内容、版本号（`?v=` / Service Worker 缓存名 `shuxin-vN` / `APP_VERSION`）与验证结果。
 
+## 第三十二轮：DO 多记录闹钟合并、部署前置 E2E 与版本标签（v80）
+
+- **DO 闹钟按最早到期统一调度**：同一个 `Counters` 对象只有一个 alarm，create / views / report 三类状态可能同时存在。此前各写入路径各自 `setAlarm`，后写入的较晚到期时间会覆盖更早的闹钟；读取时虽有懒过期判断、不会算错计数，但较早到期的记录要等更晚的闹钟才删除。新增 `scheduleCounterAlarm(storage)` 收集三类记录的到期时间，只设置最早的一个；`alarm()` 一次清理全部到期记录后，也按剩余记录里最早的到期时间重设下一个闹钟。补充同一对象三类记录共存的闹钟测试。
+- **部署前置补 E2E**：`.github/workflows/deploy.yml` 在部署前新增 Playwright 安装与 `npx playwright test`，不再只依赖并行触发的 CI 结果。
+- **版本标签补齐与 CI 触发范围**：回补 `v53`～`v79` 的 annotated tag（指向各版本最终线上提交）；`ci.yml` 的 push 触发限定为分支（`branches: ['**']`），推送版本 tag 不会为每个 tag 各触发一次 CI。
+- **版本与校验**：`?v=80`、`shuxin-v65`、`APP_VERSION=80`；`worker/test.mjs` 第三十轮补充多记录闹钟断言（共 1250 条），`worker/check.mjs` 同步；Playwright 全量通过。
+
 ## 第三十一轮：读取路径补齐打开次数保留期（v79）
 
 - **修复 `/value` 读取路径重建无过期视图记录**：`currentViews` 读取打开次数时没有把信件到期时间传给计数 DO，`/value` 在记录不存在或计数变化时写回 `views` 不带 `expiresAt`、也不设闹钟；管理页、后台详情等读取路径会为信件重新创建没有到期时间的记录，绕过 v78 的“到期后 30 天清理”。现在 `currentViews` 接受 `expiresAt` 并传给 `/value`（`meta.e + 30 天`），写入时带过期时间并设置到期闹钟；DO 中已到期的视图记录在读取时顺手删除，超过保留期的读取只返回计数、不再落盘。

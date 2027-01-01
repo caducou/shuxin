@@ -45,6 +45,13 @@ jobs:
           BASE_REF: ${{ github.event.before || 'HEAD~1' }}
         run: node worker/version-gate.mjs --base "$BASE_REF"
 
+      # 部署前置同样跑完整 Playwright E2E：不能只依赖并行触发的 CI 结果
+      - name: Install Chromium for Playwright
+        run: npx playwright install --with-deps chromium
+
+      - name: Run browser tests
+        run: npx playwright test
+
       - name: Deploy with Wrangler
         uses: cloudflare/wrangler-action@v3
         with:

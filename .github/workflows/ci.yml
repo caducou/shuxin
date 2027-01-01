@@ -2,6 +2,8 @@ name: CI
 
 on:
   push:
+    # 只对分支 push 跑 CI；推送版本 tag（git push --tags）不应为每个 tag 各触发一次 CI
+    branches: ['**']
   pull_request:
 
 permissions:

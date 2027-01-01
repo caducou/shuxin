@@ -183,7 +183,7 @@ npm run backfill:roam                            # 历史漫游公开信补建 r
 
 ## 部署与运维
 
-站点跑在 Cloudflare Worker（自定义域 `caducous.indevs.in`）+ KV + Durable Object（`COUNTERS`）+ Static Assets；push 到 `main` 由 `.github/workflows/deploy.yml` 自动部署并冒烟（部署前同样跑 lint、单测、自检与版本门禁），`ci.yml` 负责 lint、单测、自检、版本门禁与 Playwright E2E。日常手动发布一条命令：`npx wrangler deploy`（需先配置 `CLOUDFLARE_API_TOKEN` 或 Global API Key，见运维文档）。
+站点跑在 Cloudflare Worker（自定义域 `caducous.indevs.in`）+ KV + Durable Object（`COUNTERS`）+ Static Assets；push 到 `main` 由 `.github/workflows/deploy.yml` 自动部署并冒烟（部署前同样跑 lint、单测、自检、版本门禁与 Playwright E2E），`ci.yml` 负责分支 push / PR 的 lint、单测、自检、版本门禁与 Playwright E2E。每个版本对应仓库 tag `vN`（v53～v79 已回补 annotated tag，v80 起随版本发布），可 `git checkout vN` 回溯；旧 v47～v52 为轻量 tag。日常手动发布一条命令：`npx wrangler deploy`（需先配置 `CLOUDFLARE_API_TOKEN` 或 Global API Key，见运维文档）。
 
 | 文档 | 内容 |
 | --- | --- |
@@ -451,8 +451,9 @@ Workers 运行时 WebCrypto 的 PBKDF2 迭代上限是 **10 万次**（超过会
 
 ## 版本历史
 
-当前版本：**v79**（前端 `?v=79`、Service Worker 缓存 `shuxin-v64`、`APP_VERSION=79`）。
+当前版本：**v80**（前端 `?v=80`、Service Worker 缓存 `shuxin-v65`、`APP_VERSION=80`）。
 
+- 第三十二轮（v80）：同一个 `Counters` DO 的 create / views / report 三类记录由 `scheduleCounterAlarm` 统一收集到期时间、只设置最早的闹钟（避免后写入的较晚到期时间覆盖更早的闹钟），`alarm()` 一次清理所有到期记录后按剩余记录最早到期重设；`deploy.yml` 部署前补跑完整 Playwright E2E；回补 `v53`～`v79` annotated tag，`ci.yml` 的 push 触发限定为分支，推送版本标签不再触发 CI。
 - 第三十一轮（v79）：打开次数的读取路径（`currentViews` → DO `/value`）补传 `expiresAt` 并设置到期闹钟；`/value` 写回视图记录必须携带过期时间，已到期记录读取时顺手删除、超过保留期的读取不再落盘，避免管理页/后台详情为过期信重建永远清不掉的打开次数记录。
 - 第三十轮（v78）：修复 v76 引入的全站漫游日配额闹钟计算错误（`hour: 0` 导致闹钟落在 1970 年、计数被立即清空）；日配额 DO 改为显式 `resetAt`（次日 UTC 0 点）并统一 `retry-after`；举报 DO 状态写入 180 天过期时间、打开次数 DO 写入信件到期后 30 天过期时间并由闹钟清理，`/value` 零值不再落盘空记录；回查「我种过的树」时校验 `roamid:` 索引与记录 id 一致并修复写坏索引；部署工作流补跑版本门禁。
 - 第二十九轮（v77）：cron 定时修复改 16 并发分批读取，补建最近一页缺失索引后顺带清理主记录已失效或值非法的悬空 `roamid:` 索引（KV 读失败不误删）；E2E 每次运行改用系统临时目录下的独立持久化目录并在结束后自动清理（`tests/e2e/global-teardown.mjs`）；生产已核对 2 条漫游主记录均有 `roamid:` 索引并执行正式回填，cron 每小时成功调用，错误指标中无 `roam.report_purge_failed`。

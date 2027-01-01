@@ -28,7 +28,7 @@ const EXPORT_MAX = 1000;         // 一次最多导出多少封
 const ADMIN_EXPORT_COOLDOWN = 30; // 同一后台会话两次导出最短间隔（秒）
 const ADMIN_BATCH_COOLDOWN = 5;   // 同一后台会话两次批量操作最短间隔（秒）
 const HSTS = 'max-age=31536000; includeSubDomains';
-const APP_VERSION = '79'; // 与 public/index.html 的 ?v= 保持一致，/api/health 与发版冒烟用
+const APP_VERSION = '80'; // 与 public/index.html 的 ?v= 保持一致，/api/health 与发版冒烟用
 
 // 启动脚本已移到 js/boot.js，公开页不再需要 script-src 'unsafe-inline'
 const PUBLIC_CSP =
@@ -117,6 +117,27 @@ async function currentViews(env, id, kvViews, expiresAt = 0) {
   } catch { return kvViews; }
 }
 
+/* 同一 Durable Object 只有一个闹钟：create / views / report 三类状态可能同时存在，
+   每次都把它们的到期时间收集起来、只设置最早的一个，避免后写入的较晚到期时间覆盖更早的闹钟。 */
+async function scheduleCounterAlarm(storage) {
+  if (!storage || typeof storage.setAlarm !== 'function') return;
+  try {
+    const nowSec = Math.floor(Date.now() / 1000);
+    const due = [];
+    const create = await storage.get('create');
+    if (create) {
+      const resetAt = Number(create.resetAt) > 0 ? Number(create.resetAt) : (Number(create.hour) + 1) * 3600;
+      if (resetAt > nowSec) due.push(resetAt);
+    }
+    const views = await storage.get('views');
+    if (views && Number(views.expiresAt) > nowSec) due.push(Number(views.expiresAt));
+    const report = await storage.get('report');
+    if (report && Number(report.expiresAt) > nowSec) due.push(Number(report.expiresAt));
+    if (!due.length) return;
+    await storage.setAlarm(Math.min(...due) * 1000 + 60000);
+  } catch { /* ignore */ }
+}
+
 export class Counters {
   constructor(state, env) {
     this.state = state;
@@ -133,29 +154,23 @@ export class Counters {
     try {
       const nowSec = Math.floor(Date.now() / 1000);
       const storage = this.state.storage;
-      const reschedule = async exp => {
-        if (exp > nowSec && typeof storage.setAlarm === 'function') {
-          try { await storage.setAlarm(exp * 1000 + 60000); } catch { /* ignore */ }
-        }
-      };
       const rec = await storage.get('create');
       if (rec) {
         const resetAt = Number(rec.resetAt) > 0 ? Number(rec.resetAt) : (Number(rec.hour) + 1) * 3600;
         if (resetAt <= nowSec) await storage.delete('create');
-        else await reschedule(resetAt);
       }
       const views = await storage.get('views');
       if (views) {
         const exp = Number(views.expiresAt) || 0;
         if (exp && exp <= nowSec) await storage.delete('views');
-        else await reschedule(exp);
       }
       const rep = await storage.get('report');
       if (rep) {
         const exp = Number(rep.expiresAt) || 0;
         if (exp && exp <= nowSec) await storage.delete('report');
-        else await reschedule(exp);
       }
+      // 一次闹钟可能同时清掉多个到期记录；剩余记录里最早的到期时间重新设成下一个闹钟
+      await scheduleCounterAlarm(storage);
     } catch { /* ignore */ }
   }
   async handle(req) {
@@ -191,11 +206,7 @@ export class Counters {
       rec.resetAt = resetAt;
       await storage.put('create', rec);
       // 到期后再等 60 秒清掉记录，DO storage 不会随运行时间无限保留
-      try {
-        if (typeof storage.setAlarm === 'function') {
-          await storage.setAlarm(resetAt * 1000 + 60000);
-        }
-      } catch { /* ignore */ }
+      await scheduleCounterAlarm(storage);
       return reply({ ok: true, used: rec.n, limit });
     }
     if (url.pathname === '/create/release') {
@@ -272,11 +283,7 @@ export class Counters {
         const nextRec = { v: views };
         if (expiresAt > 0) nextRec.expiresAt = expiresAt;
         await storage.put('views', nextRec);
-        if (expiresAt > 0) {
-          try {
-            if (typeof storage.setAlarm === 'function') await storage.setAlarm(expiresAt * 1000 + 60000);
-          } catch { /* ignore */ }
-        }
+        await scheduleCounterAlarm(storage);
       }
       return reply({ ok: true, views });
     }
@@ -302,11 +309,7 @@ export class Counters {
       const nextRec = { v: next };
       if (keepExp > 0) nextRec.expiresAt = keepExp;
       await storage.put('views', nextRec);
-      if (keepExp > 0) {
-        try {
-          if (typeof storage.setAlarm === 'function') await storage.setAlarm(keepExp * 1000 + 60000);
-        } catch { /* ignore */ }
-      }
+      await scheduleCounterAlarm(storage);
       return reply({ ok: true, views: next, maxViews: max });
     }
     if (url.pathname === '/login/begin') {
@@ -352,20 +355,14 @@ export class Counters {
       if (ipHash && Number(seen[ipHash]) > nowSec) {
         const expiresAt = prevExp > nowSec ? prevExp : nowSec + retention;
         await storage.put('report', { count: count0, seen, expiresAt });
-        try {
-          if (typeof storage.setAlarm === 'function') await storage.setAlarm(expiresAt * 1000 + 60000);
-        } catch { /* ignore */ }
+        await scheduleCounterAlarm(storage);
         return reply({ ok: true, already: true, count: count0, expiresAt });
       }
       if (ipHash) seen[ipHash] = nowSec + dedupeSec;
       const count = count0 + 1;
       const expiresAt = nowSec + retention;
       await storage.put('report', { count, seen, expiresAt });
-      try {
-        if (typeof storage.setAlarm === 'function') {
-          await storage.setAlarm(expiresAt * 1000 + 60000);
-        }
-      } catch { /* ignore */ }
+      await scheduleCounterAlarm(storage);
       return reply({ ok: true, already: false, count, expiresAt });
     }
     return reply({ ok: false, error: 'not_found' }, 404);
@@ -4532,7 +4529,7 @@ function managePage(_id) {
   <button class="ghost" id="back">回到首页</button>
   <p class="msg" id="msg" role="status"></p>
 </div>
-<script src="/js/manage.js?v=79"></script>
+<script src="/js/manage.js?v=80"></script>
 </body></html>`;
   return new Response(html, {
     headers: {

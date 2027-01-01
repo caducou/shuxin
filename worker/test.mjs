@@ -2418,7 +2418,7 @@ async function testRound10ReviewTier1() {
   const health = await call(envH, '/api/health');
   await eq(health.status, 200, '/api/health 应 200');
   const hj = await health.json();
-  ok(hj.ok === true && hj.kv === true && String(hj.version) === '79', '健康检查返回 ok/kv/version');
+  ok(hj.ok === true && hj.kv === true && String(hj.version) === '80', '健康检查返回 ok/kv/version');
   ok((await call(envH, '/api/health', { method: 'POST' })).status === 405, '/api/health 仅允许 GET');
   const offEnv = makeEnv();
   offEnv.LETTERS.get = async () => { throw new Error('kv down'); };
@@ -2667,7 +2667,7 @@ async function testRound13ReviewOps() {
 
   // 5) 运行健康：Turnstile 未启用/DO/索引/错误指标/清理队列，以及配置接口字段
   const cfg = await (await call(env, '/api/config')).json();
-  ok(cfg.counters === true && cfg.version === '79', '/api/config 应返回计数模块状态与版本');
+  ok(cfg.counters === true && cfg.version === '80', '/api/config 应返回计数模块状态与版本');
   await eq((await call(env, '/admin/api/health')).status, 401, '健康接口需管理员登录');
   await env.LETTERS.put('metric:client:' + day + ':unlock_failed', '60', { expirationTtl: 600 });
   const st = await (await call(env, '/admin/api/stats', { headers: H })).json();
@@ -2725,14 +2725,14 @@ async function testRound13ReviewOps() {
     appSrc.includes("reportClientError('unlock_failed')") && appSrc.includes("reportClientError('font_failed')") &&
     appSrc.includes("reportClientError('sw_updated')") && appSrc.includes("reportClientError('counters_degraded')") &&
     appSrc.includes("reportClientError('offline_start')"), '前端错误可观测性代码不完整');
-  ok(appSrc.includes('function ensureFx') && appSrc.includes("import('./tree.js?v=79')") &&
+  ok(appSrc.includes('function ensureFx') && appSrc.includes("import('./tree.js?v=80')") &&
     appSrc.includes('function scheduleTreeLoad') && !html.includes('js/tree.js?v='),
     'tree.js 应改为按需动态加载且不在首页预加载');
   ok(css.includes('@media (min-width:640px) and (min-height:900px)') && css.includes('.card-box{top:50%}') &&
     css.includes('.read-dock{bottom:max(96px'), '高屏桌面阅读纵向节奏未进一步收紧');
   ok(html.includes('id="updateBar"') && html.includes('id="updateBtn"') && css.includes('.update-bar{') &&
     appSrc.includes("reg.addEventListener('updatefound'") && swSrc.includes('OFFLINE_HTML') &&
-    swSrc.includes('shuxin-v64') && swSrc.includes("statusText: 'offline'"), 'SW 离线降级/新版本提示条不完整');
+    swSrc.includes('shuxin-v65') && swSrc.includes("statusText: 'offline'"), 'SW 离线降级/新版本提示条不完整');
   ok(adminSrc.includes('id="healthCard"') && adminSrc.includes('id="healthRefresh"') &&
     adminSrc.includes('function renderHealth') && adminSrc.includes('当前未启用 Turnstile') &&
     adminSrc.includes('indexMetaMaxId') && adminSrc.includes('clientErrors'), '后台缺少运行健康视图');
@@ -2832,7 +2832,7 @@ async function testRound14EngineeringAndDr() {
     '前端应展示预览只读提示并在 localhost 启用 SW');
   ok(workerSrc.includes('function isPreviewHost') && workerSrc.includes('INDEX_SCALE_WARN') &&
     workerSrc.includes('index_scale_near_limit'), 'Worker 缺少预览只读保护或扩容阈值提示');
-  ok(swSrc.includes('shuxin-v64'), 'SW 缓存版本应升级到 shuxin-v64');
+  ok(swSrc.includes('shuxin-v65'), 'SW 缓存版本应升级到 shuxin-v65');
 }
 
 /* ---------- 第十五轮：后台 N+1 优化 / 多管理员角色 ---------- */
@@ -3012,9 +3012,9 @@ async function testRound15AdminPerfAndRoles() {
     htmlSrc.includes('id="photoTools"') && htmlSrc.includes('id="photoRotateL"') && htmlSrc.includes('id="photoFocus"'),
     '首页应包含二维码、回一封与照片调整控件');
   ok(frontSrc.includes('makeQrSvg') && frontSrc.includes('renderPhotoFromSource') && frontSrc.includes('replyTo') &&
-    frontSrc.includes("import('./tree.js?v=79')") && frontSrc.includes("from './i18n.js"),
+    frontSrc.includes("import('./tree.js?v=80')") && frontSrc.includes("from './i18n.js"),
     '前端模块应接入二维码/照片调整/i18n 与按需加载');
-  ok(swSrc.includes("'./js/qr.js?v=79'") && swSrc.includes("'./js/i18n.js?v=79'") && swSrc.includes("'./js/turnstile.js?v=79'"),
+  ok(swSrc.includes("'./js/qr.js?v=80'") && swSrc.includes("'./js/i18n.js?v=80'") && swSrc.includes("'./js/turnstile.js?v=80'"),
     'SW 预缓存应包含拆分后的新模块');
   const robotsSrc = readFileSync(new URL('../public/robots.txt', import.meta.url), 'utf8');
   ok(robotsSrc.includes('Sitemap: https://caducous.indevs.in/sitemap.xml'), 'robots.txt 应声明 sitemap');
@@ -3234,10 +3234,10 @@ async function testRound18Hardening() {
     frontSrc.includes("state.revoked") && frontSrc.includes('function confirmAgain') &&
     frontSrc.includes("t('reply.draft_kept'") && !frontSrc.includes('readWait') &&
     frontSrc.includes('window.XMLSerializer'), '前端应包含状态兜底、撤回闭锁、再写确认、回一封提示且无等待提示');
-  ok(tsSrc.includes("from './i18n.js?v=79'") && tsSrc.includes('configFailed'),
+  ok(tsSrc.includes("from './i18n.js?v=80'") && tsSrc.includes('configFailed'),
     'Turnstile 模块应带版本号 import 并区分配置失败');
   ok(swSrc.includes('MARKER') && !/cache:\s*['"]reload['"]/.test(swSrc) &&
-    swSrc.includes("'./js/i18n.js?v=79'") && swSrc.includes('shuxin-v64'),
+    swSrc.includes("'./js/i18n.js?v=80'") && swSrc.includes('shuxin-v65'),
     'SW 应去重预缓存、按完成标记保留旧缓存且模块 import 带版本号');
   ok(workerSrc.includes('admin_unconfigured') && workerSrc.includes('dummyAdminVerify') &&
     workerSrc.includes('bad_origin') && workerSrc.includes('async scheduled') &&
@@ -3272,12 +3272,12 @@ async function testRound19Regressions() {
     !frontSrc.includes("letter.style.fontSize = '12px'"),
     'fitText 应按 zoom 反推字号（iOS 实际 16→12px），不能内联写死 12px');
   // 2) 字体与 QR vendor 带版本号，老用户能拿到子集字体/新 vendor
-  ok(htmlSrc.includes('/fonts/fusion-pixel-12-hans.woff2?v=79') &&
-    cssSrc.includes('fonts/fusion-pixel-12-hans.woff2?v=79') &&
-    swSrc.includes("'./fonts/fusion-pixel-12-hans.woff2?v=79'") &&
-    privacySrc.includes('/fonts/fusion-pixel-12-hans.woff2?v=79') &&
-    frontSrc.includes("'./js/vendor/qrcode.js?v=79'"),
-    '字体（preload/CSS/SW/隐私页）与 QR vendor 应统一带 ?v=79');
+  ok(htmlSrc.includes('/fonts/fusion-pixel-12-hans.woff2?v=80') &&
+    cssSrc.includes('fonts/fusion-pixel-12-hans.woff2?v=80') &&
+    swSrc.includes("'./fonts/fusion-pixel-12-hans.woff2?v=80'") &&
+    privacySrc.includes('/fonts/fusion-pixel-12-hans.woff2?v=80') &&
+    frontSrc.includes("'./js/vendor/qrcode.js?v=80'"),
+    '字体（preload/CSS/SW/隐私页）与 QR vendor 应统一带 ?v=80');
   // 3) 树停帧后 resize 补绘
   ok(/if \(this\.scene && this\.mode === 'tree'\) \{[^}]*this\.paintOnce\(\);/.test(treeSrc) &&
     !treeSrc.includes('if (this.reduce) this.paintOnce();\n    }\n    for (const m of this.motes)'),
@@ -3343,10 +3343,10 @@ async function testRound20Roam() {
 
   const roamHtml = readFileSync(new URL('../public/roam.html', import.meta.url), 'utf8');
   ok(roamHtml.includes('信的漫游空间') && roamHtml.includes('种下自己的树') &&
-    roamHtml.includes('id="letterDialog"') && roamHtml.includes('/js/roam.js?v=79'),
+    roamHtml.includes('id="letterDialog"') && roamHtml.includes('/js/roam.js?v=80'),
     '漫游空间页应含标题/种树入口/信件弹窗/脚本');
   const roamSrc = readFileSync(new URL('../public/js/roam.js', import.meta.url), 'utf8');
-  ok(roamSrc.includes("from './tree.js?v=79'") && roamSrc.includes('TREE_PALETTES') &&
+  ok(roamSrc.includes("from './tree.js?v=80'") && roamSrc.includes('TREE_PALETTES') &&
     roamSrc.includes('drawLeaf') && roamSrc.includes('/api/roam/letters') &&
     roamSrc.includes('SAMPLE_LETTERS'),
     '漫游空间应复用 tree.js 叶片绘制、留接口对接点并带示例信件兜底');
@@ -3354,7 +3354,7 @@ async function testRound20Roam() {
   ok(treeSrc.includes('export const TREE_PALETTES') && treeSrc.includes('export function drawLeaf'),
     'tree.js 应导出调色板与叶形绘制供漫游空间复用');
   const swSrc = readFileSync(new URL('../public/sw.js', import.meta.url), 'utf8');
-  ok(!swSrc.includes("'./roam.html'") && !swSrc.includes("'./js/roam.js?v=79'") &&
+  ok(!swSrc.includes("'./roam.html'") && !swSrc.includes("'./js/roam.js?v=80'") &&
     swSrc.includes("'./index.html'"),
     'SW 预缓存只留首页必需，漫游走运行时缓存');
   const wxVerify = readFileSync(
@@ -3457,7 +3457,7 @@ async function testRound21RoamPlant() {
   const writeHtml = readFileSync(new URL('../public/roam-write.html', import.meta.url), 'utf8');
   ok(writeHtml.includes('这封信是公开的') && writeHtml.includes('每个点进来的人都能') &&
     writeHtml.includes('没有密码') && writeHtml.includes('id="ackInput"') &&
-    writeHtml.includes('公开种下这棵树') && writeHtml.includes('/js/roam-write.js?v=79'),
+    writeHtml.includes('公开种下这棵树') && writeHtml.includes('/js/roam-write.js?v=80'),
     '写信页应醒目告知公开可见并要求勾选确认');
   const writeSrc = readFileSync(new URL('../public/js/roam-write.js', import.meta.url), 'utf8');
   ok(writeSrc.includes('publicAck: true') && writeSrc.includes('/api/roam/letters') &&
@@ -3469,7 +3469,7 @@ async function testRound21RoamPlant() {
   ok(roamSrc.includes('SAMPLE_LETTERS') && roamSrc.includes('planted') &&
     roamSrc.includes('userLetters'), '漫游页应合并站长寄语与公开信并定位新树');
   const swSrc = readFileSync(new URL('../public/sw.js', import.meta.url), 'utf8');
-  ok(!swSrc.includes("'./roam-write.html'") && !swSrc.includes("'./js/roam-write.js?v=79'"),
+  ok(!swSrc.includes("'./roam-write.html'") && !swSrc.includes("'./js/roam-write.js?v=80'"),
     'SW 预缓存不含写信页（运行时缓存）');
   const privacySrc = readFileSync(new URL('../public/privacy.html', import.meta.url), 'utf8');
   ok(privacySrc.includes('漫游空间公开信') && privacySrc.includes('提交即公开'),
@@ -4347,6 +4347,31 @@ async function testRound30QuotaAlarmAndRetention() {
   ok(vRec2 && vRec2.v === 1 && vRec2.expiresAt > nowSec + 30 * 86400 && vRec2.expiresAt < nowSec + 65 * 86400,
     '/value 读取路径重建的打开次数记录也应带过期时间');
   ok((fakeV.alarms.get(vId) || 0) > Date.now(), '/value 重建记录后应重新设置到期闹钟');
+
+  // 5) 同一个 DO 里 create / views / report 共存时，闹钟只能设最早到期的那一个，不能被后写覆盖
+  const fakeM = new FakeCounters();
+  const mixName = 'mixed:alarm:1';
+  const stubM = fakeM.get(mixName);
+  const postM = (p, b) => stubM.fetch('https://counters.internal' + p, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(b),
+  }).then(r => r.json());
+  const hourNow = Math.floor(nowSec / 3600);
+  const createReset = (hourNow + 1) * 3600;
+  const farExp = nowSec + 7200;
+  ok((await postM('/create/reserve', { hour: hourNow, limit: 5 })).ok, '混合对象：create 应预留成功');
+  ok((await postM('/open', { base: 0, max: 10, expiresAt: farExp })).ok, '混合对象：open 应成功');
+  ok((await postM('/report', { ipHash: 'mix-ip', dedupe: 86400, retention: 30 * 86400 })).ok, '混合对象：report 应成功');
+  await eq(fakeM.alarms.get(mixName), createReset * 1000 + 60000,
+    '同一 DO 多记录共存时应把闹钟设成最早到期（create），不被后写的 views/report 覆盖');
+  // 一次闹钟同时清掉多个已到期记录，并把闹钟重设到剩余记录里最早的到期时间
+  const mStore = fakeM.stores.get(mixName);
+  mStore.get('create').resetAt = nowSec - 1;
+  mStore.get('report').expiresAt = nowSec - 1;
+  await fakeM.objects.get(mixName).alarm();
+  ok(!mStore.has('create') && !mStore.has('report') && mStore.has('views'),
+    '一次闹钟应清理全部已到期的 create/report，并保留未到期的 views');
+  await eq(fakeM.alarms.get(mixName), farExp * 1000 + 60000,
+    '清理后应把闹钟重设到剩余记录里最早的到期时间（views）');
 
   // 4) 回查「我种过的树」时校验索引指向的记录 id，写坏的索引不能把别的信当成目标
   const envI = makeEnv({ ROAM_RATE_LIMIT: '50', ROAM_GLOBAL_DAILY_LIMIT: '500' });
