@@ -93,7 +93,7 @@ for (const p of [
   './index.html', './privacy.html', './js/app.js?v=' + appVer, './js/art.js?v=' + appVer, './js/tree.js?v=' + appVer,
   './js/boot.js?v=' + appVer, './js/boot-legacy.js?v=' + appVer, './style.css?v=' + appVer,
   './js/i18n.js?v=' + appVer, './js/ui.js?v=' + appVer, './js/telemetry.js?v=' + appVer,
-  './js/turnstile.js?v=' + appVer, './js/qr.js?v=' + appVer,
+  './js/turnstile.js?v=' + appVer, './js/qr.js?v=' + appVer, './js/box.js?v=' + appVer,
   './icon-180.png', './icon-192.png', './icon-512.png', './icon-maskable-512.png',
 ]) {
   ok(precache.includes(p), `sw.js 预缓存缺少 ${p}`);
@@ -482,12 +482,12 @@ ok(admin13.includes('id="healthCard"') && admin13.includes('id="healthRefresh"')
   '后台缺少运行健康视图或 Turnstile 未启用提示');
 ok(html.includes('id="shareRisk"') && html.includes('id="updateBar"') && html.includes('id="updateBtn"') &&
   !html.includes('js/tree.js?v=') && app.includes('function ensureFx') &&
-  app.includes("import('./tree.js?v=83')") && app.includes('function scheduleTreeLoad'),
+  app.includes("import('./tree.js?v=84')") && app.includes('function scheduleTreeLoad'),
   '首页缺少分享前提示/更新条，或 tree.js 未改为按需加载');
 ok(app.includes('站长寄语本地轮播') && app.includes('flushTelemetry') &&
   app.includes("fetch('/api/telemetry'") && app.includes('updatefound') && app.includes('unlock_failed') &&
   app.includes('font_failed') && app.includes('long_link_fallback'), '前端缺少遥测/更新检测');
-ok(read('public/sw.js').includes('shuxin-v68') && read('public/sw.js').includes('OFFLINE_HTML') &&
+ok(read('public/sw.js').includes('shuxin-v69') && read('public/sw.js').includes('OFFLINE_HTML') &&
   read('public/sw.js').includes("statusText: 'offline'"), 'Service Worker 缺少离线降级');
 ok(read('privacy.html').includes('短代码计数') && read('privacy.html').includes('sessionStorage'),
   '隐私说明缺少客户端上报口径');
@@ -673,6 +673,17 @@ ok(w35.includes('async function adminRoamLetters(env, url)') &&
   read('worker/admin-page.js').includes("/admin/api/roam/letters?'") &&
   read('CHANGELOG.md').includes('第三十五轮'),
   '后台漫游公开信分页筛选或 CHANGELOG 第三十五轮缺失');
+
+// 第三十六轮：本机「我的信件盒」与保存管理入口
+ok(existsSync(join(root, 'public/js/box.js')) &&
+  read('public/js/box.js').includes('indexedDB') && read('public/js/box.js').includes('export function sanitizeBoxRecord') &&
+  read('public/index.html').includes('id="boxDialog"') && read('public/index.html').includes('id="manageSaved"') &&
+  read('public/js/app.js').includes("from './box.js?v=") && read('public/js/app.js').includes('saveBoxForLink(r.data') &&
+  read('public/style.css').includes('--font-reading:') &&
+  read('public/privacy.html').includes('本机信件盒') &&
+  existsSync(join(root, 'tests/e2e/letter-box.spec.mjs')) &&
+  read('CHANGELOG.md').includes('第三十六轮'),
+  '本机信件盒、保存管理入口或 CHANGELOG 第三十六轮缺失');
 
 if (fails.length) {
   console.error('自检失败：');

@@ -84,7 +84,7 @@ npm run backfill:roam                            # 历史漫游公开信补建 r
 
 `playwright.config.mjs` 会自动拉起上述三个服务（`reuseExistingServer` 本地可复用），并默认跑 `mobile-chromium`（Pixel 5）与 `desktop-chromium`（仅视觉基线）。每次 E2E 运行都会用系统临时目录下独立的 `shuxin-e2e-*` 目录作为两个 `wrangler dev` 的 `--persist-to`，结束后由 `tests/e2e/global-teardown.mjs` 自动清理，不需要手动删 `.wrangler/state` / `.wrangler/e2e-turnstile`，连续运行也不会从上一轮继承本地限流计数；测试条数随用例增删、`skip` 与 project 矩阵变化，**不在 README 写死数量**，以 `npx playwright test` 实跑报告与 GitHub Actions 的 CI 结果为准。只改前端时也可以用 `python3 -m http.server 8787` 静态预览（没有接口，分享会自动退回长链接）。
 
-单测不依赖 wrangler / miniflare：`worker/test.mjs` 用内存 KV 与 `FakeCounters`（直接实例化 `Counters` 并按对象排队串行执行）调 Worker `fetch`，改接口时先跑一遍；本地 `wrangler dev` 会按 `wrangler.toml` 的迁移自动模拟 `COUNTERS` Durable Object，没有绑定的旧环境走 KV 兜底。`.github/workflows/ci.yml` 会在 push / PR 时自动跑 `npm run lint`、`npm test`、`npm run check`、版本门禁、`wrangler deploy --dry-run` 与 Playwright E2E。E2E 位于 `tests/e2e/`：`core.spec.mjs`（启动/主题/字数/短链/限次/隐私）、`flows.spec.mjs`（加密信、照片、管理链接撤回、Turnstile mock）、`a11y.spec.mjs`（axe-core、390/360px 溢出与深色模式）、`pwa.spec.mjs`（预缓存/离线/更新提示，版本动态读取）、`roam-mine.spec.mjs`（「我种过的树」与自删）、`round18.spec.mjs`（引导/分享面板/撤回闭锁等）、`visual.spec.mjs`（首页/分享面板/深色隐私页截图基线，容差 2%；axe 显式忽略 `nested-interactive`）。
+单测不依赖 wrangler / miniflare：`worker/test.mjs` 用内存 KV 与 `FakeCounters`（直接实例化 `Counters` 并按对象排队串行执行）调 Worker `fetch`，改接口时先跑一遍；本地 `wrangler dev` 会按 `wrangler.toml` 的迁移自动模拟 `COUNTERS` Durable Object，没有绑定的旧环境走 KV 兜底。`.github/workflows/ci.yml` 会在 push / PR 时自动跑 `npm run lint`、`npm test`、`npm run check`、版本门禁、`wrangler deploy --dry-run` 与 Playwright E2E。E2E 位于 `tests/e2e/`：`core.spec.mjs`（启动/主题/字数/短链/限次/隐私）、`flows.spec.mjs`（加密信、照片、管理链接撤回、Turnstile mock）、`a11y.spec.mjs`（axe-core、390/360px 溢出与深色模式）、`pwa.spec.mjs`（预缓存/离线/更新提示，版本动态读取）、`roam-mine.spec.mjs`（「我种过的树」与自删）、`round18.spec.mjs`（引导/分享面板/撤回闭锁等）、`letter-box.spec.mjs`（本机信件盒自动入盒、刷新保留、导出导入、撤回与清理）、`visual.spec.mjs`（首页/分享面板/深色隐私页截图基线，容差 2%；axe 显式忽略 `nested-interactive`）。
 
 ## 环境变量与密钥
 
@@ -334,6 +334,7 @@ Cloudflare KV
 - `robots.txt`：静态提供站点规则，`Allow: /` 与 `Allow: /s/`（短链需要被抓取以生成聊天预览），`Disallow: /admin`、`/admin/`、`/m/`、`/api/`；`_headers` 设 1 小时缓存，Worker 也保留同源兜底路由并限制只读方法。
 - 服务端名称与正文规范化：`to` / `from` 与未加密正文在入库前统一 NFC、去除零宽/双向控制/变体选择符等不可见格式字符，名字再 trim 并折叠连续空白，摘要、后台列表/筛选/详情与前端阅读端使用同一口径（前端同样规范化后再提交与展示）；照片服务端仍只做文件头与结构校验（PNG 解压核验 IDAT + CRC、JPEG/WebP 分段检查），不做完整图像解码、像素内容审核或服务端重采样，隐私页与后台详情均明确披露。
 - 前端请求竞态：主站创建链接、配置加载与撤回使用递增序号（`createSeq` / `revokeSeq`），面板关闭、返回修改、重写或切换信件后迟到的旧响应直接丢弃，不再覆盖当前面板状态或按钮文案；像素字体栈补 `PingFang SC` / `Microsoft YaHei` / `Noto Sans CJK SC` / `system-ui` / `sans-serif` 系统字体兜底。分享成功页新增提示：管理链接和密钥需要单独保存，丢失后无法重新获取，也无法自助撤回。
+- 本机信件盒：生成短链后自动在本机 IndexedDB（`shuxin-box`）记录最多 500 条管理入口，只存编号、封面、收件人/署名（加密信不存）、时间、次数设置与管理链接，不保存正文、照片或密码，也不上传服务器；支持复制管理链接、撤回、删除记录、清理失效记录与 JSON 备份导出/导入。`worker/test.mjs` 直接导入 `public/js/box.js` 的纯函数校验记录白名单、管理链接主机名校验、状态推导、备份解析与合并；清理浏览器数据或换设备会丢失这些记录，需另行导出备份。
 - 阅读端交互防误触：点击正文（`textarea`）、输入框、按钮、链接等可交互元素不会触发卡片翻面——以前在可滚动长信里点一下正文选字/滚动，卡片会被翻回封面；上锁的信在解锁前点封面也不会把空白信纸翻出来。翻面写字后 520ms 的自动聚焦如果期间已点「写好了」回封面会取消，不会在封面上把手机键盘弹起来；重选照片/切主题/重新写时，正在解码的旧照片任务会作废，不会在切主题后又被旧照片盖回去；短链读取与打开上报带 12 秒 / 8 秒超时，网络卡住会落到离线提示而不是一直空转；帮助弹窗点内边距不会误关，只有点遮罩才关；解锁错误提示在重新输入时自动收起。
 - 碎片生命周期显式命名：`queued → falling → heap → flying / ground / vanish → canopy / gone`；叶子带 `t / dur / freq / ph / amp / front`，前层稍晚冒出并轻微过冲，前后层摆幅（1.7×）、频率、相位各不相同；飞升过渡色按 20 档量化缓存，不每帧拼字符串。
 - 运动参数集中在 `style.css` 的 `:root`（`--ease-soft` / `--ease-out` / `--ease-spring`、`--dur-fast/normal/slow`、`--stagger-step`）；首屏分三组交错（卡片 → 7 个封面缩略图 → 底部按钮），分享/锁面板内部按组交错，`--i` 由 JS 写入，不再写死 `nth-child`。
@@ -451,8 +452,9 @@ Workers 运行时 WebCrypto 的 PBKDF2 迭代上限是 **10 万次**（超过会
 
 ## 版本历史
 
-当前版本：**v83**（前端 `?v=83`、Service Worker 缓存 `shuxin-v68`、`APP_VERSION=83`）。
+当前版本：**v84**（前端 `?v=84`、Service Worker 缓存 `shuxin-v69`、`APP_VERSION=84`）。
 
+- 第三十六轮（v84）：首页右上角新增「我的信件盒」（本机 IndexedDB `shuxin-box`，最多 500 条）：生成短链后自动把编号、封面、收件人/署名（加密信不存）、创建/过期时间、次数设置与管理链接收进本机，支持一键复制管理链接、一键撤回、删除记录、清理已撤回/已过期记录、导出/导入 JSON 备份与清空；管理链接只接受当前站点（或 canonical 站点）主机名，不同步服务器。分享面板的管理区改为明确的「保存管理入口」步骤：显示入盒状态，提供复制管理链接、导出管理入口文本、打开我的信件盒；撤回时同步本机记录。新增语义设计 Token 层（`--surface`、`--text-2`、`--radius-m`、`--warn-bg` 等）供新组件使用；`letter-box.spec.mjs` E2E 覆盖自动入盒、刷新保留、导出导入、撤回与清理。
 - 第三十五轮（v83）：后台漫游公开信列表改为游标分页（每页 20 封、`limit` 上限 50，按最新在前，按钮翻页），不再受“最新 200 封”上限限制、更早的信也能查看与删除；关键词/收件人/署名/主题筛选改由服务端按最新顺序扫描匹配（单次最多扫描 200 封，扫不完可继续点“下一页”），举报数仍在列表显示、本页内举报多的在前；删光当前页最后一条时自动退回上一页；非法游标 400 `bad_cursor` 并提示重新查询。
 - 第三十四轮（v82）：漫游公开信列表新增游标分页（默认最新 60 封 + `nextCursor`，`?cursor=&limit=` 每页最多 20 封继续翻更早的信，`no-store`，非法游标 400），漫游页左上角新增「路边的信」面板：可浏览已加载的信、在已加载范围里按收件人/署名/正文搜索、读整封、加载更早的信；场景仍只摆最新 36 棵，其余信通过面板也能读。
 - 第三十三轮（v81）：修复单棵树分享链接（`/roam/l/:id` → `/roam?planted=<id>`）在树不在最新 60 封里或列表缓存尚未刷新时找不到的问题，前端改为按 id 单独回查兜底并区分「分享给你的树」与「这棵树已经不在了」提示；漫游列表、「我种过的树」按 id 回查与回退扫描改为 8 并发读取，降低 KV 串行等待。

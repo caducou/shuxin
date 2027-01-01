@@ -32,10 +32,10 @@
 <link rel="manifest" href="/manifest.webmanifest" />
 <link rel="apple-touch-icon" href="/icon-180.png" />
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%23d9dbdd'/%3E%3Cpath d='M16 27V13M16 17C16 17 9 16 8 9c6-1 8 5 8 5M16 20c0 0 7-1 8-8-6-1-8 5-8 5' stroke='%232f4a2c' stroke-width='2.5' fill='none'/%3E%3C/svg%3E" />
-<link rel="preload" href="/fonts/fusion-pixel-12-hans.woff2?v=83" as="font" type="font/woff2" crossorigin />
-<link rel="stylesheet" href="style.css?v=83" />
-<link rel="modulepreload" href="js/app.js?v=83" />
-<link rel="modulepreload" href="js/art.js?v=83" />
+<link rel="preload" href="/fonts/fusion-pixel-12-hans.woff2?v=84" as="font" type="font/woff2" crossorigin />
+<link rel="stylesheet" href="style.css?v=84" />
+<link rel="modulepreload" href="js/app.js?v=84" />
+<link rel="modulepreload" href="js/art.js?v=84" />
 </head>
 <body>
 <main class="app" id="app" data-mode="compose" data-phase="edit">
@@ -47,6 +47,10 @@
   </h1>
   <a class="privacy-link" href="/privacy">隐私说明</a>
   <nav class="corner-nav" aria-label="页面入口">
+    <button class="quiet corner-box" id="boxBtn" type="button" aria-label="我的信件盒">
+      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M4 8.5 12 5l8 3.5v8L12 20l-8-3.5z"/><path d="M4 8.5 12 12l8-3.5M12 12v8"/></svg>
+      <span class="about-label">信件盒</span>
+    </button>
     <a class="quiet corner-roam" href="/roam" aria-label="信的漫游空间">
       <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M12 21v-8"/><path d="M12 13c0-3.2-2.4-5-6-5 0 3.6 1.8 5.6 6 5Z"/><path d="M12 10c0-2.8 2-4.4 5-4.4 0 3.1-1.6 4.9-5 4.4Z"/></svg>
       <span class="about-label">漫游空间</span>
@@ -198,9 +202,15 @@
         <p class="qr-hint">扫一扫打开这封信；二维码只包含当前链接，不会上传到任何地方</p>
       </div>
       <div class="manage-box" id="manageBox" hidden>
-        <button class="pill manage-link" id="manageBtn" hidden type="button">复制管理链接（撤回用，务必保存）</button>
+        <p class="manage-title">保存管理入口</p>
+        <p class="manage-hint" id="manageHint" hidden>管理链接和密钥需要单独保存，丢失后无法重新获取，也无法自助撤回；请现在复制、导出文本，或加入本机信件盒妥善保管。</p>
+        <p class="manage-saved" id="manageSaved" role="status" aria-live="polite" hidden></p>
+        <div class="manage-actions">
+          <button class="pill manage-link" id="manageBtn" hidden type="button">复制管理链接（撤回用，务必保存）</button>
+          <button class="pill" id="manageExportBtn" type="button" hidden>导出管理入口文本</button>
+          <button class="pill ghost" id="manageOpenBox" type="button" hidden>打开我的信件盒</button>
+        </div>
         <input class="by-hand manage-url" id="manageUrl" readonly aria-label="管理链接" spellcheck="false" autocomplete="off" hidden />
-        <p class="manage-hint" id="manageHint" hidden>管理链接和密钥需要单独保存，丢失后无法重新获取，也无法自助撤回；请现在复制并妥善保管。</p>
       </div>
     </div>
   </div>
@@ -245,6 +255,23 @@
 
   <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
+  <dialog class="help box-dialog" id="boxDialog" aria-labelledby="boxTitle">
+    <div class="box-head">
+      <h2 id="boxTitle">我的信件盒</h2>
+      <button class="box-close" id="boxClose" type="button" aria-label="关闭信件盒">关闭</button>
+    </div>
+    <p class="box-note">信件正文和照片仍按各自有效期保存在服务端；这里只在本机记录管理入口、封面与时间。清理浏览器数据或换设备会丢失这些记录，重要信件请同时导出备份；管理链接含撤回密钥，只保存在这台设备上，不会上传服务器。</p>
+    <div class="box-tools">
+      <button class="pill sm" id="boxExport" type="button">导出备份</button>
+      <button class="pill sm" id="boxImport" type="button">导入备份</button>
+      <button class="pill sm" id="boxPrune" type="button">清理失效记录</button>
+      <button class="pill sm" id="boxClear" type="button">清空</button>
+    </div>
+    <p class="box-msg" id="boxMsg" role="status" aria-live="polite"></p>
+    <div class="box-list" id="boxList"></div>
+    <input type="file" id="boxFile" accept="application/json,.json" hidden />
+  </dialog>
+
   <dialog class="help leave" id="leaveDialog" aria-labelledby="leaveTitle">
     <h2 id="leaveTitle">还有没寄出的信</h2>
     <p class="leave-note" id="leaveNote">这封信会自动留在当前标签页的草稿里，离开后回来还能接着写；也可以现在放弃草稿。</p>
@@ -285,8 +312,8 @@
     <p class="boot-note">写信、生成链接和打开信件都在你的浏览器里完成，请在浏览器设置里允许 JavaScript 后刷新页面。</p>
   </div>
 </noscript>
-<script src="/js/boot.js?v=83"></script>
-<script nomodule src="/js/boot-legacy.js?v=83"></script>
-<script type="module" src="js/app.js?v=83"></script>
+<script src="/js/boot.js?v=84"></script>
+<script nomodule src="/js/boot-legacy.js?v=84"></script>
+<script type="module" src="js/app.js?v=84"></script>
 </body>
 </html>

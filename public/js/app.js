@@ -1,9 +1,10 @@
-import { CARD, byId, paintCover, paintSwatch, paintPaper, pixelatePhoto } from './art.js?v=83';
-import { t } from './i18n.js?v=83';
-import { toast, pop, setStagger, replay } from './ui.js?v=83';
-import { createTelemetry } from './telemetry.js?v=83';
-import { createTurnstileVerifier } from './turnstile.js?v=83';
-import { makeQrSvg } from './qr.js?v=83';
+import { CARD, byId, paintCover, paintSwatch, paintPaper, pixelatePhoto } from './art.js?v=84';
+import { t } from './i18n.js?v=84';
+import { toast, pop, setStagger, replay } from './ui.js?v=84';
+import { createTelemetry } from './telemetry.js?v=84';
+import { createTurnstileVerifier } from './turnstile.js?v=84';
+import { makeQrSvg } from './qr.js?v=84';
+import { letterBox, boxStatus, manageKeyOf, buildBoxBackup } from './box.js?v=84';
 
 const $ = s => document.querySelector(s);
 const app = $('#app');
@@ -71,7 +72,7 @@ const fxQueue = [];
 function ensureFx() {
   if (fxReal) return Promise.resolve(fxReal);
   if (!fxLoading) {
-    fxLoading = import('./tree.js?v=83').then(mod => {
+    fxLoading = import('./tree.js?v=84').then(mod => {
       fxReal = new mod.Fx($('#fx'), $('#fx2'));
       const q = fxQueue.splice(0);
       for (const [name, args] of q) {
@@ -245,7 +246,7 @@ function activeModal() {
 function syncModalInert() {
   const top = activeModal();
   [...app.children].forEach(el => {
-    if (el === toastEl || el.id === 'help') { try { el.inert = false; } catch { /* ignore */ } return; }
+    if (el === toastEl || el.id === 'help' || el.id === 'boxDialog') { try { el.inert = false; } catch { /* ignore */ } return; }
     try {
       if (modalPanels.has(el)) el.inert = !!top && el !== top;
       else el.inert = !!top;
@@ -1331,6 +1332,7 @@ function showShare() {
   if (shareClose) shareClose.hidden = true;
   if (reopenShare) reopenShare.hidden = true;
   if (manageBox) manageBox.hidden = true;
+  setManageSaved('');
   $('#copyBtn').disabled = false;
   $('#qrBtn').disabled = false;
   $('#revokeBtn').disabled = false;
@@ -1554,6 +1556,40 @@ function copyLabel() {
   if (navigator.share && matchMedia('(pointer:coarse)').matches) return t('share.share_btn');
   return '复制链接';
 }
+function setManageSaved(text, bad = false) {
+  const el = $('#manageSaved');
+  if (!el) return;
+  el.textContent = text || '';
+  el.hidden = !text;
+  el.classList.toggle('bad', !!bad);
+}
+/* 生成成功后把管理入口收进本机信件盒（失败不影响分享流程，只提示用户手动保存） */
+function saveBoxForLink(data, locked) {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const rec = {
+    id: data.id,
+    theme: state.photo ? 'custom' : state.theme,
+    to: locked ? '' : normalizeName(toName.textContent),
+    from: locked ? '' : normalizeName(fromName.textContent),
+    createdAt: nowSec,
+    expiresAt: Number(data.expiresAt) || 0,
+    maxViews: Number(data.maxViews) || Number(state.maxViews) || 0,
+    locked,
+    manage: data.manage,
+    savedAt: nowSec,
+    revokedAt: 0,
+  };
+  setManageSaved('正在加入本机信件盒…');
+  return letterBox.put(rec).then(() => {
+    if (state.remote && state.remote.id === data.id) {
+      setManageSaved('已加入本机信件盒，可随时在这里复制、撤回或导出');
+    }
+  }).catch(() => {
+    if (state.remote && state.remote.id === data.id) {
+      setManageSaved('这个浏览器没能保存到本机信件盒，请现在复制或导出管理入口', true);
+    }
+  });
+}
 function showLink(url, manage, locked, fallback) {
   clearDraft();
   state.revoked = false;
@@ -1579,6 +1615,11 @@ function showLink(url, manage, locked, fallback) {
   if (manageBox) manageBox.hidden = !manage;
   const manageHint = $('#manageHint');
   if (manageHint) manageHint.hidden = !manage;
+  const manageExport = $('#manageExportBtn');
+  if (manageExport) { manageExport.hidden = !manage; manageExport.disabled = !manage; }
+  const manageOpenBox = $('#manageOpenBox');
+  if (manageOpenBox) manageOpenBox.hidden = !manage;
+  setManageSaved(manage ? '正在加入本机信件盒…' : '');
   if (manage) mbtn.dataset.url = manage; else delete mbtn.dataset.url;
   const manageUrl = $('#manageUrl');
   if (manageUrl) { manageUrl.value = manage || ''; manageUrl.hidden = true; }
@@ -1648,6 +1689,7 @@ async function generateLink(pass, token) {
     }
     state.remote = { id: r.data.id, key: r.data.key, manage: r.data.manage, locked: !!pass, maxViews: state.maxViews };
     showLink(r.data.url, r.data.manage, !!pass);
+    saveBoxForLink(r.data, !!pass);
   } catch (err) {
     if (seq !== createSeq || state.mode !== 'compose' || state.phase === 'read' || shareOpts.hidden) return;
     const status = err && err.status;
@@ -1854,6 +1896,7 @@ $('#revokeBtn').addEventListener('click', async () => {
     if (res.ok) {
       clearDraft();
       state.revoked = true;
+      letterBox.update(r.id, { revokedAt: Math.floor(Date.now() / 1000) }).catch(() => { /* 记录不存在或不可用时忽略 */ });
       shareUrl.value = '';
       if (linkSummary) { linkSummary.hidden = false; linkSummary.textContent = t('share.summary.revoked'); }
       shareNote.textContent = t('share.revoked_note');
@@ -1916,6 +1959,11 @@ function clearShareLinkDom() {
   if (manageUrl) { manageUrl.value = ''; manageUrl.hidden = true; }
   const manageHint = $('#manageHint');
   if (manageHint) manageHint.hidden = true;
+  const manageExport = $('#manageExportBtn');
+  if (manageExport) { manageExport.hidden = true; delete manageExport.dataset.url; }
+  const manageOpenBox = $('#manageOpenBox');
+  if (manageOpenBox) manageOpenBox.hidden = true;
+  setManageSaved('');
   if (manageBox) manageBox.hidden = true;
 }
 
@@ -3026,6 +3074,286 @@ function applyFallbackQuote() {
 }
 /* 站长寄语本地轮播：按日期取一句，不向第三方请求 */
 function loadWordmarkQuote() { applyFallbackQuote(); }
+
+/* ---------- 我的信件盒：本机列表 / 撤回 / 导出导入（存储实现见 box.js） ---------- */
+const boxDialog = $('#boxDialog');
+const boxList = $('#boxList');
+const boxMsg = $('#boxMsg');
+const boxFile = $('#boxFile');
+let boxReturnFocus = null;
+let boxFocusTimer = 0;
+let boxRecords = [];
+
+function fmtBoxDate(sec) {
+  if (!sec) return '';
+  const d = new Date(sec * 1000);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+}
+function sayBox(text, bad = false) {
+  if (!boxMsg) return;
+  boxMsg.textContent = text || '';
+  boxMsg.classList.toggle('bad', !!bad);
+}
+function boxThemeName(rec) {
+  if (rec.theme === 'custom') return '照片封面';
+  const th = byId(rec.theme);
+  return th ? th.name : '绿叶';
+}
+async function copyText(text) {
+  try { await navigator.clipboard.writeText(text); return true; }
+  catch { return legacyCopy(text); }
+}
+function downloadTextFile(name, text) {
+  try {
+    const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => { try { URL.revokeObjectURL(url); } catch { /* ignore */ } }, 1500);
+    return true;
+  } catch { return false; }
+}
+
+function renderBoxList() {
+  if (!boxList) return;
+  boxList.textContent = '';
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (!boxRecords.length) {
+    const p = document.createElement('p');
+    p.className = 'box-empty';
+    p.textContent = '还没有记录。生成分享链接后会自动把管理入口收进来，方便以后复制管理链接或一键撤回。';
+    boxList.appendChild(p);
+    return;
+  }
+  for (const rec of boxRecords) {
+    const st = boxStatus(rec, nowSec);
+    const item = document.createElement('article');
+    item.className = 'box-item';
+    item.dataset.id = rec.id;
+
+    const title = document.createElement('p');
+    title.className = 'box-item-title';
+    const who = rec.locked ? '加密信件' : ('写给 ' + (rec.to || '朋友') + (rec.from ? ' · ' + rec.from : ''));
+    title.appendChild(document.createTextNode(boxThemeName(rec) + ' · ' + who + ' '));
+    const badge = document.createElement('span');
+    badge.className = 'box-badge' + (st === 'revoked' ? ' is-revoked' : st === 'expired' ? ' is-expired' : '');
+    badge.textContent = st === 'revoked' ? '已撤回' : st === 'expired' ? '已过期' : '可管理';
+    title.appendChild(badge);
+    item.appendChild(title);
+
+    const meta = document.createElement('p');
+    meta.className = 'box-item-meta';
+    const parts = [];
+    if (rec.createdAt) parts.push('创建 ' + fmtBoxDate(rec.createdAt));
+    parts.push(rec.expiresAt ? '有效至 ' + fmtBoxDate(rec.expiresAt) : '长期有效');
+    parts.push(rec.maxViews ? '限打开 ' + rec.maxViews + ' 次' : '不限打开次数');
+    if (rec.locked) parts.push('密码保护');
+    meta.textContent = parts.join(' · ');
+    item.appendChild(meta);
+
+    const idLine = document.createElement('p');
+    idLine.className = 'box-item-meta';
+    idLine.textContent = '编号 ' + rec.id;
+    item.appendChild(idLine);
+
+    const ops = document.createElement('div');
+    ops.className = 'box-item-ops';
+    const copyBtn = document.createElement('button');
+    copyBtn.type = 'button';
+    copyBtn.className = 'pill';
+    copyBtn.textContent = '复制管理链接';
+    copyBtn.addEventListener('click', async () => {
+      if (st !== 'active') {
+        toast(st === 'revoked' ? '这封信已经撤回，管理链接已失效' : '这封信已过期，管理链接已失效', true);
+        return;
+      }
+      const ok = await copyText(rec.manage);
+      toast(ok ? '管理链接已复制，存好可以用它撤回' : '复制失败，请在分享面板里导出管理入口文本', !ok);
+    });
+    ops.appendChild(copyBtn);
+
+    const revokeBtn = document.createElement('button');
+    revokeBtn.type = 'button';
+    revokeBtn.className = 'pill danger';
+    revokeBtn.textContent = st === 'revoked' ? '已撤回' : '撤回';
+    revokeBtn.disabled = st !== 'active';
+    revokeBtn.addEventListener('click', () => revokeBoxRecord(rec, revokeBtn));
+    ops.appendChild(revokeBtn);
+
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.className = 'pill ghost';
+    delBtn.textContent = '删除记录';
+    delBtn.addEventListener('click', () => {
+      if (!confirm('只删除这台设备上的记录，不影响已经生成的信件；确定删除吗？')) return;
+      letterBox.remove(rec.id).then(() => {
+        sayBox('已从本机信件盒删除记录（不影响信件本身）');
+        refreshBox();
+      }).catch(() => sayBox('删除失败，请稍后再试', true));
+    });
+    ops.appendChild(delBtn);
+
+    item.appendChild(ops);
+    boxList.appendChild(item);
+  }
+}
+
+async function refreshBox() {
+  try {
+    boxRecords = await letterBox.list();
+    renderBoxList();
+  } catch {
+    boxRecords = [];
+    renderBoxList();
+    sayBox('当前浏览器无法读取本机信件盒（可能禁用了本地存储），请用复制或导出管理入口', true);
+  }
+}
+
+async function revokeBoxRecord(rec, btn) {
+  const key = manageKeyOf(rec.manage);
+  if (!key) { sayBox('这条记录缺少撤回密钥，无法撤回；可以直接删除记录', true); return; }
+  if (!confirm('撤回后这个链接就打不开了，确定吗？')) return;
+  btn.disabled = true;
+  try {
+    const res = await postJSON('/api/letters/' + rec.id + '/revoke', { key });
+    if (res.ok) {
+      await letterBox.update(rec.id, { revokedAt: Math.floor(Date.now() / 1000) }).catch(() => {});
+      sayBox('已撤回 ' + rec.id);
+      toast('已撤回');
+      await refreshBox();
+    } else if (res.status === 404 || res.status === 410) {
+      await letterBox.update(rec.id, { revokedAt: Math.floor(Date.now() / 1000) }).catch(() => {});
+      sayBox('这封信已经失效，记录已标记为已撤回');
+      await refreshBox();
+    } else {
+      btn.disabled = false;
+      sayBox('撤回没成功，稍后再试', true);
+      toast('撤回没成功，稍后再试', true);
+    }
+  } catch {
+    btn.disabled = false;
+    sayBox('网络没接通，稍后再试', true);
+    toast('网络没接通，稍后再试', true);
+  }
+}
+
+function openBoxDialog(trigger) {
+  if (!boxDialog) return;
+  if (helpDialog.open) closeHelp();
+  boxReturnFocus = trigger || document.activeElement || $('#boxBtn');
+  sayBox(boxRecords.length ? '' : '正在读取本机记录…');
+  renderBoxList();
+  if (!boxDialog.open) boxDialog.showModal();
+  refreshBox().then(() => {
+    if (boxDialog.open && !boxMsg.textContent) sayBox('');
+  });
+  clearTimeout(boxFocusTimer);
+  boxFocusTimer = setTimeout(() => {
+    boxFocusTimer = 0;
+    if (!boxDialog.open) return;
+    focusIfVisible($('#boxClose'), boxDialog);
+  }, 0);
+}
+function closeBoxDialog() {
+  clearTimeout(boxFocusTimer);
+  boxFocusTimer = 0;
+  if (!boxDialog) return;
+  const active = document.activeElement;
+  if (active && boxDialog.contains(active) && typeof active.blur === 'function') {
+    try { active.blur(); } catch { /* ignore */ }
+  }
+  if (boxDialog.open) boxDialog.close();
+}
+if (boxDialog) {
+  const boxBtn = $('#boxBtn');
+  if (boxBtn) boxBtn.addEventListener('click', () => openBoxDialog(boxBtn));
+  const boxClose = $('#boxClose');
+  if (boxClose) boxClose.addEventListener('click', closeBoxDialog);
+  closeOnBackdrop(boxDialog, closeBoxDialog);
+  boxDialog.addEventListener('keydown', e => trapDialogTab(boxDialog, e));
+  boxDialog.addEventListener('close', () => {
+    clearTimeout(boxFocusTimer);
+    boxFocusTimer = 0;
+    const back = boxReturnFocus;
+    boxReturnFocus = null;
+    if (!back || !back.isConnected) return;
+    const raf = window.requestAnimationFrame || (fn => setTimeout(fn, 16));
+    raf(() => focusIfVisible(back, $('#boxBtn')));
+  });
+
+  const boxExport = $('#boxExport');
+  if (boxExport) boxExport.addEventListener('click', async () => {
+    if (!boxRecords.length) { sayBox('还没有可以导出的记录'); return; }
+    const now = new Date();
+    const stamp = now.getFullYear() + String(now.getMonth() + 1).padStart(2, '0') + String(now.getDate()).padStart(2, '0');
+    const ok = downloadTextFile('shuxin-box-' + stamp + '.json', buildBoxBackup(boxRecords));
+    sayBox(ok ? '已导出 ' + boxRecords.length + ' 条记录；备份里含管理链接（撤回密钥），请妥善保存' : '导出失败，请换一个浏览器再试', !ok);
+  });
+  const boxImport = $('#boxImport');
+  if (boxImport && boxFile) {
+    boxImport.addEventListener('click', () => { boxFile.value = ''; boxFile.click(); });
+    boxFile.addEventListener('change', async () => {
+      const f = boxFile.files && boxFile.files[0];
+      if (!f) return;
+      if (f.size > 2 * 1024 * 1024) { sayBox('备份文件太大，无法导入', true); return; }
+      try {
+        const text = await f.text();
+        const res = await letterBox.importText(text);
+        sayBox('已导入：新增 ' + res.added + ' 条，更新 ' + res.updated + ' 条' + (res.skipped ? '，跳过无效 ' + res.skipped + ' 条' : ''));
+        await refreshBox();
+      } catch (err) {
+        const code = err && err.code;
+        const msg = code === 'bad_json' ? '备份文件不是有效的 JSON'
+          : code === 'bad_format' ? '这不是信件盒备份文件（需要 shuxin-box v1）'
+            : code === 'too_many' ? '备份文件里的记录太多（超过 1000 条）'
+              : '导入失败，请确认文件是本工具导出的备份';
+        sayBox(msg, true);
+      }
+    });
+  }
+  const boxPrune = $('#boxPrune');
+  if (boxPrune) boxPrune.addEventListener('click', async () => {
+    try {
+      const n = await letterBox.prune();
+      await refreshBox();
+      sayBox(n ? '已清理 ' + n + ' 条已撤回或已过期的记录（不影响信件本身）' : '没有可清理的失效记录');
+    } catch { sayBox('清理失败，请稍后再试', true); }
+  });
+  const boxClear = $('#boxClear');
+  if (boxClear) boxClear.addEventListener('click', async () => {
+    if (!boxRecords.length) { sayBox('本机信件盒已经是空的'); return; }
+    if (!confirm('确定清空本机信件盒吗？只删除这台设备上的记录，已经生成的链接仍然有效。')) return;
+    try {
+      await letterBox.clear();
+      await refreshBox();
+      sayBox('本机信件盒已清空');
+    } catch { sayBox('清空失败，请稍后再试', true); }
+  });
+}
+
+/* 分享面板里的「导出管理入口文本」与「打开我的信件盒」 */
+const manageExportBtn = $('#manageExportBtn');
+if (manageExportBtn) manageExportBtn.addEventListener('click', () => {
+  const r = state.remote;
+  if (!r || !r.manage) return;
+  const text = [
+    '见信如树 · 信件管理入口',
+    '信件编号：' + r.id,
+    '管理链接（含撤回密钥，请妥善保存）：' + r.manage,
+    '说明：拿到这条链接的人可以查看这封信并撤回，丢失后无法找回；信件正文按有效期保存在服务端。',
+    '',
+  ].join('\n');
+  const ok = downloadTextFile('shuxin-manage-' + r.id + '.txt', text);
+  if (ok) toast('管理入口文本已导出，请妥善保存');
+  else { toast('导出失败，请复制管理链接并手动保存', true, 3200); setManageSaved('导出失败，请改用手动复制管理链接', true); }
+});
+const manageOpenBoxBtn = $('#manageOpenBox');
+if (manageOpenBoxBtn) manageOpenBoxBtn.addEventListener('click', () => openBoxDialog(manageOpenBoxBtn));
 
 /* 启动 */
 function markBooted() {
