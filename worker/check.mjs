@@ -482,12 +482,12 @@ ok(admin13.includes('id="healthCard"') && admin13.includes('id="healthRefresh"')
   '后台缺少运行健康视图或 Turnstile 未启用提示');
 ok(html.includes('id="shareRisk"') && html.includes('id="updateBar"') && html.includes('id="updateBtn"') &&
   !html.includes('js/tree.js?v=') && app.includes('function ensureFx') &&
-  app.includes("import('./tree.js?v=84')") && app.includes('function scheduleTreeLoad'),
+  app.includes("import('./tree.js?v=85')") && app.includes('function scheduleTreeLoad'),
   '首页缺少分享前提示/更新条，或 tree.js 未改为按需加载');
 ok(app.includes('站长寄语本地轮播') && app.includes('flushTelemetry') &&
   app.includes("fetch('/api/telemetry'") && app.includes('updatefound') && app.includes('unlock_failed') &&
   app.includes('font_failed') && app.includes('long_link_fallback'), '前端缺少遥测/更新检测');
-ok(read('public/sw.js').includes('shuxin-v69') && read('public/sw.js').includes('OFFLINE_HTML') &&
+ok(read('public/sw.js').includes('shuxin-v70') && read('public/sw.js').includes('OFFLINE_HTML') &&
   read('public/sw.js').includes("statusText: 'offline'"), 'Service Worker 缺少离线降级');
 ok(read('privacy.html').includes('短代码计数') && read('privacy.html').includes('sessionStorage'),
   '隐私说明缺少客户端上报口径');
@@ -684,6 +684,11 @@ ok(existsSync(join(root, 'public/js/box.js')) &&
   existsSync(join(root, 'tests/e2e/letter-box.spec.mjs')) &&
   read('CHANGELOG.md').includes('第三十六轮'),
   '本机信件盒、保存管理入口或 CHANGELOG 第三十六轮缺失');
+
+// 第三十七轮：隐私页披露措辞与视觉基线修复
+ok(read('public/privacy.html').includes('本机信件盒') && !/密码|密文|加密|解密|上锁/.test(read('public/privacy.html')) &&
+  read('CHANGELOG.md').includes('第三十七轮'),
+  '隐私页本机信件盒披露措辞或 CHANGELOG 第三十七轮缺失');
 
 if (fails.length) {
   console.error('自检失败：');
