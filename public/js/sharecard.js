@@ -2,7 +2,7 @@
    - 全部在浏览器本地用 Canvas 画，不上传任何内容，也不把正文、照片原图或密码写进图片
    - 卡片固定 1080×1440（3:4），颜色取自当前封面主题，始终用浅色纸面（图片会被转发到各种聊天背景上）
    - 二维码按整数模块尺寸绘制，避免非整数缩放造成的发虚与扫不出来 */
-import { paintCover, byId } from './art.js?v=88';
+import { paintCover, byId } from './art.js?v=89';
 
 export const SHARE_CARD_W = 1080;
 export const SHARE_CARD_H = 1440;

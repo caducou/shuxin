@@ -1,11 +1,11 @@
-import { CARD, byId, paintCover, paintSwatch, paintPaper, pixelatePhoto } from './art.js?v=88';
-import { t } from './i18n.js?v=88';
-import { toast, pop, setStagger, replay } from './ui.js?v=88';
-import { createTelemetry } from './telemetry.js?v=88';
-import { createTurnstileVerifier } from './turnstile.js?v=88';
-import { makeQrSvg, makeQrMatrix } from './qr.js?v=88';
-import { renderShareCard } from './sharecard.js?v=88';
-import { letterBox, boxStatus, manageKeyOf, buildBoxBackup } from './box.js?v=88';
+import { CARD, byId, paintCover, paintSwatch, paintPaper, pixelatePhoto } from './art.js?v=89';
+import { t } from './i18n.js?v=89';
+import { toast, pop, setStagger, replay } from './ui.js?v=89';
+import { createTelemetry } from './telemetry.js?v=89';
+import { createTurnstileVerifier } from './turnstile.js?v=89';
+import { makeQrSvg, makeQrMatrix } from './qr.js?v=89';
+import { renderShareCard } from './sharecard.js?v=89';
+import { letterBox, boxStatus, manageKeyOf, buildBoxBackup } from './box.js?v=89';
 
 const $ = s => document.querySelector(s);
 const app = $('#app');
@@ -73,7 +73,7 @@ const fxQueue = [];
 function ensureFx() {
   if (fxReal) return Promise.resolve(fxReal);
   if (!fxLoading) {
-    fxLoading = import('./tree.js?v=88').then(mod => {
+    fxLoading = import('./tree.js?v=89').then(mod => {
       fxReal = new mod.Fx($('#fx'), $('#fx2'));
       const q = fxQueue.splice(0);
       for (const [name, args] of q) {

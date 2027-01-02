@@ -26,8 +26,8 @@
 <meta name="twitter:image" content="https://caducous.indevs.in/og.png" />
 <meta name="twitter:image:alt" content="一张白卡纸，上面是像素画的小树，写着见信如树" />
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%23d9dbdd'/%3E%3Cpath d='M16 27V13M16 17C16 17 9 16 8 9c6-1 8 5 8 5M16 20c0 0 7-1 8-8-6-1-8 5-8 5' stroke='%232f4a2c' stroke-width='2.5' fill='none'/%3E%3C/svg%3E" />
-<link rel="preload" href="/fonts/fusion-pixel-12-hans.woff2?v=88" as="font" type="font/woff2" crossorigin />
-<link rel="stylesheet" href="/roam.css?v=88" />
+<link rel="preload" href="/fonts/fusion-pixel-12-hans.woff2?v=89" as="font" type="font/woff2" crossorigin />
+<link rel="stylesheet" href="/roam.css?v=89" />
 </head>
 <body>
 <main class="roam" id="roam">
@@ -38,10 +38,41 @@
     <a class="hud-btn" href="/" aria-label="回到见信如树首页">← 见信如树</a>
     <h1 class="hud-title">信的漫游空间</h1>
     <div class="hud-actions">
+      <button class="hud-btn" id="viewToggle" type="button" aria-pressed="false">场景模式</button>
       <button class="hud-btn" id="mineBtn" type="button" aria-haspopup="dialog" hidden>我种过的树</button>
       <a class="hud-btn hud-plant" href="/roam/write" aria-label="种下自己的树：写一封公开信种在路上">种下自己的树</a>
     </div>
   </header>
+
+  <section class="feed" id="feedView" aria-label="路边的信" hidden>
+    <div class="feed-inner">
+      <div class="feed-head">
+        <h2 class="feed-title">路边的信</h2>
+        <div class="feed-sort" role="group" aria-label="排序">
+          <button type="button" class="feed-tab is-on" data-feed-sort="new" aria-pressed="true">最新</button>
+          <button type="button" class="feed-tab" data-feed-sort="hot" aria-pressed="false">热门</button>
+        </div>
+      </div>
+      <div class="feed-filters" role="group" aria-label="按主题筛选">
+        <button type="button" class="feed-chip is-on" data-feed-theme="" aria-pressed="true">全部</button>
+        <button type="button" class="feed-chip" data-feed-theme="leaves" aria-pressed="false">绿叶</button>
+        <button type="button" class="feed-chip" data-feed-theme="petals" aria-pressed="false">粉樱</button>
+        <button type="button" class="feed-chip" data-feed-theme="ginkgo" aria-pressed="false">银杏</button>
+        <button type="button" class="feed-chip" data-feed-theme="maple" aria-pressed="false">枫红</button>
+        <button type="button" class="feed-chip" data-feed-theme="snow" aria-pressed="false">雪林</button>
+        <button type="button" class="feed-chip" data-feed-theme="wave" aria-pressed="false">海浪</button>
+        <button type="button" class="feed-chip feed-own" id="feedOwn" aria-pressed="false">只看我种的</button>
+      </div>
+      <p class="feed-meta" id="feedMeta" role="status" aria-live="polite"></p>
+      <div class="feed-list" id="feedList"></div>
+      <p class="feed-empty" id="feedEmpty" role="status" aria-live="polite"></p>
+      <div class="feed-foot">
+        <button class="feed-more" id="feedMore" type="button" hidden>再往前翻</button>
+        <button class="feed-retry" id="feedRetry" type="button" hidden>没加载出来，点这里重试</button>
+      </div>
+      <div class="feed-sentinel" id="feedSentinel" aria-hidden="true"></div>
+    </div>
+  </section>
 
   <button class="hud-btn hud-browse" id="browseBtn" type="button" aria-haspopup="dialog">路边的信</button>
 
@@ -112,6 +143,6 @@
     </div>
   </noscript>
 </main>
-<script type="module" src="/js/roam.js?v=88"></script>
+<script type="module" src="/js/roam.js?v=89"></script>
 </body>
 </html>

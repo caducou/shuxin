@@ -246,7 +246,8 @@ Cloudflare KV
 | POST | `/api/letters/:id/opened` | 前端把信真正展示出来后上报一次，返回 `{ views, maxViews }` |
 | POST | `/api/letters/:id/revoke` | `{ key }`，把信标记为已撤回 |
 | POST | `/api/letters/:id/manage` | `{ key }` → 创建时间、过期时间、打开次数、状态；密钥不放 URL |
-| GET | `/api/roam/letters` | 漫游公开信列表：默认返回最新 60 封（`max-age=30`）并带 `nextCursor`；带 `?cursor=<nextCursor>` 时按游标继续翻更早的信（每页 `limit` 1～20，默认 20，`no-store`），游标非法返回 400 `bad_cursor`；不带游标时 `q` 等参数仍忽略（关键词搜索在漫游页「路边的信」面板里对已加载的信做）；带 `?ids=a,b,c` 时按本机凭证索引回查最多 50 封「我种过的树」（`no-store`），缺 `roamid:` 索引时回退扫描最近 3 页并惰性补建，响应带 `missing`（确认已失效）与 `pending`（索引延迟或超出扫描窗口），不返回删除哈希 |
+| GET | `/api/roam/letters` | 漫游公开信列表：默认返回最新 60 封（`max-age=30`）并带 `nextCursor`；带 `?cursor=<nextCursor>` 时按游标继续翻更早的信（每页 `limit` 1～20，默认 20，`no-store`），游标非法返回 400 `bad_cursor`；不带游标时 `q` 等参数仍忽略（关键词搜索在漫游页「路边的信」面板里对已加载的信做）；`?theme=` 按主题（`leaves/petals/ginkgo/maple/snow/wave`）由服务端筛选；`?sort=hot` 在最近 120 封窗口里按打开次数排序并一次返回最多 60 封（`nextCursor: null`、`hot: true`）；`?withViews=1` 时每条附带 `views`（打开次数）；带 `?ids=a,b,c` 时按本机凭证索引回查最多 50 封「我种过的树」（`no-store`），缺 `roamid:` 索引时回退扫描最近 3 页并惰性补建，响应带 `missing`（确认已失效）与 `pending`（索引延迟或超出扫描窗口），不返回删除哈希 |
+| POST | `/api/roam/letters/:id/view` | 上报一次公开信打开：确认树还在后把 `roamviews:<id>` 计数 +1（与记录剩余寿命对齐的 TTL），同一 IP 同一封信每小时只计一次（内存去重，不落盘），返回 `{ ok, counted, views }`；记录不存在或索引未确认返回 404 / 503 |
 | POST | `/api/roam/letters` | `{ to, from, body, theme?, publicAck: true, turnstileToken? }` → `{ ok, letter, deleteToken, url, shareUrl }`；每人每小时 5 棵、全站每日 100 棵（配置 DO 时原子计数）、敏感词过滤 |
 | POST | `/api/roam/letters/:id/delete` | `{ deleteToken }` 自删自己种的公开信并清理索引；索引优先、缺失时回退扫描并惰性补建，窗口外或 KV 失败返回 `503 { error: "pending" }` + `retry-after`，只有确认记录不存在（404）或删除成功（200）才清本机凭证 |
 | POST | `/api/roam/letters/:id/report` | 举报公开信（同 IP 同信 24 小时去重，计数只进后台；配置 DO 时由 `Counters /report` 原子计数并写 KV 镜像，缺失索引顺带补建；无法确认记录时 `503 pending`） |
@@ -452,8 +453,9 @@ Workers 运行时 WebCrypto 的 PBKDF2 迭代上限是 **10 万次**（超过会
 
 ## 版本历史
 
-当前版本：**v88**（前端 `?v=88`、Service Worker 缓存 `shuxin-v73`、`APP_VERSION=88`）。
+当前版本：**v89**（前端 `?v=89`、Service Worker 缓存 `shuxin-v74`、`APP_VERSION=89`）。
 
+- 第四十一轮（v89）：漫游页在手机端（≤899px）默认展示可滚动的「路边的信」信息流，3D 场景改为可切换的「场景模式」（桌面默认仍是场景，`?scene=1` / `?view=feed` 可强制）；卡片显示主题、日期、收件人、四行摘录、署名与打开次数（>0 时），滚到底部自动翻页，失败可重试、空态有指引；支持主题筛选、「热门」（最近 120 封按打开次数排序）与「只看我种的」；新增打开计数 `POST /api/roam/letters/:id/view`（同 IP 每小时去重，卡片即时显示「读过 N 次」）。`roam-feed.spec.mjs` 覆盖卡片/翻页/筛选/失败重试/360px 触控/场景切换与真实接口。
 - 第四十轮（v88）：生成后的分享面板第一层新增「分享卡片」——在本地 Canvas 画出 1080×1440 竖版图片（封面主题配色、封面或像素化照片、称呼与署名、链接二维码、扫码提示与短链），不含正文；带密码的信不显示称呼与署名；支持保存 PNG 与系统分享图片（`navigator.canShare({files})`），长链接降级时不提供；卡片与二维码互斥展开，离开或撤回时收起并擦掉画布。
 
 - 第三十九轮（v87）：分享面板改为两层结构；生成前第一层只留摘要（当前有效期/次数/密码状态）与「生成链接」，有效期/打开次数/密码收进默认折叠的「更多设置」；生成后第一层只留链接、复制链接、系统分享（支持 `navigator.share` 时显示）、二维码与保存状态，撤回与管理入口收进第二层「更多设置」，管理入口仍作为独立「保存管理入口」卡片（复制管理链接、导出文本、打开信件盒）。手机端（≤640px）分享面板改为贴底满宽底部抽屉（顶部圆角、避开安全区与键盘、不透明底色+深色适配）；修复展开密码区后直接点「生成链接」因布局先收起导致点击落空的问题（改为 click 阶段收起）。

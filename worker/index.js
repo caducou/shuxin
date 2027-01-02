@@ -28,7 +28,7 @@ const EXPORT_MAX = 1000;         // 一次最多导出多少封
 const ADMIN_EXPORT_COOLDOWN = 30; // 同一后台会话两次导出最短间隔（秒）
 const ADMIN_BATCH_COOLDOWN = 5;   // 同一后台会话两次批量操作最短间隔（秒）
 const HSTS = 'max-age=31536000; includeSubDomains';
-const APP_VERSION = '88'; // 与 public/index.html 的 ?v= 保持一致，/api/health 与发版冒烟用
+const APP_VERSION = '89'; // 与 public/index.html 的 ?v= 保持一致，/api/health 与发版冒烟用
 
 // 启动脚本已移到 js/boot.js，公开页不再需要 script-src 'unsafe-inline'
 const PUBLIC_CSP =
@@ -1646,6 +1646,11 @@ const ROAM_CURSOR_LIMIT = 20;    // 翻看更早的信时每页最多返回 20 �
 const ROAM_MINE_LIMIT = 50;      // 「我种过的树」按本机凭证一次最多回查 50 棵
 const ROAM_SCAN_PAGES = 3;       // 索引缺失时最多回退扫描的页数（每页 200 键）
 const ROAM_SCAN_PAGE_SIZE = 200;
+const ROAM_HOT_WINDOW = 120;       // 热门排序只统计最近这么多封公开信
+const ROAM_HOT_LIMIT = 60;         // 热门一次最多返回这么多封
+const ROAM_HOT_SCAN_MAX = 240;     // 主题筛选时热门最多扫描的公开信数量
+const ROAM_VIEW_MAX = 999999;      // 单封公开信打开次数上限（防异常值）
+const ROAM_VIEWS_PREFIX = 'roamviews:'; // 公开信打开次数，卡片展示与热门排序用
 const ADMIN_ROAM_LIMIT = 20;       // 后台漫游公开信列表默认每页条数
 const ADMIN_ROAM_MAX_LIMIT = 50;   // 后台漫游公开信列表每页上限
 const ADMIN_ROAM_SCAN_MAX = 200;   // 后台带筛选时单次最多扫描的公开信数量
@@ -1895,6 +1900,51 @@ async function repairRecentRoamIndexes(env) {
   return repaired + cleaned;
 }
 
+/* 公开信打开次数：按 id 批量读取（热门排序与卡片展示用），失败按 0 处理 */
+async function roamViewsOf(env, ids) {
+  const out = new Map();
+  await mapLimit(ids, 8, async id => {
+    try {
+      const n = Math.floor(Number(await env.LETTERS.get(ROAM_VIEWS_PREFIX + id)) || 0);
+      if (n > 0) out.set(id, Math.min(ROAM_VIEW_MAX, n));
+    } catch { /* 读取失败按 0 处理，不影响列表 */ }
+  });
+  return out;
+}
+async function withRoamViews(env, letters) {
+  if (!letters.length) return letters;
+  const views = await roamViewsOf(env, letters.map(l => l.id));
+  return letters.map(l => ({ ...l, views: views.get(l.id) || 0 }));
+}
+const roamViewSeen = new Map(); // 同 IP 同信件每小时只计一次打开，隔离在单个 isolate 内即可
+/* 记录一次公开信打开（前端打开信件时上报）：先确认树还在，再给计数 +1，TTL 跟记录剩余寿命对齐 */
+async function countRoamView(env, id, req) {
+  const nowMs = Date.now();
+  let ip = 'local';
+  try { ip = req.headers.get('cf-connecting-ip') || 'local'; } catch { /* ignore */ }
+  const seenKey = ip + '|' + id;
+  const prev = Number(roamViewSeen.get(seenKey)) || 0;
+  if (prev && nowMs - prev < 3600 * 1000) {
+    return json({ ok: true, counted: false }, 200, { 'cache-control': 'no-store' });
+  }
+  if (roamViewSeen.size > 5000) roamViewSeen.clear();
+  roamViewSeen.set(seenKey, nowMs);
+  const found = await findRoamLetter(env, id);
+  if (!found.letter || typeof found.letter.body !== 'string' || !found.letter.body.trim()) {
+    roamViewSeen.delete(seenKey); // 没这棵树或读失败：不占用本小时的计数机会
+    return json({ error: 'not_found' }, found.pending ? 503 : 404, { 'cache-control': 'no-store' });
+  }
+  const key = ROAM_VIEWS_PREFIX + id;
+  let current = 0;
+  try { current = Number(await env.LETTERS.get(key)) || 0; } catch { current = 0; }
+  const next = Math.min(ROAM_VIEW_MAX, Math.max(0, Math.floor(current)) + 1);
+  try {
+    await env.LETTERS.put(key, String(next), {
+      expirationTtl: roamRemainingTtl(found.letter, Math.floor(nowMs / 1000)),
+    });
+  } catch { /* 写入失败不影响读信 */ }
+  return json({ ok: true, counted: true, views: next }, 200, { 'cache-control': 'no-store' });
+}
 async function roamLettersList(env, url) {
   const idsRaw = url && url.searchParams.get('ids');
   if (idsRaw !== null) {
@@ -1977,7 +2027,27 @@ async function roamLettersList(env, url) {
       if (unresolved.has(id) && complete) missing.push(id);
       else if (unresolved.has(id)) pending.push(id);
     }
-    return json({ letters, missing, pending }, 200, { 'cache-control': 'no-store' });
+    // 信息流「只看我种的」也要展示打开次数：带 withViews=1 时同样附带 views
+    const withViewCounts = (url && url.searchParams.get('withViews')) === '1';
+    const outLetters = withViewCounts ? await withRoamViews(env, letters) : letters;
+    return json({ letters: outLetters, missing, pending }, 200, { 'cache-control': 'no-store' });
+  }
+  // 主题筛选（白名单）与热门排序：两者都可与游标翻页组合，热门只出最近窗口的一屏
+  const themeRaw = String((url && url.searchParams.get('theme')) || '');
+  const theme = THEMES.has(themeRaw) ? themeRaw : '';
+  const filter = theme ? (rec => rec.theme === theme) : null;
+  const sortHot = (url && url.searchParams.get('sort')) === 'hot';
+  const withViews = sortHot || (url && url.searchParams.get('withViews')) === '1';
+  if (sortHot) {
+    const scanned = await listRoamLettersPage(env, ROAM_HOT_WINDOW, undefined, {
+      filter, maxScan: ROAM_HOT_SCAN_MAX,
+    });
+    const views = await roamViewsOf(env, scanned.letters.map(l => l.id));
+    const letters = scanned.letters
+      .map(l => ({ ...l, views: views.get(l.id) || 0 }))
+      .sort((a, b) => (b.views - a.views) || (b.createdAt - a.createdAt))
+      .slice(0, ROAM_HOT_LIMIT);
+    return json({ letters, nextCursor: null, hot: true }, 200, { 'cache-control': 'no-store' });
   }
   const cursorRaw = url && url.searchParams.get('cursor');
   if (cursorRaw) {
@@ -1989,12 +2059,19 @@ async function roamLettersList(env, url) {
     const limit = Math.min(ROAM_CURSOR_LIMIT,
       Math.max(1, Number.isFinite(limitRaw) && limitRaw > 0 ? Math.floor(limitRaw) : ROAM_CURSOR_LIMIT));
     let page;
-    try { page = await listRoamLettersPage(env, limit, cursorRaw); }
-    catch { return json({ error: 'bad_cursor' }, 400, { 'cache-control': 'no-store' }); }
-    return json({ letters: page.letters, nextCursor: page.nextCursor }, 200, { 'cache-control': 'no-store' });
+    try {
+      page = await listRoamLettersPage(env, limit, cursorRaw, {
+        filter, maxScan: filter ? ROAM_HOT_SCAN_MAX : 0,
+      });
+    } catch { return json({ error: 'bad_cursor' }, 400, { 'cache-control': 'no-store' }); }
+    const letters = withViews ? await withRoamViews(env, page.letters) : page.letters;
+    return json({ letters, nextCursor: page.nextCursor }, 200, { 'cache-control': 'no-store' });
   }
-  const page = await listRoamLettersPage(env, ROAM_LIST_LIMIT, undefined);
-  return json({ letters: page.letters, nextCursor: page.nextCursor }, 200, { 'cache-control': 'public, max-age=30' });
+  const page = await listRoamLettersPage(env, ROAM_LIST_LIMIT, undefined, {
+    filter, maxScan: filter ? ROAM_HOT_SCAN_MAX : 0,
+  });
+  const letters = withViews ? await withRoamViews(env, page.letters) : page.letters;
+  return json({ letters, nextCursor: page.nextCursor }, 200, { 'cache-control': 'public, max-age=30' });
 }
 async function createRoamLetter(req, env, ctx) {
   const fail = (code, status = 400, extra = {}) => {
@@ -4604,7 +4681,7 @@ function managePage(_id) {
   <button class="ghost" id="back">回到首页</button>
   <p class="msg" id="msg" role="status"></p>
 </div>
-<script src="/js/manage.js?v=88"></script>
+<script src="/js/manage.js?v=89"></script>
 </body></html>`;
   return new Response(html, {
     headers: {
@@ -4806,6 +4883,13 @@ async function handlePublicFetch(req, env, ctx, url) {
         return rm[2] === 'report'
           ? reportRoamLetter(rm[1], req, env, ctx)
           : deleteOwnRoamLetter(rm[1], req, env, ctx);
+      }
+    }
+    {
+      const vm = p.match(/^\/api\/roam\/letters\/([a-z0-9]{6,16})\/view\/?$/);
+      if (vm) {
+        if (req.method !== 'POST') return allowOnly('POST');
+        return countRoamView(env, vm[1], req);
       }
     }
     if (p === '/api/letters') {

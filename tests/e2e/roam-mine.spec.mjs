@@ -15,7 +15,7 @@ test('我种过的树：按本机凭证回查列表，可自删并清理过期�
   await page.addInitScript(({ own }) => {
     localStorage.setItem('shuxin-roam-own', JSON.stringify(own));
   }, { own: { [one.letter.id]: one.deleteToken, [two.letter.id]: two.deleteToken } });
-  await page.goto('/roam');
+  await page.goto('/roam?scene=1');
 
   await expect(page.locator('#mineBtn')).toBeVisible();
   await expect(page.locator('#mineBtn')).toContainText('我种过的树');

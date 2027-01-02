@@ -13,7 +13,7 @@ test('路边的信：可浏览、搜索并读到不在场景里的信', async ({
     });
     expect(res.status()).toBe(200);
   }
-  await page.goto('/roam');
+  await page.goto('/roam?scene=1');
   await expect(page.locator('#browseBtn')).toBeVisible();
   await page.locator('#browseBtn').click();
   await expect(page.locator('#browseDialog')).toBeVisible();

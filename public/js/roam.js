@@ -12,9 +12,9 @@
 import {
   clamp, rng, TREE_PALETTES,
   leafShade, leafDir, leafSize, leafCap, drawLeaf, drawLeafCap,
-} from './tree.js?v=88';
-import { t } from './i18n.js?v=88';
-import { createTelemetry } from './telemetry.js?v=88';
+} from './tree.js?v=89';
+import { t } from './i18n.js?v=89';
+import { createTelemetry } from './telemetry.js?v=89';
 const { reportClientError } = createTelemetry({ toast: () => {} });
 
 const OWN_KEY = 'shuxin-roam-own';
@@ -53,6 +53,7 @@ function mapLetter(l) {
     body: String(l.body).slice(0, 300),
     theme: THEME_IDS.includes(l.theme) ? l.theme : 'leaves',
     createdAt: Number(l.createdAt) || 0,
+    views: Math.max(0, Math.floor(Number(l.views) || 0)),
     public: true,
   };
 }
@@ -626,6 +627,7 @@ function showLetter(l) {
   reportBtn.textContent = already ? '已举报，站长会看' : '举报这封信';
   deleteBtn.hidden = !(l.public && l.id && ownTokens()[l.id]);
   if (!dialog.open) dialog.showModal();
+  noteRoamView(l);
 }
 function showLetterAt(index) {
   if (!letterSeq.length) return;
@@ -700,6 +702,7 @@ document.getElementById('letterDelete').addEventListener('click', async e => {
     dropOwnToken(l.id);
     letterSeq = letterSeq.filter(x => x !== l);
     browseLetters = browseLetters.filter(x => x.id !== l.id);
+    dropFeedLetter(l.id);
     if (browseDialog && browseDialog.open) renderBrowse();
     for (const t of trees) if (t.letter === l) t.letter = null;
     buildLetterList();
@@ -773,6 +776,7 @@ async function deleteMineLetter(id, item, btn) {
     }
     if (!res.ok) throw new Error('delete failed');
     dropOwnToken(id);
+    dropFeedLetter(id);
     for (const t of trees) if (t.letter && t.letter.id === id) t.letter = null;
     if (letterSeq.some(l => l.id === id)) {
       letterSeq = letterSeq.filter(l => l.id !== id);
@@ -1007,6 +1011,341 @@ if (browseMore) browseMore.addEventListener('click', async () => {
   }
 });
 
+/* ---------- 信息流（手机端默认）：卡片 / 无限滚动 / 主题与热度筛选 ----------
+   场景模式之外给一份可滚动、可筛选的读信列表：首屏由 /api/roam/letters 提供，带 withViews=1
+   时附带打开次数；「热门」只在最近一段窗口里按打开次数排序；「只看我种的」用本机凭证回查。 */
+const VIEWED_KEY = 'shuxin-roam-viewed';
+const feedView = document.getElementById('feedView');
+const viewToggle = document.getElementById('viewToggle');
+const feedList = document.getElementById('feedList');
+const feedMeta = document.getElementById('feedMeta');
+const feedEmpty = document.getElementById('feedEmpty');
+const feedMore = document.getElementById('feedMore');
+const feedRetry = document.getElementById('feedRetry');
+const feedSentinel = document.getElementById('feedSentinel');
+const feedOwn = document.getElementById('feedOwn');
+const feedSortBtns = Array.from(document.querySelectorAll('[data-feed-sort]'));
+const feedThemeBtns = Array.from(document.querySelectorAll('[data-feed-theme]'));
+
+const feedState = {
+  sort: 'new',
+  theme: '',
+  own: false,
+  letters: [],
+  cursor: null,
+  loading: false,
+  loaded: false,
+  error: false,
+  failedAppend: false,
+  seq: 0,
+};
+
+function feedUrl(cursor) {
+  if (feedState.own) {
+    const ids = Object.keys(ownTokens()).slice(-OWN_LIMIT).join(',');
+    return '/api/roam/letters?withViews=1&ids=' + encodeURIComponent(ids);
+  }
+  let u = '/api/roam/letters?withViews=1';
+  if (feedState.theme) u += '&theme=' + encodeURIComponent(feedState.theme);
+  if (feedState.sort === 'hot') return u + '&sort=hot';
+  if (cursor) u += '&limit=20&cursor=' + encodeURIComponent(cursor);
+  return u;
+}
+
+function feedViewsText(views) {
+  return views > 0 ? '读过 ' + views + ' 次' : '';
+}
+
+function feedCardEl(l) {
+  const card = document.createElement('button');
+  card.type = 'button';
+  card.className = 'feed-card';
+  card.dataset.id = l.id;
+  card.dataset.theme = l.theme;
+
+  const top = document.createElement('span');
+  top.className = 'feed-card-top';
+  const tag = document.createElement('span');
+  tag.className = 'feed-tag';
+  tag.dataset.theme = l.theme;
+  tag.textContent = THEME_NAMES[l.theme] || '绿叶';
+  top.appendChild(tag);
+  if (ownTokens()[l.id]) {
+    const mine = document.createElement('span');
+    mine.className = 'feed-mine';
+    mine.textContent = '我种的';
+    top.appendChild(mine);
+  }
+  const time = document.createElement('span');
+  time.className = 'feed-time';
+  time.textContent = mineDate(l.createdAt);
+  top.appendChild(time);
+
+  const to = document.createElement('span');
+  to.className = 'feed-card-to';
+  to.textContent = '写给 ' + (l.to || '路过的人');
+
+  const body = document.createElement('span');
+  body.className = 'feed-card-body';
+  body.textContent = l.body;
+
+  const foot = document.createElement('span');
+  foot.className = 'feed-card-foot';
+  const from = document.createElement('span');
+  from.className = 'feed-card-from';
+  from.textContent = '—— ' + (l.from || '种树的人');
+  const views = document.createElement('span');
+  views.className = 'feed-views';
+  views.dataset.viewFor = l.id;
+  views.textContent = feedViewsText(l.views);
+  foot.append(from, views);
+
+  card.append(top, to, body, foot);
+  card.addEventListener('click', () => showLetter(l));
+  return card;
+}
+
+function renderFeed() {
+  if (!feedView || !feedList) return;
+  feedList.textContent = '';
+  if (feedView.hidden) return; // 场景模式下不渲染，切回信息流时再画
+  const n = feedState.letters.length;
+  for (const l of feedState.letters) feedList.appendChild(feedCardEl(l));
+
+  let meta = '';
+  if (feedState.loaded && !feedState.error && n) {
+    if (feedState.own) meta = '共 ' + n + ' 封你种过的信';
+    else {
+      meta = '已加载 ' + n + ' 封' + (feedState.cursor
+        ? ' · 还有更早的信'
+        : (feedState.sort === 'hot' ? ' · 热门只看最近的信' : ' · 已到路的尽头'));
+    }
+  }
+  feedMeta.textContent = meta;
+
+  let empty = '';
+  if (feedState.error) {
+    if (!n) empty = '没加载出来，网络或服务出了点问题。';
+  } else if (!feedState.loaded && feedState.loading) {
+    empty = '正在把信挂出来…';
+  } else if (feedState.loaded && !n) {
+    if (feedState.own) {
+      empty = Object.keys(ownTokens()).length
+        ? '这个条件下还没有你种的信。'
+        : '你还没种过树，去种下第一棵吧。';
+    } else {
+      empty = feedState.theme
+        ? '这个主题下还没有公开信，换一个看看。'
+        : '路上还没有公开信，你可以种下第一棵。';
+    }
+  }
+  feedEmpty.textContent = empty;
+  feedEmpty.hidden = !empty;
+
+  const showRetry = feedState.error;
+  feedRetry.hidden = !showRetry;
+  feedRetry.textContent = feedState.failedAppend && n ? '更早的信没加载出来，点这里重试' : '没加载出来，点这里重试';
+  feedMore.hidden = showRetry || !feedState.loaded || feedState.own || !feedState.cursor;
+  feedMore.disabled = feedState.loading;
+  feedMore.textContent = feedState.loading ? '正在加载…' : '再往前翻';
+}
+
+function syncFeedViews(id, views) {
+  if (!feedList || !views) return;
+  for (const el of feedList.querySelectorAll('[data-view-for]')) {
+    if (el.dataset.viewFor === id) el.textContent = feedViewsText(views);
+  }
+}
+
+function dropFeedLetter(id) {
+  if (!id || !feedState.letters.length) return;
+  const before = feedState.letters.length;
+  feedState.letters = feedState.letters.filter(l => l.id !== id);
+  if (feedState.letters.length !== before) renderFeed();
+}
+
+/* 打开一封公开信时上报一次（同一标签页同封信只报一次，服务端再按 IP 每小时去重） */
+function noteRoamView(l) {
+  if (!l || !l.public || !l.id) return;
+  try {
+    const seen = JSON.parse(sessionStorage.getItem(VIEWED_KEY) || '[]');
+    if (Array.isArray(seen) && seen.includes(l.id)) return;
+    const next = Array.isArray(seen) ? seen.concat(l.id).slice(-50) : [l.id];
+    sessionStorage.setItem(VIEWED_KEY, JSON.stringify(next));
+  } catch { /* 存不了就照常上报，服务端还有按 IP 的去重 */ }
+  fetch('/api/roam/letters/' + encodeURIComponent(l.id) + '/view', { method: 'POST' })
+    .then(res => (res.ok ? res.json() : null))
+    .then(data => {
+      const v = data && Number(data.views);
+      if (!Number.isFinite(v) || v <= 0) return;
+      l.views = Math.max(Number(l.views) || 0, v);
+      syncFeedViews(l.id, l.views);
+    })
+    .catch(() => { /* 计数失败不影响读信 */ });
+}
+
+async function loadFeed(append = false) {
+  if (!feedView || feedState.loading) return;
+  if (append && !feedState.cursor) return;
+  if (feedState.own && !Object.keys(ownTokens()).length) {
+    feedState.seq += 1;
+    feedState.letters = [];
+    feedState.cursor = null;
+    feedState.loaded = true;
+    feedState.error = false;
+    renderFeed();
+    return;
+  }
+  const seq = append ? feedState.seq : ++feedState.seq;
+  if (!append) {
+    feedState.letters = [];
+    feedState.cursor = null;
+    feedState.loaded = false;
+  }
+  feedState.loading = true;
+  feedState.error = false;
+  feedState.failedAppend = append;
+  renderFeed();
+  try {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 8000);
+    let res;
+    try {
+      res = await fetch(feedUrl(append ? feedState.cursor : null), { cache: 'no-store', signal: ctrl.signal });
+    } finally { clearTimeout(timer); }
+    if (!res.ok) throw new Error('feed failed');
+    const data = await res.json().catch(() => null);
+    if (!data || !Array.isArray(data.letters)) throw new Error('feed bad');
+    if (seq !== feedState.seq) return;
+    const have = new Set(feedState.letters.map(l => l.id));
+    let items = data.letters
+      .filter(l => l && typeof l.body === 'string' && l.body.trim())
+      .map(mapLetter)
+      .filter(l => l.id && !have.has(l.id));
+    if (feedState.own) {
+      if (feedState.theme) items = items.filter(l => l.theme === feedState.theme);
+      if (feedState.sort === 'hot') {
+        items = items.slice().sort((a, b) => (b.views - a.views) || (b.createdAt - a.createdAt));
+      }
+    }
+    for (const l of items) {
+      have.add(l.id);
+      feedState.letters.push(l);
+    }
+    feedState.cursor = (feedState.own || feedState.sort === 'hot')
+      ? null
+      : (typeof data.nextCursor === 'string' && data.nextCursor ? data.nextCursor : null);
+    feedState.loaded = true;
+  } catch {
+    if (seq === feedState.seq) feedState.error = true;
+  } finally {
+    if (seq === feedState.seq) {
+      feedState.loading = false;
+      renderFeed();
+    }
+  }
+}
+
+function reloadFeed() {
+  feedState.seq += 1;
+  feedState.loading = false;
+  feedState.loaded = false;
+  feedState.error = false;
+  feedState.letters = [];
+  feedState.cursor = null;
+  renderFeed();
+  void loadFeed(false);
+}
+
+for (const btn of feedSortBtns) {
+  btn.addEventListener('click', () => {
+    const sort = btn.dataset.feedSort === 'hot' ? 'hot' : 'new';
+    if (feedState.sort === sort) return;
+    feedState.sort = sort;
+    for (const b of feedSortBtns) {
+      const on = b === btn;
+      b.classList.toggle('is-on', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    }
+    reloadFeed();
+  });
+}
+for (const btn of feedThemeBtns) {
+  btn.addEventListener('click', () => {
+    const theme = THEME_IDS.includes(btn.dataset.feedTheme) ? btn.dataset.feedTheme : '';
+    if (feedState.theme === theme) return;
+    feedState.theme = theme;
+    for (const b of feedThemeBtns) {
+      const on = b === btn;
+      b.classList.toggle('is-on', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    }
+    reloadFeed();
+  });
+}
+if (feedOwn) feedOwn.addEventListener('click', () => {
+  feedState.own = !feedState.own;
+  feedOwn.classList.toggle('is-on', feedState.own);
+  feedOwn.setAttribute('aria-pressed', feedState.own ? 'true' : 'false');
+  reloadFeed();
+});
+if (feedMore) feedMore.addEventListener('click', () => { void loadFeed(true); });
+if (feedRetry) feedRetry.addEventListener('click', () => {
+  if (feedState.failedAppend && feedState.letters.length) void loadFeed(true);
+  else reloadFeed();
+});
+if (feedView && feedSentinel && 'IntersectionObserver' in window) {
+  // 滚到底部前 400px 自动翻下一页；加载失败时不自动重试，交给按钮
+  new IntersectionObserver(entries => {
+    for (const entry of entries) {
+      if (!entry.isIntersecting) continue;
+      if (currentView !== 'feed' || feedState.loading || feedState.error || !feedState.cursor) continue;
+      void loadFeed(true);
+    }
+  }, { root: feedView, rootMargin: '400px 0px' }).observe(feedSentinel);
+}
+
+/* 视图切换：手机默认信息流，桌面默认场景；?scene=1 / ?view=feed 可强制指定 */
+let currentView = 'scene';
+function initialView() {
+  const params = new URLSearchParams(location.search);
+  if (params.get('scene') === '1') return 'scene';
+  if (params.get('view') === 'feed') return 'feed';
+  if (params.get('planted')) return 'scene'; // 分享来的树直接在路边找到它
+  return window.matchMedia('(max-width: 899px)').matches ? 'feed' : 'scene';
+}
+function setView(view, { updateUrl = false } = {}) {
+  const next = view === 'feed' ? 'feed' : 'scene';
+  currentView = next;
+  const isFeed = next === 'feed';
+  document.body.dataset.view = next;
+  if (feedView) feedView.hidden = !isFeed;
+  if (viewToggle) viewToggle.textContent = isFeed ? '场景模式' : '信息流';
+  if (isFeed) {
+    if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
+    if (!feedState.loaded && !feedState.loading) void loadFeed(false);
+    else renderFeed();
+  } else {
+    resize();
+    last = performance.now();
+    lastActivity = performance.now();
+    if (!rafId && !document.hidden) rafId = requestAnimationFrame(frame);
+  }
+  if (updateUrl) {
+    try {
+      const u = new URL(location.href);
+      if (isFeed) { u.searchParams.delete('scene'); u.searchParams.set('view', 'feed'); }
+      else { u.searchParams.delete('view'); u.searchParams.set('scene', '1'); }
+      history.replaceState(null, '', u.pathname + u.search + u.hash);
+    } catch { /* 地址栏不能改也不影响切换 */ }
+  }
+}
+if (viewToggle) {
+  viewToggle.addEventListener('click', () => {
+    setView(currentView === 'feed' ? 'scene' : 'feed', { updateUrl: true });
+  });
+}
+
 function pickTree(px, py) {
   let best = null, bestScore = Infinity;
   for (const tree of trees) {
@@ -1128,6 +1467,7 @@ for (const evt of ['keydown', 'pointerdown', 'pointermove', 'touchstart']) {
   window.addEventListener(evt, markActivity, { passive: true });
 }
 function frame(now) {
+  if (currentView !== 'scene') { rafId = 0; return; } // 信息流模式暂停场景渲染省电
   rafId = requestAnimationFrame(frame);
   const idle = !moving && !walkTarget && !keys.size && !padHeld.size && !drag &&
     now - lastActivity > 3000;
@@ -1151,12 +1491,13 @@ document.addEventListener('visibilitychange', () => {
     resize();
     last = performance.now();
     markActivity();
-    if (!rafId) rafId = requestAnimationFrame(frame);
+    if (!rafId && currentView === 'scene') rafId = requestAnimationFrame(frame);
   }
 });
 
 async function boot() {
   syncMineBtn();
+  setView(initialView());
   buildWorld(SAMPLE_LETTERS);
   letterSeq = SAMPLE_LETTERS;
   buildLetterList();
@@ -1194,5 +1535,5 @@ document.getElementById('retryLetters').addEventListener('click', async e => {
 });
 // 供本地自测/截图定位最近的树（只读句柄，不含信件以外的信息）
 window.__roam = { player, trees: () => trees, goToTree, openLetter };
-rafId = requestAnimationFrame(frame);
 boot();
+if (currentView === 'scene' && !rafId) rafId = requestAnimationFrame(frame);
