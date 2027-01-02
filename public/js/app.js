@@ -1,10 +1,10 @@
-import { CARD, byId, paintCover, paintSwatch, paintPaper, pixelatePhoto } from './art.js?v=86';
-import { t } from './i18n.js?v=86';
-import { toast, pop, setStagger, replay } from './ui.js?v=86';
-import { createTelemetry } from './telemetry.js?v=86';
-import { createTurnstileVerifier } from './turnstile.js?v=86';
-import { makeQrSvg } from './qr.js?v=86';
-import { letterBox, boxStatus, manageKeyOf, buildBoxBackup } from './box.js?v=86';
+import { CARD, byId, paintCover, paintSwatch, paintPaper, pixelatePhoto } from './art.js?v=87';
+import { t } from './i18n.js?v=87';
+import { toast, pop, setStagger, replay } from './ui.js?v=87';
+import { createTelemetry } from './telemetry.js?v=87';
+import { createTurnstileVerifier } from './turnstile.js?v=87';
+import { makeQrSvg } from './qr.js?v=87';
+import { letterBox, boxStatus, manageKeyOf, buildBoxBackup } from './box.js?v=87';
 
 const $ = s => document.querySelector(s);
 const app = $('#app');
@@ -72,7 +72,7 @@ const fxQueue = [];
 function ensureFx() {
   if (fxReal) return Promise.resolve(fxReal);
   if (!fxLoading) {
-    fxLoading = import('./tree.js?v=86').then(mod => {
+    fxLoading = import('./tree.js?v=87').then(mod => {
       fxReal = new mod.Fx($('#fx'), $('#fx2'));
       const q = fxQueue.splice(0);
       for (const [name, args] of q) {
@@ -1333,6 +1333,11 @@ function showShare() {
   if (reopenShare) reopenShare.hidden = true;
   if (manageBox) manageBox.hidden = true;
   setManageSaved('');
+  collapseShareMore();
+  const sysBtn0 = $('#sysShareBtn');
+  if (sysBtn0) { sysBtn0.disabled = false; sysBtn0.textContent = '系统分享'; }
+  const moreToggle0 = $('#linkMoreToggle');
+  if (moreToggle0) moreToggle0.hidden = false;
   $('#copyBtn').disabled = false;
   $('#qrBtn').disabled = false;
   $('#revokeBtn').disabled = false;
@@ -1351,6 +1356,7 @@ function showShare() {
   setStagger('.share-opts > *', shareOpts);
   replay(shareOpts);
   updatePreLinkHint();
+  updateOptsSummary();
   openModal(sharePanel, '#makeLinkBtn');
 }
 
@@ -1454,6 +1460,7 @@ function updateOptionHints() {
     viewsHint.textContent = n === 0 ? t('share.hint.views.0')
       : n === 1 ? t('share.hint.views.1') : t('share.hint.views.n', { n });
   }
+  updateOptsSummary();
 }
 function applyShareOptionUI() {
   document.querySelectorAll('#sharePanel .chip[data-exp]').forEach(c => {
@@ -1519,6 +1526,7 @@ function updatePassTrigger() {
   const has = !!($('#sharePass') && $('#sharePass').value.trim());
   passToggle.textContent = has ? '已加密码' : '加个密码';
   passToggle.setAttribute('aria-label', has ? '已设密码，点击修改或清除' : '加个密码（可不填），点击展开');
+  updateOptsSummary();
 }
 /* 密码区默认收起成右下角小字，点击才展开；不自动引导加密码 */
 function setPassExpanded(open, moveFocus = true) {
@@ -1552,16 +1560,45 @@ function cancelCreateFlow() {
   const mb = $('#makeLinkBtn');
   if (mb) { mb.disabled = false; mb.textContent = '生成链接'; }
 }
-function copyLabel() {
-  if (navigator.share && matchMedia('(pointer:coarse)').matches) return t('share.share_btn');
-  return '复制链接';
-}
-function setManageSaved(text, bad = false) {
-  const el = $('#manageSaved');
+/* 生成前设置摘要：不展开「更多设置」也能看到当前有效期、次数与密码状态 */
+function updateOptsSummary() {
+  const el = $('#optsSummary');
   if (!el) return;
-  el.textContent = text || '';
-  el.hidden = !text;
-  el.classList.toggle('bad', !!bad);
+  const n = Number(state.maxViews) || 0;
+  const views = n === 0 ? t('share.summary.views.0')
+    : n === 1 ? t('share.summary.views.1') : t('share.summary.views.n', { n });
+  const pass = ($('#sharePass') && $('#sharePass').value.trim()) ? '已加密码' : '不加密码';
+  el.textContent = t('share.summary.exp.' + state.expires) + ' · ' + views + ' · ' + pass;
+}
+/* 「更多设置」折叠层：默认收起，展开状态用 aria-expanded 同步 */
+function setShareMore(kind, open) {
+  const isLink = kind === 'link';
+  const panel = $(isLink ? '#linkMore' : '#optsMore');
+  const toggle = $(isLink ? '#linkMoreToggle' : '#optsMoreToggle');
+  if (!panel || !toggle) return;
+  panel.hidden = !open;
+  toggle.setAttribute('aria-expanded', String(open));
+}
+function collapseShareMore() {
+  setShareMore('opts', false);
+  setShareMore('link', false);
+}
+function bindShareMore(kind) {
+  const isLink = kind === 'link';
+  const panel = $(isLink ? '#linkMore' : '#optsMore');
+  const toggle = $(isLink ? '#linkMoreToggle' : '#optsMoreToggle');
+  if (!panel || !toggle) return;
+  toggle.addEventListener('click', () => setShareMore(kind, panel.hidden));
+}
+bindShareMore('opts');
+bindShareMore('link');
+
+function setManageSaved(text, bad = false) {
+  const st = $('#saveStatus');
+  if (!st) return;
+  st.textContent = text || '';
+  st.hidden = !text;
+  st.classList.toggle('bad', !!bad);
 }
 /* 生成成功后把管理入口收进本机信件盒（失败不影响分享流程，只提示用户手动保存） */
 function saveBoxForLink(data, locked) {
@@ -1582,11 +1619,12 @@ function saveBoxForLink(data, locked) {
   setManageSaved('正在加入本机信件盒…');
   return letterBox.put(rec).then(() => {
     if (state.remote && state.remote.id === data.id) {
-      setManageSaved('已加入本机信件盒，可随时在这里复制、撤回或导出');
+      setManageSaved('已加入本机信件盒，可随时复制、撤回或导出');
     }
   }).catch(() => {
     if (state.remote && state.remote.id === data.id) {
       setManageSaved('这个浏览器没能保存到本机信件盒，请现在复制或导出管理入口', true);
+      setShareMore('link', true);
     }
   });
 }
@@ -1620,6 +1658,16 @@ function showLink(url, manage, locked, fallback) {
   const manageOpenBox = $('#manageOpenBox');
   if (manageOpenBox) manageOpenBox.hidden = !manage;
   setManageSaved(manage ? '正在加入本机信件盒…' : '');
+  setShareMore('link', false);
+  const sysBtn = $('#sysShareBtn');
+  const canSysShare = typeof navigator.share === 'function';
+  if (sysBtn) {
+    sysBtn.hidden = !canSysShare;
+    sysBtn.disabled = false;
+    sysBtn.textContent = '系统分享';
+  }
+  const moreToggle = $('#linkMoreToggle');
+  if (moreToggle) moreToggle.hidden = !(manage || (state.remote && state.remote.key));
   if (manage) mbtn.dataset.url = manage; else delete mbtn.dataset.url;
   const manageUrl = $('#manageUrl');
   if (manageUrl) { manageUrl.value = manage || ''; manageUrl.hidden = true; }
@@ -1628,7 +1676,7 @@ function showLink(url, manage, locked, fallback) {
   $('#revokeBtn').textContent = '撤回';
   if (qrBtn) qrBtn.disabled = false;
   $('#copyBtn').disabled = false;
-  $('#copyBtn').textContent = copyLabel();
+  $('#copyBtn').textContent = '复制链接';
   shareNote.classList.remove('bad');
   shareNote.textContent = fallback
     ? (state.maxViews ? t('share.note.fallback_once') : t('share.note.fallback'))
@@ -1806,25 +1854,28 @@ function shareTextFor() {
   if (state.photo) return t('share.share_text_photo');
   return t('share.share_text_plain');
 }
+$('#sysShareBtn').addEventListener('click', async () => {
+  const url = shareUrl.value;
+  if (!url || typeof navigator.share !== 'function') return;
+  const btn = $('#sysShareBtn');
+  try {
+    await navigator.share({ title: t('app.title'), text: shareTextFor(), url });
+    toast(t('share.shared'));
+    shareNote.textContent = t('share.shared_note');
+    btn.textContent = t('share.shared_again');
+    pop(btn);
+  } catch (err) {
+    if (err && err.name === 'AbortError') {
+      shareNote.textContent = t('share.share_cancel');
+      return;
+    }
+    toast('系统分享不可用，请改用「复制链接」', true);
+  }
+});
+
 $('#copyBtn').addEventListener('click', async () => {
   const url = shareUrl.value;
   if (!url) return;
-
-  if (navigator.share && matchMedia('(pointer:coarse)').matches) {
-    try {
-      await navigator.share({ title: t('app.title'), text: shareTextFor(), url });
-      toast(t('share.shared'));
-      $('#copyBtn').textContent = t('share.shared_again');
-      pop($('#copyBtn'));
-      shareNote.textContent = t('share.shared_note');
-      return;
-    } catch (err) {
-      if (err && err.name === 'AbortError') {
-        shareNote.textContent = t('share.share_cancel');
-        return;
-      }
-    }
-  }
 
   let ok = false;
   try { await navigator.clipboard.writeText(url); ok = true; }
@@ -1905,6 +1956,8 @@ $('#revokeBtn').addEventListener('click', async () => {
       if (qrBtn) { qrBtn.disabled = true; qrBtn.setAttribute('aria-expanded', 'false'); }
       const qrBox = $('#shareQr');
       if (qrBox) qrBox.hidden = true;
+      const sysBtn = $('#sysShareBtn');
+      if (sysBtn) sysBtn.disabled = true;
       // 管理链接与复制/二维码一致进入终态：禁用按钮、清掉密钥链接、隐藏整个管理区
       const mbtn = $('#manageBtn');
       if (mbtn) { mbtn.disabled = true; delete mbtn.dataset.url; }
@@ -1965,6 +2018,9 @@ function clearShareLinkDom() {
   if (manageOpenBox) manageOpenBox.hidden = true;
   setManageSaved('');
   if (manageBox) manageBox.hidden = true;
+  setShareMore('link', false);
+  const sysBtn = $('#sysShareBtn');
+  if (sysBtn) { sysBtn.hidden = true; sysBtn.disabled = false; sysBtn.textContent = '系统分享'; }
 }
 
 $('#shareUrl').addEventListener('focus', () => { try { $('#shareUrl').select(); } catch { /* ignore */ } });
@@ -1985,6 +2041,7 @@ function backToEdit() {
   closeModal(sharePanel, false);
   shareOpts.hidden = false;
   shareLink.hidden = true;
+  collapseShareMore();
   setPassExpanded(false, false);
   updatePassTrigger();
   clearShareLinkDom();
@@ -2707,7 +2764,9 @@ if (passToggle && passBox) {
       setPassExpanded(false, true);
     }
   });
-  document.addEventListener('pointerdown', e => {
+  // 点外面收起密码区：用 click 而不是 pointerdown，避免底部抽屉里布局先收起、
+  // 按钮在 mousedown/mouseup 之间移位导致这次点击落空（例如展开密码后直接点「生成链接」）
+  document.addEventListener('click', e => {
     if (!passBox.hidden && !passEntry.contains(e.target) && !passBox.contains(e.target)) setPassExpanded(false, false);
   }, true);
   updatePassTrigger();

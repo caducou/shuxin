@@ -2,6 +2,14 @@ import { expect } from '@playwright/test';
 
 export const LETTER_BODY = '海边的夕阳落在你肩上。';
 
+export async function openShareMore(page, which = 'opts') {
+  const toggle = page.locator(which === 'link' ? '#linkMoreToggle' : '#optsMoreToggle');
+  const panel = page.locator(which === 'link' ? '#linkMore' : '#optsMore');
+  if (await panel.isHidden()) await toggle.click();
+  await expect(panel).toBeVisible();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+}
+
 export async function bootHome(page, path = '/') {
   await page.goto(path);
   await expect(page.locator('html')).toHaveAttribute('data-booted', '1');
@@ -45,6 +53,7 @@ export async function makePlainLink(page, opts = {}) {
 
 export async function makeEncryptedLink(page, pass, opts = {}) {
   await composeAndShare(page, opts);
+  await openShareMore(page);
   await page.locator('#passToggle').click();
   await expect(page.locator('#passBox')).toBeVisible();
   await page.locator('#sharePass').fill(pass);

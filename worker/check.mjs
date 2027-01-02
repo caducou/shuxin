@@ -482,12 +482,12 @@ ok(admin13.includes('id="healthCard"') && admin13.includes('id="healthRefresh"')
   '后台缺少运行健康视图或 Turnstile 未启用提示');
 ok(html.includes('id="shareRisk"') && html.includes('id="updateBar"') && html.includes('id="updateBtn"') &&
   !html.includes('js/tree.js?v=') && app.includes('function ensureFx') &&
-  app.includes("import('./tree.js?v=86')") && app.includes('function scheduleTreeLoad'),
+  app.includes("import('./tree.js?v=87')") && app.includes('function scheduleTreeLoad'),
   '首页缺少分享前提示/更新条，或 tree.js 未改为按需加载');
 ok(app.includes('站长寄语本地轮播') && app.includes('flushTelemetry') &&
   app.includes("fetch('/api/telemetry'") && app.includes('updatefound') && app.includes('unlock_failed') &&
   app.includes('font_failed') && app.includes('long_link_fallback'), '前端缺少遥测/更新检测');
-ok(read('public/sw.js').includes('shuxin-v71') && read('public/sw.js').includes('OFFLINE_HTML') &&
+ok(read('public/sw.js').includes('shuxin-v72') && read('public/sw.js').includes('OFFLINE_HTML') &&
   read('public/sw.js').includes("statusText: 'offline'"), 'Service Worker 缺少离线降级');
 ok(read('privacy.html').includes('短代码计数') && read('privacy.html').includes('sessionStorage'),
   '隐私说明缺少客户端上报口径');
@@ -677,7 +677,7 @@ ok(w35.includes('async function adminRoamLetters(env, url)') &&
 // 第三十六轮：本机「我的信件盒」与保存管理入口
 ok(existsSync(join(root, 'public/js/box.js')) &&
   read('public/js/box.js').includes('indexedDB') && read('public/js/box.js').includes('export function sanitizeBoxRecord') &&
-  read('public/index.html').includes('id="boxDialog"') && read('public/index.html').includes('id="manageSaved"') &&
+  read('public/index.html').includes('id="boxDialog"') && read('public/index.html').includes('id="saveStatus"') &&
   read('public/js/app.js').includes("from './box.js?v=") && read('public/js/app.js').includes('saveBoxForLink(r.data') &&
   read('public/style.css').includes('--font-reading:') &&
   read('public/privacy.html').includes('本机信件盒') &&
@@ -698,6 +698,15 @@ ok(read('public/index.html').includes('id="readerDialog"') && read('public/index
   read('public/privacy.html').includes('阅读偏好') && !/密码|密文|加密|解密|上锁/.test(read('public/privacy.html')) &&
   existsSync(join(root, 'tests/e2e/reader.spec.mjs')) && read('CHANGELOG.md').includes('第三十八轮'),
   '纯净阅读模式、阅读偏好披露或 CHANGELOG 第三十八轮缺失');
+
+// 第三十九轮：分享面板两层结构与底部抽屉
+ok(read('public/index.html').includes('id="optsMoreToggle"') && read('public/index.html').includes('id="linkMoreToggle"') &&
+  read('public/index.html').includes('id="sysShareBtn"') && read('public/index.html').includes('id="optsSummary"') &&
+  read('public/js/app.js').includes('function updateOptsSummary()') && read('public/js/app.js').includes('function setShareMore(kind, open)') &&
+  read('public/js/app.js').includes("$('#sysShareBtn').addEventListener('click'") && !read('public/js/i18n.js').includes("'share.share_btn'") &&
+  read('public/style.css').includes('@keyframes sheetUp') && read('public/style.css').includes('.more-toggle{') &&
+  existsSync(join(root, 'tests/e2e/share-layers.spec.mjs')) && read('CHANGELOG.md').includes('第三十九轮'),
+  '分享面板分层、底部抽屉或 CHANGELOG 第三十九轮缺失');
 
 if (fails.length) {
   console.error('自检失败：');

@@ -2418,7 +2418,7 @@ async function testRound10ReviewTier1() {
   const health = await call(envH, '/api/health');
   await eq(health.status, 200, '/api/health 应 200');
   const hj = await health.json();
-  ok(hj.ok === true && hj.kv === true && String(hj.version) === '86', '健康检查返回 ok/kv/version');
+  ok(hj.ok === true && hj.kv === true && String(hj.version) === '87', '健康检查返回 ok/kv/version');
   ok((await call(envH, '/api/health', { method: 'POST' })).status === 405, '/api/health 仅允许 GET');
   const offEnv = makeEnv();
   offEnv.LETTERS.get = async () => { throw new Error('kv down'); };
@@ -2667,7 +2667,7 @@ async function testRound13ReviewOps() {
 
   // 5) 运行健康：Turnstile 未启用/DO/索引/错误指标/清理队列，以及配置接口字段
   const cfg = await (await call(env, '/api/config')).json();
-  ok(cfg.counters === true && cfg.version === '86', '/api/config 应返回计数模块状态与版本');
+  ok(cfg.counters === true && cfg.version === '87', '/api/config 应返回计数模块状态与版本');
   await eq((await call(env, '/admin/api/health')).status, 401, '健康接口需管理员登录');
   await env.LETTERS.put('metric:client:' + day + ':unlock_failed', '60', { expirationTtl: 600 });
   const st = await (await call(env, '/admin/api/stats', { headers: H })).json();
@@ -2725,14 +2725,14 @@ async function testRound13ReviewOps() {
     appSrc.includes("reportClientError('unlock_failed')") && appSrc.includes("reportClientError('font_failed')") &&
     appSrc.includes("reportClientError('sw_updated')") && appSrc.includes("reportClientError('counters_degraded')") &&
     appSrc.includes("reportClientError('offline_start')"), '前端错误可观测性代码不完整');
-  ok(appSrc.includes('function ensureFx') && appSrc.includes("import('./tree.js?v=86')") &&
+  ok(appSrc.includes('function ensureFx') && appSrc.includes("import('./tree.js?v=87')") &&
     appSrc.includes('function scheduleTreeLoad') && !html.includes('js/tree.js?v='),
     'tree.js 应改为按需动态加载且不在首页预加载');
   ok(css.includes('@media (min-width:640px) and (min-height:900px)') && css.includes('.card-box{top:50%}') &&
     css.includes('.read-dock{bottom:max(96px'), '高屏桌面阅读纵向节奏未进一步收紧');
   ok(html.includes('id="updateBar"') && html.includes('id="updateBtn"') && css.includes('.update-bar{') &&
     appSrc.includes("reg.addEventListener('updatefound'") && swSrc.includes('OFFLINE_HTML') &&
-    swSrc.includes('shuxin-v71') && swSrc.includes("statusText: 'offline'"), 'SW 离线降级/新版本提示条不完整');
+    swSrc.includes('shuxin-v72') && swSrc.includes("statusText: 'offline'"), 'SW 离线降级/新版本提示条不完整');
   ok(adminSrc.includes('id="healthCard"') && adminSrc.includes('id="healthRefresh"') &&
     adminSrc.includes('function renderHealth') && adminSrc.includes('当前未启用 Turnstile') &&
     adminSrc.includes('indexMetaMaxId') && adminSrc.includes('clientErrors'), '后台缺少运行健康视图');
@@ -2832,7 +2832,7 @@ async function testRound14EngineeringAndDr() {
     '前端应展示预览只读提示并在 localhost 启用 SW');
   ok(workerSrc.includes('function isPreviewHost') && workerSrc.includes('INDEX_SCALE_WARN') &&
     workerSrc.includes('index_scale_near_limit'), 'Worker 缺少预览只读保护或扩容阈值提示');
-  ok(swSrc.includes('shuxin-v71'), 'SW 缓存版本应升级到 shuxin-v71');
+  ok(swSrc.includes('shuxin-v72'), 'SW 缓存版本应升级到 shuxin-v72');
 }
 
 /* ---------- 第十五轮：后台 N+1 优化 / 多管理员角色 ---------- */
@@ -3012,9 +3012,9 @@ async function testRound15AdminPerfAndRoles() {
     htmlSrc.includes('id="photoTools"') && htmlSrc.includes('id="photoRotateL"') && htmlSrc.includes('id="photoFocus"'),
     '首页应包含二维码、回一封与照片调整控件');
   ok(frontSrc.includes('makeQrSvg') && frontSrc.includes('renderPhotoFromSource') && frontSrc.includes('replyTo') &&
-    frontSrc.includes("import('./tree.js?v=86')") && frontSrc.includes("from './i18n.js"),
+    frontSrc.includes("import('./tree.js?v=87')") && frontSrc.includes("from './i18n.js"),
     '前端模块应接入二维码/照片调整/i18n 与按需加载');
-  ok(swSrc.includes("'./js/qr.js?v=86'") && swSrc.includes("'./js/i18n.js?v=86'") && swSrc.includes("'./js/turnstile.js?v=86'"),
+  ok(swSrc.includes("'./js/qr.js?v=87'") && swSrc.includes("'./js/i18n.js?v=87'") && swSrc.includes("'./js/turnstile.js?v=87'"),
     'SW 预缓存应包含拆分后的新模块');
   const robotsSrc = readFileSync(new URL('../public/robots.txt', import.meta.url), 'utf8');
   ok(robotsSrc.includes('Sitemap: https://caducous.indevs.in/sitemap.xml'), 'robots.txt 应声明 sitemap');
@@ -3234,10 +3234,10 @@ async function testRound18Hardening() {
     frontSrc.includes("state.revoked") && frontSrc.includes('function confirmAgain') &&
     frontSrc.includes("t('reply.draft_kept'") && !frontSrc.includes('readWait') &&
     frontSrc.includes('window.XMLSerializer'), '前端应包含状态兜底、撤回闭锁、再写确认、回一封提示且无等待提示');
-  ok(tsSrc.includes("from './i18n.js?v=86'") && tsSrc.includes('configFailed'),
+  ok(tsSrc.includes("from './i18n.js?v=87'") && tsSrc.includes('configFailed'),
     'Turnstile 模块应带版本号 import 并区分配置失败');
   ok(swSrc.includes('MARKER') && !/cache:\s*['"]reload['"]/.test(swSrc) &&
-    swSrc.includes("'./js/i18n.js?v=86'") && swSrc.includes('shuxin-v71'),
+    swSrc.includes("'./js/i18n.js?v=87'") && swSrc.includes('shuxin-v72'),
     'SW 应去重预缓存、按完成标记保留旧缓存且模块 import 带版本号');
   ok(workerSrc.includes('admin_unconfigured') && workerSrc.includes('dummyAdminVerify') &&
     workerSrc.includes('bad_origin') && workerSrc.includes('async scheduled') &&
@@ -3272,12 +3272,12 @@ async function testRound19Regressions() {
     !frontSrc.includes("letter.style.fontSize = '12px'"),
     'fitText 应按 zoom 反推字号（iOS 实际 16→12px），不能内联写死 12px');
   // 2) 字体与 QR vendor 带版本号，老用户能拿到子集字体/新 vendor
-  ok(htmlSrc.includes('/fonts/fusion-pixel-12-hans.woff2?v=86') &&
-    cssSrc.includes('fonts/fusion-pixel-12-hans.woff2?v=86') &&
-    swSrc.includes("'./fonts/fusion-pixel-12-hans.woff2?v=86'") &&
-    privacySrc.includes('/fonts/fusion-pixel-12-hans.woff2?v=86') &&
-    frontSrc.includes("'./js/vendor/qrcode.js?v=86'"),
-    '字体（preload/CSS/SW/隐私页）与 QR vendor 应统一带 ?v=86');
+  ok(htmlSrc.includes('/fonts/fusion-pixel-12-hans.woff2?v=87') &&
+    cssSrc.includes('fonts/fusion-pixel-12-hans.woff2?v=87') &&
+    swSrc.includes("'./fonts/fusion-pixel-12-hans.woff2?v=87'") &&
+    privacySrc.includes('/fonts/fusion-pixel-12-hans.woff2?v=87') &&
+    frontSrc.includes("'./js/vendor/qrcode.js?v=87'"),
+    '字体（preload/CSS/SW/隐私页）与 QR vendor 应统一带 ?v=87');
   // 3) 树停帧后 resize 补绘
   ok(/if \(this\.scene && this\.mode === 'tree'\) \{[^}]*this\.paintOnce\(\);/.test(treeSrc) &&
     !treeSrc.includes('if (this.reduce) this.paintOnce();\n    }\n    for (const m of this.motes)'),
@@ -3343,10 +3343,10 @@ async function testRound20Roam() {
 
   const roamHtml = readFileSync(new URL('../public/roam.html', import.meta.url), 'utf8');
   ok(roamHtml.includes('信的漫游空间') && roamHtml.includes('种下自己的树') &&
-    roamHtml.includes('id="letterDialog"') && roamHtml.includes('/js/roam.js?v=86'),
+    roamHtml.includes('id="letterDialog"') && roamHtml.includes('/js/roam.js?v=87'),
     '漫游空间页应含标题/种树入口/信件弹窗/脚本');
   const roamSrc = readFileSync(new URL('../public/js/roam.js', import.meta.url), 'utf8');
-  ok(roamSrc.includes("from './tree.js?v=86'") && roamSrc.includes('TREE_PALETTES') &&
+  ok(roamSrc.includes("from './tree.js?v=87'") && roamSrc.includes('TREE_PALETTES') &&
     roamSrc.includes('drawLeaf') && roamSrc.includes('/api/roam/letters') &&
     roamSrc.includes('SAMPLE_LETTERS'),
     '漫游空间应复用 tree.js 叶片绘制、留接口对接点并带示例信件兜底');
@@ -3354,7 +3354,7 @@ async function testRound20Roam() {
   ok(treeSrc.includes('export const TREE_PALETTES') && treeSrc.includes('export function drawLeaf'),
     'tree.js 应导出调色板与叶形绘制供漫游空间复用');
   const swSrc = readFileSync(new URL('../public/sw.js', import.meta.url), 'utf8');
-  ok(!swSrc.includes("'./roam.html'") && !swSrc.includes("'./js/roam.js?v=86'") &&
+  ok(!swSrc.includes("'./roam.html'") && !swSrc.includes("'./js/roam.js?v=87'") &&
     swSrc.includes("'./index.html'"),
     'SW 预缓存只留首页必需，漫游走运行时缓存');
   const wxVerify = readFileSync(
@@ -3457,7 +3457,7 @@ async function testRound21RoamPlant() {
   const writeHtml = readFileSync(new URL('../public/roam-write.html', import.meta.url), 'utf8');
   ok(writeHtml.includes('这封信是公开的') && writeHtml.includes('每个点进来的人都能') &&
     writeHtml.includes('没有密码') && writeHtml.includes('id="ackInput"') &&
-    writeHtml.includes('公开种下这棵树') && writeHtml.includes('/js/roam-write.js?v=86'),
+    writeHtml.includes('公开种下这棵树') && writeHtml.includes('/js/roam-write.js?v=87'),
     '写信页应醒目告知公开可见并要求勾选确认');
   const writeSrc = readFileSync(new URL('../public/js/roam-write.js', import.meta.url), 'utf8');
   ok(writeSrc.includes('publicAck: true') && writeSrc.includes('/api/roam/letters') &&
@@ -3469,7 +3469,7 @@ async function testRound21RoamPlant() {
   ok(roamSrc.includes('SAMPLE_LETTERS') && roamSrc.includes('planted') &&
     roamSrc.includes('userLetters'), '漫游页应合并站长寄语与公开信并定位新树');
   const swSrc = readFileSync(new URL('../public/sw.js', import.meta.url), 'utf8');
-  ok(!swSrc.includes("'./roam-write.html'") && !swSrc.includes("'./js/roam-write.js?v=86'"),
+  ok(!swSrc.includes("'./roam-write.html'") && !swSrc.includes("'./js/roam-write.js?v=87'"),
     'SW 预缓存不含写信页（运行时缓存）');
   const privacySrc = readFileSync(new URL('../public/privacy.html', import.meta.url), 'utf8');
   ok(privacySrc.includes('漫游空间公开信') && privacySrc.includes('提交即公开'),
@@ -4705,7 +4705,7 @@ async function testRound36LetterBox() {
   ok(html.includes('id="boxBtn"') && html.includes('id="boxDialog"') &&
     html.includes('id="boxExport"') && html.includes('id="boxImport"') &&
     html.includes('id="boxPrune"') && html.includes('id="boxClear"') &&
-    html.includes('id="manageSaved"') && html.includes('id="manageExportBtn"') &&
+    html.includes('id="saveStatus"') && html.includes('id="manageExportBtn"') &&
     html.includes('id="manageOpenBox"') && html.includes('保存管理入口'),
     '首页应有信件盒入口、弹窗与管理入口保存步骤');
   ok(html.includes('清理浏览器数据') && html.includes('不会上传服务器'),
@@ -4720,7 +4720,7 @@ async function testRound36LetterBox() {
   ok(swSrc.includes("./js/box.js?v="), 'Service Worker 应预缓存信件盒模块');
   const cssSrc = readFileSync(new URL('../public/style.css', import.meta.url), 'utf8');
   ok(cssSrc.includes('--radius-m:') && cssSrc.includes('--warn-bg:') && cssSrc.includes('--font-reading:') &&
-    cssSrc.includes('.box-dialog') && cssSrc.includes('.manage-saved'), '样式应包含语义 Token 与信件盒组件样式');
+    cssSrc.includes('.box-dialog') && cssSrc.includes('.save-status'), '样式应包含语义 Token 与信件盒组件样式');
 }
 
 /* ---------- 第三十八轮：纯净阅读模式与阅读偏好 ---------- */
@@ -4793,6 +4793,82 @@ async function testRound38ReaderMode() {
     'E2E 应覆盖阅读模式主流程、窄屏与加密信');
 }
 
+/* ---------- 第三十九轮：分享面板两层结构、底部抽屉与系统分享 ---------- */
+async function testRound39ShareLayers() {
+  const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
+  const css = readFileSync(new URL('../public/style.css', import.meta.url), 'utf8');
+  const appSrc = readFileSync(new URL('../public/js/app.js', import.meta.url), 'utf8');
+  const i18n = readFileSync(new URL('../public/js/i18n.js', import.meta.url), 'utf8');
+  const e2e = readFileSync(new URL('../tests/e2e/share-layers.spec.mjs', import.meta.url), 'utf8');
+
+  // 1) 生成前：摘要 + 生成链接在第一层，有效期/次数/密码收进更多设置
+  const optsStart = html.indexOf('id="shareOpts"');
+  const linkStart = html.indexOf('id="shareLink"');
+  ok(optsStart > 0 && linkStart > optsStart, '分享面板应包含生成前与生成后两层');
+  const optsHtml = html.slice(optsStart, linkStart);
+  ok(optsHtml.includes('id="optsSummary"') && optsHtml.includes('id="optsMoreToggle"') &&
+    optsHtml.includes('aria-controls="optsMore"') && optsHtml.includes('id="optsMore" hidden') &&
+    optsHtml.includes('id="makeLinkBtn"') && optsHtml.includes('id="againBtn"') && optsHtml.includes('id="editBtn"'),
+    '生成前第一层应只有摘要、生成链接与再写/返回，更多设置默认折叠');
+  ok(optsHtml.indexOf('id="makeLinkBtn"') < optsHtml.indexOf('id="optsMore"') &&
+    optsHtml.indexOf('id="expTitle"') > optsHtml.indexOf('id="optsMore"') &&
+    optsHtml.indexOf('id="viewsTitle"') > optsHtml.indexOf('id="optsMore"') &&
+    optsHtml.indexOf('id="passToggle"') > optsHtml.indexOf('id="optsMore"') &&
+    optsHtml.indexOf('id="passBox"') > optsHtml.indexOf('id="optsMore"'),
+    '有效期、打开次数与密码都应收进生成前的更多设置');
+  ok(!optsHtml.includes('id="passEntry" hidden'), '密码入口不再绝对定位挂在面板外');
+  ok(optsHtml.includes('id="optsMoreToggle" type="button" aria-expanded="false"'),
+    '更多设置按钮默认 aria-expanded=false');
+
+  // 2) 生成后：复制/系统分享/二维码在第一层，撤回与管理入口在第二层
+  const linkHtml = html.slice(linkStart, html.indexOf('<form class="lock"'));
+  ok(linkHtml.includes('id="copyBtn"') && linkHtml.includes('id="sysShareBtn"') && linkHtml.includes('id="qrBtn"') &&
+    linkHtml.includes('id="saveStatus"') && linkHtml.includes('id="linkMoreToggle"') &&
+    linkHtml.includes('aria-controls="linkMore"') && linkHtml.includes('id="linkMore" hidden'),
+    '生成后第一层应有复制、系统分享、二维码、保存状态与更多设置开关');
+  ok(linkHtml.indexOf('id="copyBtn"') < linkHtml.indexOf('id="linkMore"') &&
+    linkHtml.indexOf('id="sysShareBtn"') < linkHtml.indexOf('id="linkMore"') &&
+    linkHtml.indexOf('id="qrBtn"') < linkHtml.indexOf('id="linkMore"') &&
+    linkHtml.indexOf('id="manageBox"') > linkHtml.indexOf('id="linkMore"') &&
+    linkHtml.indexOf('id="revokeBtn"') > linkHtml.indexOf('id="linkMore"') &&
+    linkHtml.indexOf('id="againBtn2"') > linkHtml.indexOf('id="linkMore"'),
+    '撤回与管理入口应在生成后的更多设置里，高频动作与再写/返回留在第一层');
+  ok(!html.includes('id="manageSaved"'), '已移除与保存状态重复的管理状态节点');
+
+  // 3) 样式：两层容器、摘要、折叠态、底部抽屉与触控尺寸
+  ok(css.includes('.opts-summary{') && css.includes('.more-toggle{') && css.includes('.more-toggle[aria-expanded="true"]') &&
+    css.includes('.share-more{') && css.includes('.share-more[hidden]{display:none}') &&
+    css.includes('.save-status{') && css.includes('.share-more .manage-actions .pill{height:44px}'),
+    '样式应包含分层摘要、更多设置卡片与保存状态');
+  ok(css.includes('@keyframes sheetUp') && css.includes('border-radius:22px 22px 0 0') &&
+    css.includes('bottom:var(--kb-inset,0px)') && css.includes('padding:10px 12px max(14px,env(safe-area-inset-bottom))') &&
+    css.includes('.share-primary #copyBtn{grid-column:1 / -1}') &&
+    css.includes('.share-primary:not(:has(#sysShareBtn:not([hidden]))) #qrBtn{grid-column:1 / -1}'),
+    '手机端应为贴底满宽抽屉并适配安全区与键盘');
+  ok(css.includes('.share-more .chip{height:40px;min-width:44px}') && css.includes('.pass-toggle{display:inline-flex;align-items:center;justify-content:center;min-height:44px'),
+    '更多设置里的选项与密码入口应有足够触控区域');
+
+  // 4) 交互：摘要联动、折叠互斥、系统分享、复制与密码收起时机
+  ok(appSrc.includes('function updateOptsSummary()') && appSrc.includes('function setShareMore(kind, open)') &&
+    appSrc.includes('function collapseShareMore()') && appSrc.includes("bindShareMore('opts')") &&
+    appSrc.includes("bindShareMore('link')"),
+    '前端应有摘要更新与更多设置的折叠/展开逻辑');
+  ok(appSrc.includes("$('#sysShareBtn').addEventListener('click'") && appSrc.includes('navigator.share({') &&
+    appSrc.includes("shareNote.textContent = t('share.shared_note')") && !appSrc.includes('function copyLabel()'),
+    '系统分享应有独立按钮与处理逻辑，复制按钮只负责复制');
+  ok(appSrc.includes("document.addEventListener('click', e => {") &&
+    appSrc.includes('避免底部抽屉里布局先收起') &&
+    !appSrc.includes("document.addEventListener('pointerdown', e => {") ,
+    '密码区应在 click 阶段收起，避免展开密码后直接点生成按钮被布局变化吃掉');
+  ok(appSrc.includes("const st = $('#saveStatus')") && !i18n.includes("'share.share_btn'"),
+    '保存状态只保留一处提示，旧的分享按钮文案键已清理');
+
+  // 5) E2E
+  ok(e2e.includes('分享面板分层') && e2e.includes('系统分享：支持 navigator.share') &&
+    e2e.includes('手机底部抽屉：贴底满宽'),
+    'E2E 应覆盖分层、系统分享与底部抽屉');
+}
+
 /* ---------- 跑 ---------- */
 const suites = [
   ['有效期白名单', testExpires],
@@ -4846,6 +4922,7 @@ const suites = [
   ['第三十五轮：后台漫游公开信游标分页与服务端筛选', testRound35AdminRoamPagination],
   ['第三十六轮：本机我的信件盒与保存管理入口', testRound36LetterBox],
   ['第三十八轮：纯净阅读模式与阅读偏好', testRound38ReaderMode],
+  ['第三十九轮：分享面板两层结构、底部抽屉与系统分享', testRound39ShareLayers],
 ];
 
 for (const [name, fn] of suites) {

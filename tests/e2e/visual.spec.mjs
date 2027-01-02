@@ -22,8 +22,9 @@ test('视觉基线：分享面板', async ({ page }) => {
   await bootHome(page);
   await composeAndShare(page);
   // 面板背后是 fx.grow 每次用随机种子画出的树；半透明控件会透出不同树形导致像素差，
-  // 截图时只保留面板与页面底色，基线专注面板自身的排布与文案
-  await expect(page.locator('#shareOpts')).toHaveScreenshot('share-opts.png', {
+  // 截图时只保留面板与页面底色，基线专注面板自身的排布与文案；
+  // v87 起手机端分享面板是贴底抽屉，#sharePanel 包含提示胶囊与两层内容，一并纳入基线
+  await expect(page.locator('#sharePanel')).toHaveScreenshot('share-opts.png', {
     ...shotOpts,
     stylePath: shareStylePath,
   });

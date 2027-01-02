@@ -48,7 +48,6 @@ const DICT = {
     'share.share_text_plain': '给你写了一封信，长在树上。',
     'share.share_text_photo': '给你写了一封带照片的信，长在树上，打开看看。',
     'share.share_text_locked': '给你写了一封上了锁的信，长在树上；打开后输入密码才能看。',
-    'share.share_btn': '分享链接',
     'share.revoked_note': '已撤回，这个链接现在打不开了',
     'share.summary.revoked': '已撤回 · 链接已失效',
     'share.close_aria': '收起分享面板，看看树',

@@ -1,6 +1,6 @@
 @font-face{
   font-family:"Fusion Pixel";
-  src:url("fonts/fusion-pixel-12-hans.woff2?v=86") format("woff2");
+  src:url("fonts/fusion-pixel-12-hans.woff2?v=87") format("woff2");
   font-display:swap;
 }
 
@@ -1288,10 +1288,6 @@ body::after{
 .manage-actions{display:flex;flex-direction:column;gap:6px;width:100%}
 .manage-actions .pill{width:100%;height:38px;font-size:11.5px;letter-spacing:.02em;text-indent:0}
 .manage-actions .pill[hidden]{display:none}
-.manage-saved{margin:0;width:100%;padding:5px 8px;border-radius:8px;font-size:10.5px;line-height:1.6;
-  color:var(--ok);background:rgba(47,74,44,.1);text-align:center;overflow-wrap:anywhere}
-.manage-saved.bad{color:var(--danger);background:rgba(166,59,40,.1)}
-.manage-saved:empty{display:none}
 
 /* ---------- 我的信件盒弹窗 ---------- */
 .box-dialog{width:min(92vw,460px);padding:24px 22px 20px}
@@ -1319,8 +1315,6 @@ body::after{
 .box-badge.is-expired{background:rgba(166,59,40,.1);color:var(--danger)}
 @media (prefers-color-scheme:dark){
   .manage-box{box-shadow:inset 0 0 0 1px rgba(230,192,122,.22)}
-  .manage-saved{background:rgba(159,217,174,.12)}
-  .manage-saved.bad{background:rgba(255,171,150,.12)}
   .box-badge{background:rgba(159,217,174,.14)}
   .box-badge.is-revoked{background:rgba(255,255,255,.1)}
   .box-badge.is-expired{background:rgba(255,171,150,.14)}
@@ -1370,3 +1364,66 @@ dialog.reader::backdrop{background:rgba(20,22,26,.5)}
 .reader[data-reader-theme="dark"] .reader-actions .pill:hover{background:rgba(255,255,255,.18)}
 .reader[data-reader-theme="dark"] .reader-actions .pill.strong{color:#1b1d20;background:rgba(233,231,225,.94);
   box-shadow:none}
+
+/* ===== v87：分享面板两层结构（高频动作 + 更多设置）与手机底部抽屉 ===== */
+.opts-summary{margin:0;width:100%;padding:7px 12px;border-radius:12px;font-size:11px;line-height:1.6;
+  letter-spacing:.02em;color:var(--text-2);background:var(--surface-2);text-align:center;overflow-wrap:anywhere}
+.more-toggle{width:100%;min-height:44px;padding:0 12px;border-radius:var(--radius-m);
+  display:inline-flex;align-items:center;justify-content:center;gap:7px;
+  font-size:11.5px;line-height:1.4;letter-spacing:.03em;color:var(--text-2);
+  background:transparent;box-shadow:inset 0 0 0 1px var(--line);
+  transition:background var(--dur-fast),color var(--dur-fast)}
+.more-toggle:hover{background:var(--surface-2);color:var(--text)}
+.more-toggle::after{content:"";flex:none;width:6px;height:6px;
+  border-right:1.5px solid currentColor;border-bottom:1.5px solid currentColor;
+  transform:rotate(45deg) translateY(-1px);transition:transform var(--dur-fast)}
+.more-toggle[aria-expanded="true"]::after{transform:rotate(-135deg) translateY(-1px)}
+.more-toggle[hidden]{display:none}
+.share-more{display:flex;flex-direction:column;align-items:center;gap:10px;width:100%;padding:10px;
+  border-radius:var(--radius-m);background:var(--surface-2);box-shadow:inset 0 0 0 1px var(--line)}
+.share-more[hidden]{display:none}
+.share-secondary{grid-template-columns:repeat(2,minmax(0,1fr))}
+.share-secondary .pill{grid-column:auto}
+.share-primary{grid-template-columns:repeat(2,minmax(0,1fr))}
+.share-primary #copyBtn{grid-column:1 / -1}
+.share-primary:not(:has(#sysShareBtn:not([hidden]))) #qrBtn{grid-column:1 / -1}
+.share-link .share-actions #editBtn2{grid-column:auto}
+.share-more-actions{grid-template-columns:1fr}
+.pass-entry{position:static;z-index:auto;text-align:center;padding-top:2px}
+.save-status{margin:0;width:100%;padding:6px 10px;border-radius:10px;font-size:10.5px;line-height:1.65;
+  color:var(--ok);background:rgba(47,74,44,.08);text-align:center;overflow-wrap:anywhere}
+.save-status.bad{color:var(--danger);background:rgba(166,59,40,.1)}
+.save-status[hidden]{display:none}
+.share-more .manage-box{background:var(--warn-bg);box-shadow:inset 0 0 0 1px rgba(122,90,20,.22)}
+@media (prefers-color-scheme:dark){
+  .save-status{background:rgba(159,217,174,.12)}
+  .save-status.bad{background:rgba(255,171,150,.12)}
+  .share-more .manage-box{box-shadow:inset 0 0 0 1px rgba(230,192,122,.22)}
+}
+@keyframes sheetUp{from{opacity:.5;transform:translateY(16px)}}
+@media (max-width:640px){
+  .share{left:0;right:0;bottom:var(--kb-inset,0px);transform:none;width:auto;max-width:none;
+    max-height:calc(var(--vv-h,100vh) - 24px);gap:8px;
+    padding:10px 12px max(14px,env(safe-area-inset-bottom));
+    border-radius:22px 22px 0 0;background:rgba(250,249,244,.985);
+    box-shadow:0 -14px 44px rgba(20,22,26,.18),inset 0 1px 0 rgba(255,255,255,.75);
+    animation:sheetUp var(--dur-normal) var(--ease-out) both}
+  .share-opts,.share-link{padding:0;border-radius:0;background:transparent;
+    -webkit-backdrop-filter:none;backdrop-filter:none;box-shadow:none}
+  .share-close{align-self:center;margin-bottom:0;order:-1}
+  .share .pill{height:44px}
+}
+@media (prefers-color-scheme:dark){
+  @media (max-width:640px){
+    .share{background:rgba(24,27,32,.985);box-shadow:0 -14px 44px rgba(0,0,0,.5),inset 0 1px 0 rgba(255,255,255,.08)}
+  }
+}
+
+/* 两层分享面板的触控尺寸：核心按钮/选项不小于 44px，小字入口用透明内边距扩大点击区 */
+.share-more .chip{height:40px;min-width:44px}
+.pass-toggle{display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:0 12px}
+.share-more .manage-actions .pill{height:44px}
+.share-qr .qr-save{min-height:40px;padding:0 16px}
+@media (max-width:640px){
+  .share .chip{height:44px;min-width:44px}
+}
