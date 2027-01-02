@@ -68,6 +68,7 @@ const DICT = {
 
     'share.shared': '已经分享出去了',
     'share.shared_again': '再分享一次',
+    'share.card_shared': '分享卡片已发出',
     'share.shared_note': '已经分享出去了。对方打开时，树会重新长一遍。',
     'share.share_cancel': '取消了分享。链接就在上面，也可以自己复制。',
     'share.copied_toast': '链接已复制，发给朋友吧',

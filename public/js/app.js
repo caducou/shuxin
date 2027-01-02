@@ -1,10 +1,11 @@
-import { CARD, byId, paintCover, paintSwatch, paintPaper, pixelatePhoto } from './art.js?v=87';
-import { t } from './i18n.js?v=87';
-import { toast, pop, setStagger, replay } from './ui.js?v=87';
-import { createTelemetry } from './telemetry.js?v=87';
-import { createTurnstileVerifier } from './turnstile.js?v=87';
-import { makeQrSvg } from './qr.js?v=87';
-import { letterBox, boxStatus, manageKeyOf, buildBoxBackup } from './box.js?v=87';
+import { CARD, byId, paintCover, paintSwatch, paintPaper, pixelatePhoto } from './art.js?v=88';
+import { t } from './i18n.js?v=88';
+import { toast, pop, setStagger, replay } from './ui.js?v=88';
+import { createTelemetry } from './telemetry.js?v=88';
+import { createTurnstileVerifier } from './turnstile.js?v=88';
+import { makeQrSvg, makeQrMatrix } from './qr.js?v=88';
+import { renderShareCard } from './sharecard.js?v=88';
+import { letterBox, boxStatus, manageKeyOf, buildBoxBackup } from './box.js?v=88';
 
 const $ = s => document.querySelector(s);
 const app = $('#app');
@@ -72,7 +73,7 @@ const fxQueue = [];
 function ensureFx() {
   if (fxReal) return Promise.resolve(fxReal);
   if (!fxLoading) {
-    fxLoading = import('./tree.js?v=87').then(mod => {
+    fxLoading = import('./tree.js?v=88').then(mod => {
       fxReal = new mod.Fx($('#fx'), $('#fx2'));
       const q = fxQueue.splice(0);
       for (const [name, args] of q) {
@@ -1647,6 +1648,14 @@ function showLink(url, manage, locked, fallback) {
   const qrBox = $('#shareQr');
   if (qrBtn) qrBtn.setAttribute('aria-expanded', 'false');
   if (qrBox) qrBox.hidden = true;
+  const cardBtn = $('#cardBtn');
+  const cardBoxEl = $('#shareCard');
+  if (cardBtn) {
+    cardBtn.setAttribute('aria-expanded', 'false');
+    cardBtn.disabled = false;
+    cardBtn.hidden = !manage; // 长链接写在地址里，没有可扫码的固定短链，不做分享卡片
+  }
+  if (cardBoxEl) cardBoxEl.hidden = true;
   const mbtn = $('#manageBtn');
   mbtn.hidden = !manage;
   mbtn.disabled = false; // 上一封撤回时禁用过，新链接要恢复可用
@@ -1911,10 +1920,137 @@ $('#qrBtn').addEventListener('click', async () => {
     const host = $('#shareQrBox');
     while (host.firstChild) host.removeChild(host.firstChild);
     host.appendChild(svg);
+    // 二维码与分享卡片互斥展开，避免把抽屉撑得太长
+    const cardBoxEl = $('#shareCard');
+    if (cardBoxEl) cardBoxEl.hidden = true;
+    const cardBtnEl = $('#cardBtn');
+    if (cardBtnEl) cardBtnEl.setAttribute('aria-expanded', 'false');
     box.hidden = false;
     btn.setAttribute('aria-expanded', 'true');
   } catch {
     toast('二维码生成失败，请换用复制链接', true);
+  }
+});
+
+function canShareImageFile(file) {
+  try {
+    return typeof navigator.share === 'function' && typeof navigator.canShare === 'function' &&
+      !!file && navigator.canShare({ files: [file] });
+  } catch { return false; }
+}
+
+async function drawShareCard() {
+  const canvas = $('#shareCardCanvas');
+  const url = shareUrl.value;
+  if (!canvas || !url || !state.remote) return null;
+  const matrix = await makeQrMatrix(url);
+  // 等像素字体就绪再画，避免第一张卡片落到系统字体上
+  try {
+    if (document.fonts && document.fonts.load) await document.fonts.load('60px "Fusion Pixel"');
+  } catch { /* 字体加载失败时用回退字体，不影响出图 */ }
+  renderShareCard(canvas, {
+    themeId: state.theme,
+    photoCanvas: state.photo ? state.photo.canvas : null,
+    to: normalizeName(toName.textContent || ''),
+    from: normalizeName(fromName.textContent || ''),
+    locked: !!(state.remote && state.remote.locked),
+    url,
+    matrix,
+    date: new Date(),
+  });
+  canvas.setAttribute('aria-label', state.remote.locked
+    ? '分享卡片预览：带密码的信，含封面与链接二维码'
+    : '分享卡片预览：含封面、称呼与链接二维码');
+  return canvas;
+}
+
+let cardSeq = 0;
+$('#cardBtn').addEventListener('click', async () => {
+  const box = $('#shareCard');
+  const btn = $('#cardBtn');
+  if (!box || !btn) return;
+  if (!box.hidden) {
+    box.hidden = true;
+    btn.setAttribute('aria-expanded', 'false');
+    return;
+  }
+  if (!shareUrl.value || !state.remote) return;
+  const seq = ++cardSeq;
+  btn.disabled = true;
+  try {
+    const canvas = await drawShareCard();
+    if (!canvas || seq !== cardSeq || shareLink.hidden) return;
+    // 与二维码互斥
+    const qrBox = $('#shareQr');
+    if (qrBox) qrBox.hidden = true;
+    const qrBtn = $('#qrBtn');
+    if (qrBtn) qrBtn.setAttribute('aria-expanded', 'false');
+    box.hidden = false;
+    btn.setAttribute('aria-expanded', 'true');
+    try { box.scrollIntoView({ block: 'nearest' }); } catch { /* ignore */ }
+    // 只有浏览器支持分享文件时才显示「分享图片」
+    const shareBtn = $('#cardShare');
+    if (shareBtn) {
+      let file = null;
+      try { file = new File([new Blob([], { type: 'image/png' })], 'shuxin-card.png', { type: 'image/png' }); } catch { file = null; }
+      shareBtn.hidden = !canShareImageFile(file);
+    }
+  } catch {
+    if (seq === cardSeq) toast('分享卡片生成失败，请改用复制链接或二维码', true);
+  } finally {
+    if (seq === cardSeq) btn.disabled = false;
+  }
+});
+
+function cardFileName() {
+  return 'shuxin-card-' + ((state.remote && state.remote.id) || 'letter') + '.png';
+}
+
+function canvasToPngBlob(canvas) {
+  return new Promise(resolve => {
+    try { canvas.toBlob(blob => resolve(blob || null), 'image/png'); }
+    catch { resolve(null); }
+  });
+}
+
+$('#cardSave').addEventListener('click', async () => {
+  const canvas = $('#shareCardCanvas');
+  if (!canvas) return;
+  const blob = await canvasToPngBlob(canvas);
+  if (!blob) { toast('图片保存失败，请长按卡片预览另存为图片', true); return; }
+  try {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = cardFileName();
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => { try { URL.revokeObjectURL(url); } catch { /* ignore */ } }, 2000);
+    toast('分享卡片已保存');
+  } catch {
+    toast('图片保存失败，请长按卡片预览另存为图片', true);
+  }
+});
+
+$('#cardShare').addEventListener('click', async () => {
+  const canvas = $('#shareCardCanvas');
+  if (!canvas || typeof navigator.share !== 'function') return;
+  const btn = $('#cardShare');
+  try {
+    const blob = await canvasToPngBlob(canvas);
+    if (!blob) throw new Error('no_blob');
+    const file = new File([blob], cardFileName(), { type: 'image/png' });
+    if (typeof navigator.canShare === 'function' && !navigator.canShare({ files: [file] })) {
+      toast('这个浏览器不能直接分享图片，请用「保存图片」', true);
+      return;
+    }
+    await navigator.share({ files: [file], title: t('app.title'), text: shareTextFor() });
+    toast(t('share.card_shared'));
+    pop(btn);
+  } catch (err) {
+    if (err && err.name === 'AbortError') return;
+    toast('图片分享不可用，请用「保存图片」', true);
   }
 });
 
@@ -1958,6 +2094,10 @@ $('#revokeBtn').addEventListener('click', async () => {
       if (qrBox) qrBox.hidden = true;
       const sysBtn = $('#sysShareBtn');
       if (sysBtn) sysBtn.disabled = true;
+      const cardBtnEl = $('#cardBtn');
+      if (cardBtnEl) { cardBtnEl.disabled = true; cardBtnEl.setAttribute('aria-expanded', 'false'); }
+      const cardBoxEl = $('#shareCard');
+      if (cardBoxEl) cardBoxEl.hidden = true;
       // 管理链接与复制/二维码一致进入终态：禁用按钮、清掉密钥链接、隐藏整个管理区
       const mbtn = $('#manageBtn');
       if (mbtn) { mbtn.disabled = true; delete mbtn.dataset.url; }
@@ -2021,6 +2161,14 @@ function clearShareLinkDom() {
   setShareMore('link', false);
   const sysBtn = $('#sysShareBtn');
   if (sysBtn) { sysBtn.hidden = true; sysBtn.disabled = false; sysBtn.textContent = '系统分享'; }
+  // 卡片里画着这封信的二维码与称呼：离开发布面板时收起并擦掉，避免残留在隐藏 DOM 里
+  cardSeq++;
+  const cardBoxEl = $('#shareCard');
+  if (cardBoxEl) cardBoxEl.hidden = true;
+  const cardBtnEl = $('#cardBtn');
+  if (cardBtnEl) { cardBtnEl.setAttribute('aria-expanded', 'false'); cardBtnEl.disabled = false; cardBtnEl.hidden = true; }
+  const cardCanvas = $('#shareCardCanvas');
+  if (cardCanvas) { try { cardCanvas.getContext('2d').clearRect(0, 0, cardCanvas.width, cardCanvas.height); } catch { /* ignore */ } }
 }
 
 $('#shareUrl').addEventListener('focus', () => { try { $('#shareUrl').select(); } catch { /* ignore */ } });

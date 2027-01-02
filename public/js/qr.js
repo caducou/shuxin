@@ -1,7 +1,7 @@
 /* 见信如树 — 分享二维码（纯本地生成，不向第三方发送链接）
    按需加载 MIT 许可的 qrcode-generator（public/js/vendor/qrcode.js，经典脚本全局 qrcode），
    自己拼 SVG：带 4 模块静区、可随主题色继承 currentColor。 */
-const VENDOR_SRC = './js/vendor/qrcode.js?v=87';
+const VENDOR_SRC = './js/vendor/qrcode.js?v=88';
 let loader = null;
 
 function loadQrLib() {
@@ -22,6 +22,15 @@ function loadQrLib() {
     }, 8000);
   });
   return loader;
+}
+
+/* 分享卡片用：返回二维码模块矩阵（不拼 SVG，由 Canvas 按整数模块尺寸绘制） */
+export async function makeQrMatrix(text) {
+  const lib = await loadQrLib();
+  const qr = lib(0, 'M');
+  qr.addData(String(text));
+  qr.make();
+  return { count: qr.getModuleCount(), isDark: (r, c) => qr.isDark(r, c) };
 }
 
 export async function makeQrSvg(text) {
