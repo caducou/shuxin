@@ -17,7 +17,7 @@ function fakeLetter(i, theme = 'leaves', extra = {}) {
 }
 
 /* 拦截公开信接口，返回可预测的两页数据；state.mode 可切换 fail / empty 测异常路径 */
-async function mockFeed(page) {
+async function mockFeed(page, { paged = true } = {}) {
   const state = { mode: 'ok', calls: [] };
   const ownLetter = fakeLetter(1, 'leaves');
   const first = Array.from({ length: 20 }, (_, i) => fakeLetter(i, i % 2 ? 'petals' : 'leaves'));
@@ -45,7 +45,7 @@ async function mockFeed(page) {
     if (url.searchParams.get('cursor') === 'cur-2') {
       return route.fulfill(json({ letters: second, nextCursor: null }));
     }
-    return route.fulfill(json({ letters: first, nextCursor: 'cur-2' }));
+    return route.fulfill(json({ letters: first, nextCursor: paged ? 'cur-2' : null }));
   });
   return state;
 }
@@ -82,7 +82,8 @@ test('手机默认信息流：卡片列表、翻页与读信', async ({ page }) 
 });
 
 test('信息流筛选：主题、热门与只看我种的', async ({ page }) => {
-  const state = await mockFeed(page);
+  // 本用例只验筛选：关闭游标，避免滚到底自动翻页的时机影响首屏计数
+  const state = await mockFeed(page, { paged: false });
   await page.addInitScript(() => {
     localStorage.setItem('shuxin-roam-own', JSON.stringify({ f000000001: 'own-token' }));
   });
