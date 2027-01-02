@@ -2,12 +2,10 @@ import { expect } from '@playwright/test';
 
 export const LETTER_BODY = '海边的夕阳落在你肩上。';
 
+// v90 起分享设置直接平铺、不再折叠；保留函数名兼容旧用例，只确认对应区域可见
 export async function openShareMore(page, which = 'opts') {
-  const toggle = page.locator(which === 'link' ? '#linkMoreToggle' : '#optsMoreToggle');
-  const panel = page.locator(which === 'link' ? '#linkMore' : '#optsMore');
-  if (await panel.isHidden()) await toggle.click();
+  const panel = page.locator(which === 'link' ? '#manageBox' : '#opts');
   await expect(panel).toBeVisible();
-  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
 }
 
 export async function bootHome(page, path = '/') {
@@ -53,7 +51,6 @@ export async function makePlainLink(page, opts = {}) {
 
 export async function makeEncryptedLink(page, pass, opts = {}) {
   await composeAndShare(page, opts);
-  await openShareMore(page);
   await page.locator('#passToggle').click();
   await expect(page.locator('#passBox')).toBeVisible();
   await page.locator('#sharePass').fill(pass);

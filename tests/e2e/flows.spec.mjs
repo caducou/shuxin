@@ -1,7 +1,7 @@
 /* 关键用户路径：加密信、照片上传/拒绝、管理链接撤回、Turnstile 验证后创建。 */
 import { test, expect } from '@playwright/test';
 import { gunzipSync } from 'node:zlib';
-import { bootHome, makeEncryptedLink, makePlainLink, composeAndShare, openShareMore, LETTER_BODY } from './helpers.mjs';
+import { bootHome, makeEncryptedLink, makePlainLink, composeAndShare, LETTER_BODY } from './helpers.mjs';
 import { PHOTO120 } from './fixtures.mjs';
 
 test('加密信：本地加密创建，错误密码拒绝，正确密码解锁', async ({ page, context, request }) => {
@@ -269,9 +269,11 @@ test('照片编辑增强：缩放、左右位置、恢复原图、清除照片�
 
 test('分享说明与摘要：选项提示随选择更新，生成后汇总有效期/次数/密码状态', async ({ page }) => {
   await composeAndShare(page, { body: '摘要和提示都看清楚。' });
-  await expect(page.locator('#optsMore')).toBeHidden();
-  await expect(page.locator('#optsSummary')).toHaveText('30 天后失效 · 不限打开次数 · 不加密码');
-  await openShareMore(page);
+  // v90 起设置直接平铺，不再折叠「更多设置」，也不再有重复的摘要条
+  await expect(page.locator('#opts')).toBeVisible();
+  await expect(page.locator('#optsSummary')).toHaveCount(0);
+  await expect(page.locator('#expTitle')).toBeVisible();
+  await expect(page.locator('#viewsTitle')).toBeVisible();
   await expect(page.locator('#expHint')).toHaveText('链接保留 30 天后失效');
   await expect(page.locator('#viewsHint')).toHaveText('对方打开次数不限');
   await page.locator('.chip[data-exp="1d"]').click();
@@ -283,7 +285,7 @@ test('分享说明与摘要：选项提示随选择更新，生成后汇总有�
   expect((await respP).status()).toBe(200);
   await expect(page.locator('#shareLink')).toBeVisible();
   await expect(page.locator('#linkSummary')).toBeVisible();
-  await expect(page.locator('#linkSummary')).toHaveText('1 天后失效 · 最多打开 1 次 · 无需密码');
+  await expect(page.locator('#linkSummary')).toHaveText('1 天后失效 · 最多打开 1 次');
   await expect(page.locator('#shareRisk')).toContainText('链接就是钥匙');
   await expect(page.locator('#photoNote')).toHaveCount(0);
 });

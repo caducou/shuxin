@@ -2,7 +2,7 @@
    弹窗内撤回与清理失效记录（数据只存浏览器 IndexedDB）。 */
 import { test, expect } from '@playwright/test';
 import { readFileSync } from 'node:fs';
-import { bootHome, composeAndShare, makePlainLink, openShareMore, letterIdFromUrl } from './helpers.mjs';
+import { bootHome, composeAndShare, makePlainLink, letterIdFromUrl } from './helpers.mjs';
 
 test('本机信件盒：自动入盒、刷新保留、导出导入、撤回与清理', async ({ page, context }) => {
   page.on('dialog', d => d.accept());
@@ -16,10 +16,8 @@ test('本机信件盒：自动入盒、刷新保留、导出导入、撤回与�
   const id = letterIdFromUrl(data.url);
   expect(id).toBeTruthy();
 
-  // 生成后自动加入本机信件盒，第一层先给出保存状态；管理入口在「更多设置」里
+  // 生成后自动加入本机信件盒，保存状态与管理入口直接显示（v90 起不再折叠）
   await expect(page.locator('#saveStatus')).toContainText('已加入本机信件盒');
-  await expect(page.locator('#manageBox')).toBeHidden();
-  await openShareMore(page, 'link');
   await expect(page.locator('#saveStatus')).toBeVisible();
   await expect(page.locator('#manageBox')).toBeVisible();
 
@@ -97,7 +95,6 @@ test('保存管理入口步骤：无密码图标可见、窄屏不溢出', async
   await page.setViewportSize({ width: 360, height: 720 });
   const { id } = await makePlainLink(page, { body: '窄屏看看管理入口。' });
   expect(id).toBeTruthy();
-  await openShareMore(page, 'link');
   await expect(page.locator('#manageBox')).toBeVisible();
   await expect(page.locator('#manageExportBtn')).toBeVisible();
   await expect(page.locator('#manageOpenBox')).toBeVisible();

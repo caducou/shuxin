@@ -1,11 +1,11 @@
-import { CARD, byId, paintCover, paintSwatch, paintPaper, pixelatePhoto } from './art.js?v=89';
-import { t } from './i18n.js?v=89';
-import { toast, pop, setStagger, replay } from './ui.js?v=89';
-import { createTelemetry } from './telemetry.js?v=89';
-import { createTurnstileVerifier } from './turnstile.js?v=89';
-import { makeQrSvg, makeQrMatrix } from './qr.js?v=89';
-import { renderShareCard } from './sharecard.js?v=89';
-import { letterBox, boxStatus, manageKeyOf, buildBoxBackup } from './box.js?v=89';
+import { CARD, byId, paintCover, paintSwatch, paintPaper, pixelatePhoto } from './art.js?v=90';
+import { t } from './i18n.js?v=90';
+import { toast, pop, setStagger, replay } from './ui.js?v=90';
+import { createTelemetry } from './telemetry.js?v=90';
+import { createTurnstileVerifier } from './turnstile.js?v=90';
+import { makeQrSvg, makeQrMatrix } from './qr.js?v=90';
+import { renderShareCard } from './sharecard.js?v=90';
+import { letterBox, boxStatus, manageKeyOf, buildBoxBackup } from './box.js?v=90';
 
 const $ = s => document.querySelector(s);
 const app = $('#app');
@@ -73,7 +73,7 @@ const fxQueue = [];
 function ensureFx() {
   if (fxReal) return Promise.resolve(fxReal);
   if (!fxLoading) {
-    fxLoading = import('./tree.js?v=89').then(mod => {
+    fxLoading = import('./tree.js?v=90').then(mod => {
       fxReal = new mod.Fx($('#fx'), $('#fx2'));
       const q = fxQueue.splice(0);
       for (const [name, args] of q) {
@@ -1318,7 +1318,8 @@ function shareSummaryText(fallback) {
     parts.push(n === 0 ? t('share.summary.views.0')
       : n === 1 ? t('share.summary.views.1') : t('share.summary.views.n', { n }));
   }
-  parts.push(locked ? t('share.summary.locked') : t('share.summary.unlocked'));
+  // 普通链接不再写「无需密码」：不把密码做成显眼卖点，只有真的加了密码才提示
+  if (locked) parts.push(t('share.summary.locked'));
   return parts.join(' · ');
 }
 function showShare() {
@@ -1334,11 +1335,8 @@ function showShare() {
   if (reopenShare) reopenShare.hidden = true;
   if (manageBox) manageBox.hidden = true;
   setManageSaved('');
-  collapseShareMore();
   const sysBtn0 = $('#sysShareBtn');
   if (sysBtn0) { sysBtn0.disabled = false; sysBtn0.textContent = '系统分享'; }
-  const moreToggle0 = $('#linkMoreToggle');
-  if (moreToggle0) moreToggle0.hidden = false;
   $('#copyBtn').disabled = false;
   $('#qrBtn').disabled = false;
   $('#revokeBtn').disabled = false;
@@ -1357,7 +1355,6 @@ function showShare() {
   setStagger('.share-opts > *', shareOpts);
   replay(shareOpts);
   updatePreLinkHint();
-  updateOptsSummary();
   openModal(sharePanel, '#makeLinkBtn');
 }
 
@@ -1461,7 +1458,6 @@ function updateOptionHints() {
     viewsHint.textContent = n === 0 ? t('share.hint.views.0')
       : n === 1 ? t('share.hint.views.1') : t('share.hint.views.n', { n });
   }
-  updateOptsSummary();
 }
 function applyShareOptionUI() {
   document.querySelectorAll('#sharePanel .chip[data-exp]').forEach(c => {
@@ -1527,7 +1523,6 @@ function updatePassTrigger() {
   const has = !!($('#sharePass') && $('#sharePass').value.trim());
   passToggle.textContent = has ? '已加密码' : '加个密码';
   passToggle.setAttribute('aria-label', has ? '已设密码，点击修改或清除' : '加个密码（可不填），点击展开');
-  updateOptsSummary();
 }
 /* 密码区默认收起成右下角小字，点击才展开；不自动引导加密码 */
 function setPassExpanded(open, moveFocus = true) {
@@ -1561,39 +1556,6 @@ function cancelCreateFlow() {
   const mb = $('#makeLinkBtn');
   if (mb) { mb.disabled = false; mb.textContent = '生成链接'; }
 }
-/* 生成前设置摘要：不展开「更多设置」也能看到当前有效期、次数与密码状态 */
-function updateOptsSummary() {
-  const el = $('#optsSummary');
-  if (!el) return;
-  const n = Number(state.maxViews) || 0;
-  const views = n === 0 ? t('share.summary.views.0')
-    : n === 1 ? t('share.summary.views.1') : t('share.summary.views.n', { n });
-  const pass = ($('#sharePass') && $('#sharePass').value.trim()) ? '已加密码' : '不加密码';
-  el.textContent = t('share.summary.exp.' + state.expires) + ' · ' + views + ' · ' + pass;
-}
-/* 「更多设置」折叠层：默认收起，展开状态用 aria-expanded 同步 */
-function setShareMore(kind, open) {
-  const isLink = kind === 'link';
-  const panel = $(isLink ? '#linkMore' : '#optsMore');
-  const toggle = $(isLink ? '#linkMoreToggle' : '#optsMoreToggle');
-  if (!panel || !toggle) return;
-  panel.hidden = !open;
-  toggle.setAttribute('aria-expanded', String(open));
-}
-function collapseShareMore() {
-  setShareMore('opts', false);
-  setShareMore('link', false);
-}
-function bindShareMore(kind) {
-  const isLink = kind === 'link';
-  const panel = $(isLink ? '#linkMore' : '#optsMore');
-  const toggle = $(isLink ? '#linkMoreToggle' : '#optsMoreToggle');
-  if (!panel || !toggle) return;
-  toggle.addEventListener('click', () => setShareMore(kind, panel.hidden));
-}
-bindShareMore('opts');
-bindShareMore('link');
-
 function setManageSaved(text, bad = false) {
   const st = $('#saveStatus');
   if (!st) return;
@@ -1625,7 +1587,8 @@ function saveBoxForLink(data, locked) {
   }).catch(() => {
     if (state.remote && state.remote.id === data.id) {
       setManageSaved('这个浏览器没能保存到本机信件盒，请现在复制或导出管理入口', true);
-      setShareMore('link', true);
+      const hintEl = $('#manageHint');
+      if (hintEl) hintEl.hidden = false;
     }
   });
 }
@@ -1660,14 +1623,14 @@ function showLink(url, manage, locked, fallback) {
   mbtn.hidden = !manage;
   mbtn.disabled = false; // 上一封撤回时禁用过，新链接要恢复可用
   if (manageBox) manageBox.hidden = !manage;
+  // 管理提示默认收起（已存入信件盒时顶部状态条已说明）；只有保存失败或需要手动保存时才出现
   const manageHint = $('#manageHint');
-  if (manageHint) manageHint.hidden = !manage;
+  if (manageHint) manageHint.hidden = true;
   const manageExport = $('#manageExportBtn');
   if (manageExport) { manageExport.hidden = !manage; manageExport.disabled = !manage; }
   const manageOpenBox = $('#manageOpenBox');
   if (manageOpenBox) manageOpenBox.hidden = !manage;
   setManageSaved(manage ? '正在加入本机信件盒…' : '');
-  setShareMore('link', false);
   const sysBtn = $('#sysShareBtn');
   const canSysShare = typeof navigator.share === 'function';
   if (sysBtn) {
@@ -1675,8 +1638,6 @@ function showLink(url, manage, locked, fallback) {
     sysBtn.disabled = false;
     sysBtn.textContent = '系统分享';
   }
-  const moreToggle = $('#linkMoreToggle');
-  if (moreToggle) moreToggle.hidden = !(manage || (state.remote && state.remote.key));
   if (manage) mbtn.dataset.url = manage; else delete mbtn.dataset.url;
   const manageUrl = $('#manageUrl');
   if (manageUrl) { manageUrl.value = manage || ''; manageUrl.hidden = true; }
@@ -2158,7 +2119,6 @@ function clearShareLinkDom() {
   if (manageOpenBox) manageOpenBox.hidden = true;
   setManageSaved('');
   if (manageBox) manageBox.hidden = true;
-  setShareMore('link', false);
   const sysBtn = $('#sysShareBtn');
   if (sysBtn) { sysBtn.hidden = true; sysBtn.disabled = false; sysBtn.textContent = '系统分享'; }
   // 卡片里画着这封信的二维码与称呼：离开发布面板时收起并擦掉，避免残留在隐藏 DOM 里
@@ -2189,7 +2149,6 @@ function backToEdit() {
   closeModal(sharePanel, false);
   shareOpts.hidden = false;
   shareLink.hidden = true;
-  collapseShareMore();
   setPassExpanded(false, false);
   updatePassTrigger();
   clearShareLinkDom();

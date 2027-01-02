@@ -1,7 +1,7 @@
 /* 第十八轮：新手引导、不可见控件、分享面板分组/收起/二维码保存、撤回闭锁、
    再写确认、回一封主题延续与草稿冲突提示、慢网加载反馈。 */
 import { test, expect } from '@playwright/test';
-import { bootHome, openWriting, composeAndShare, makePlainLink, openShareMore, LETTER_BODY } from './helpers.mjs';
+import { bootHome, openWriting, composeAndShare, makePlainLink, LETTER_BODY } from './helpers.mjs';
 
 test('新手引导与隐形控件：翻面有文字，撕开写完才出现，Tab 不会落到看不见的控件', async ({ page }) => {
   await bootHome(page);
@@ -41,11 +41,9 @@ test('新手引导与隐形控件：翻面有文字，撕开写完才出现，Ta
   await expect(page.locator('#breakBtn')).toBeVisible();
 });
 
-test('分享面板：分组标题、摘要、危险色撤回、管理链接卡片、二维码保存与收起重开', async ({ page }) => {
+test('分享面板：分组标题、危险色撤回、管理链接卡片、二维码保存与收起重开', async ({ page }) => {
   await composeAndShare(page);
-  await expect(page.locator('#optsMore')).toBeHidden();
-  await expect(page.locator('#expTitle')).toBeHidden();
-  await openShareMore(page);
+  // 设置直接平铺：打开面板就能看到有效期与次数
   await expect(page.locator('#expTitle')).toBeVisible();
   await expect(page.locator('#expTitle')).toHaveText('链接有效期');
   await expect(page.locator('#viewsTitle')).toBeVisible();
@@ -57,9 +55,8 @@ test('分享面板：分组标题、摘要、危险色撤回、管理链接卡�
   await expect(page.locator('#shareUrl')).toHaveValue(new RegExp('/s/' + created.id));
   await expect(page.locator('#linkSummary')).toContainText('30 天后失效');
   await expect(page.locator('#linkSummary')).toContainText('不限打开次数');
-  await expect(page.locator('#linkMore')).toBeHidden();
-  await expect(page.locator('#manageBox')).toBeHidden();
-  await openShareMore(page, 'link');
+  // 生成后管理入口与撤回直接显示，不再折叠
+  await expect(page.locator('#manageBox')).toBeVisible();
   await expect(page.locator('#revokeBtn')).toHaveClass(/danger/);
   await expect(page.locator('#revokeBtn')).toBeVisible();
   await expect(page.locator('#manageBox')).toBeVisible();
@@ -87,7 +84,6 @@ test('分享面板：分组标题、摘要、危险色撤回、管理链接卡�
 
 test('撤回后界面闭锁：链接清空、复制与二维码禁用、摘要改写；再写一封需确认', async ({ page }) => {
   await makePlainLink(page);
-  await openShareMore(page, 'link');
   page.once('dialog', d => d.accept());
   await page.locator('#revokeBtn').click();
   await expect(page.locator('#revokeBtn')).toBeDisabled();

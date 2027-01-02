@@ -42,7 +42,6 @@ const DICT = {
     'share.summary.views.n': '最多打开 {n} 次',
     'share.summary.fallback_views': '不支持限制打开次数',
     'share.summary.locked': '已加密码，需输入密码打开',
-    'share.summary.unlocked': '无需密码',
     'share.summary.fallback': '长链接（内容写在链接里）',
     'share.length.near': '内容接近上限（约 {kb} KB / 400 KB）：建议换一张更小的照片或精简正文',
     'share.share_text_plain': '给你写了一封信，长在树上。',

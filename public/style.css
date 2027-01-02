@@ -1,6 +1,6 @@
 @font-face{
   font-family:"Fusion Pixel";
-  src:url("fonts/fusion-pixel-12-hans.woff2?v=89") format("woff2");
+  src:url("fonts/fusion-pixel-12-hans.woff2?v=90") format("woff2");
   font-display:swap;
 }
 
@@ -616,9 +616,8 @@ body::after{
     transform:none;width:min(46vw,420px);
     bottom:max(12px,env(safe-area-inset-bottom));
   }
-  /* 横屏底边贴近屏幕，密码入口收进卡片右下角，避免被裁掉 */
-  .share-opts{padding-bottom:22px}
-  .pass-entry{right:6px;bottom:4px}
+  /* 横屏底边贴近屏幕，内边距收紧一点 */
+  .share-opts{padding-bottom:14px}
   .pass-box{padding:8px 8px 6px;gap:6px}
   .pass-box-head span{font-size:10px}
   /* 上方的空间不够，把"写好了"挪到卡片右侧 */
@@ -760,8 +759,7 @@ body::after{
 .manage-hint{margin:0;padding:6px 10px;border-radius:10px;width:100%;text-align:left;
   font-size:10.5px;line-height:1.65;color:#7a5a14;background:rgba(255,248,236,.78)}
 .share-opts{position:relative}
-/* 密码入口：收在右下角、极淡的小字里，点开才显示完整密码区 */
-.pass-entry{position:absolute;z-index:4;right:0;bottom:-32px;text-align:right}
+/* 密码入口：极淡的小字，点开才显示完整密码区 */
 .pass-toggle{
   padding:4px 2px;font:9.5px/1.4 var(--serif);letter-spacing:.08em;
   color:rgba(38,40,44,.26);
@@ -932,7 +930,6 @@ body::after{
     min-height:40px;min-width:40px;padding:10px 8px;
     display:inline-flex;align-items:center;justify-content:center;
   }
-  .pass-entry{bottom:-40px}
   .manage-url{height:44px}
 }
 
@@ -1365,40 +1362,20 @@ dialog.reader::backdrop{background:rgba(20,22,26,.5)}
 .reader[data-reader-theme="dark"] .reader-actions .pill.strong{color:#1b1d20;background:rgba(233,231,225,.94);
   box-shadow:none}
 
-/* ===== v87：分享面板两层结构（高频动作 + 更多设置）与手机底部抽屉 ===== */
-.opts-summary{margin:0;width:100%;padding:7px 12px;border-radius:12px;font-size:11px;line-height:1.6;
-  letter-spacing:.02em;color:var(--text-2);background:var(--surface-2);text-align:center;overflow-wrap:anywhere}
-.more-toggle{width:100%;min-height:44px;padding:0 12px;border-radius:var(--radius-m);
-  display:inline-flex;align-items:center;justify-content:center;gap:7px;
-  font-size:11.5px;line-height:1.4;letter-spacing:.03em;color:var(--text-2);
-  background:transparent;box-shadow:inset 0 0 0 1px var(--line);
-  transition:background var(--dur-fast),color var(--dur-fast)}
-.more-toggle:hover{background:var(--surface-2);color:var(--text)}
-.more-toggle::after{content:"";flex:none;width:6px;height:6px;
-  border-right:1.5px solid currentColor;border-bottom:1.5px solid currentColor;
-  transform:rotate(45deg) translateY(-1px);transition:transform var(--dur-fast)}
-.more-toggle[aria-expanded="true"]::after{transform:rotate(-135deg) translateY(-1px)}
-.more-toggle[hidden]{display:none}
-.share-more{display:flex;flex-direction:column;align-items:center;gap:10px;width:100%;padding:10px;
-  border-radius:var(--radius-m);background:var(--surface-2);box-shadow:inset 0 0 0 1px var(--line)}
-.share-more[hidden]{display:none}
+/* ===== v87：分享面板（高频动作在前）与手机底部抽屉 ===== */
 .share-secondary{grid-template-columns:repeat(2,minmax(0,1fr))}
 .share-secondary .pill{grid-column:auto}
 .share-primary{grid-template-columns:repeat(2,minmax(0,1fr))}
 .share-primary #copyBtn{grid-column:1 / -1}
 .share-primary:not(:has(#sysShareBtn:not([hidden]))) #qrBtn{grid-column:1 / -1}
 .share-link .share-actions #editBtn2{grid-column:auto}
-.share-more-actions{grid-template-columns:1fr}
-.pass-entry{position:static;z-index:auto;text-align:center;padding-top:2px}
 .save-status{margin:0;width:100%;padding:6px 10px;border-radius:10px;font-size:10.5px;line-height:1.65;
   color:var(--ok);background:rgba(47,74,44,.08);text-align:center;overflow-wrap:anywhere}
 .save-status.bad{color:var(--danger);background:rgba(166,59,40,.1)}
 .save-status[hidden]{display:none}
-.share-more .manage-box{background:var(--warn-bg);box-shadow:inset 0 0 0 1px rgba(122,90,20,.22)}
 @media (prefers-color-scheme:dark){
   .save-status{background:rgba(159,217,174,.12)}
   .save-status.bad{background:rgba(255,171,150,.12)}
-  .share-more .manage-box{box-shadow:inset 0 0 0 1px rgba(230,192,122,.22)}
 }
 @keyframes sheetUp{from{opacity:.5;transform:translateY(16px)}}
 @media (max-width:640px){
@@ -1419,10 +1396,8 @@ dialog.reader::backdrop{background:rgba(20,22,26,.5)}
   }
 }
 
-/* 两层分享面板的触控尺寸：核心按钮/选项不小于 44px，小字入口用透明内边距扩大点击区 */
-.share-more .chip{height:40px;min-width:44px}
-.pass-toggle{display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:0 12px}
-.share-more .manage-actions .pill{height:44px}
+/* 分享面板的触控尺寸：核心按钮/选项不小于 44px，小字入口用透明内边距扩大点击区 */
+.pass-toggle{display:inline-flex;align-items:center;justify-content:center;min-height:44px}
 .share-qr .qr-save{min-height:40px;padding:0 16px}
 @media (max-width:640px){
   .share .chip{height:44px;min-width:44px}
@@ -1442,4 +1417,69 @@ dialog.reader::backdrop{background:rgba(20,22,26,.5)}
 @media (max-width:640px){
   .share-card canvas{width:156px;height:208px}
   .share-card-actions .pill{height:44px}
+}
+
+/* ===== v90：分享设置直接平铺（不再折叠「更多设置」），密码入口收成右下角淡字 ===== */
+.share .opts{display:flex;flex-direction:column;gap:7px;width:100%;padding:9px 10px;border-radius:var(--radius-m);
+  background:var(--surface-2);box-shadow:inset 0 0 0 1px var(--line)}
+.share .opt-group{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:10px;width:100%}
+.share .opt-title{margin:0;font-size:11px;line-height:1.4;letter-spacing:.04em;color:var(--text-2);white-space:nowrap}
+.share .opt-row{display:flex;flex-wrap:nowrap;justify-content:flex-end;gap:2px;padding:2px;border-radius:15px;
+  background:rgba(38,40,44,.05)}
+.share .opt-row .chip{flex:1 1 0;min-width:0;height:32px;padding:0 5px;border-radius:13px;
+  font-size:11px;line-height:1;letter-spacing:0;white-space:nowrap;
+  display:inline-flex;align-items:center;justify-content:center;
+  color:var(--text-2);background:transparent;box-shadow:none;
+  transition:background var(--dur-fast),color var(--dur-fast)}
+.share .opt-row .chip:hover{transform:none;color:var(--text);background:rgba(255,255,255,.7)}
+.share .opt-row .chip.is-on{color:#fff;background:#3c4046;box-shadow:0 2px 6px rgba(24,26,30,.2)}
+.share .opt-row .chip.is-on:hover{color:#fff;background:#33373c}
+
+/* 密码入口：右下角极淡小字，不占一行、不加壳、不在任何标签里提密码 */
+#shareOpts .pass-entry{align-self:flex-end;margin:-6px 0 0;padding:0;text-align:right}
+#shareOpts .pass-toggle{min-height:44px;padding:0 2px;justify-content:flex-end;
+  font:10px/1.4 var(--serif);letter-spacing:.1em;color:rgba(38,40,44,.28);
+  background:transparent;box-shadow:none}
+#shareOpts .pass-toggle:hover,#shareOpts .pass-toggle:focus-visible{color:rgba(38,40,44,.5)}
+#shareOpts .pass-entry.open .pass-toggle{color:rgba(38,40,44,.42)}
+#shareOpts .pass-box{width:100%}
+
+/* 生成后的管理入口：平铺成安静的一小节，不再折叠 */
+.share-link .manage-box{display:flex;flex-direction:column;gap:8px;width:100%;padding:10px 0 0;border-radius:0;
+  background:transparent;box-shadow:none;border-top:1px solid var(--line)}
+.share-link .manage-box[hidden]{display:none}
+.share-link .manage-hint{margin:0;padding:7px 10px;border-radius:10px;width:100%;text-align:left;
+  font-size:10.5px;line-height:1.65;color:var(--warn);background:var(--warn-bg);
+  box-shadow:inset 0 0 0 1px rgba(122,90,20,.22)}
+.share-link .manage-box .manage-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;width:100%}
+.share-link .manage-box .manage-actions .pill{width:100%;height:38px;padding:0 8px;font-size:11px;letter-spacing:.01em;text-indent:0}
+.share-link .manage-box #manageBtn{grid-column:1 / -1}
+.share-link .manage-box .manage-url{margin-top:0}
+.share-link-foot{display:flex;justify-content:center;width:100%}
+.share-link-foot .pill{width:auto;min-width:112px;height:36px;padding:0 20px;font-size:11.5px;letter-spacing:.08em;text-indent:0;
+  color:var(--danger);background:transparent;box-shadow:inset 0 0 0 1px rgba(166,59,40,.3)}
+.share-link-foot .pill:hover{background:rgba(166,59,40,.06)}
+.share-link-foot .pill:disabled{opacity:.5}
+@media (max-width:640px){
+  .share .opt-row .chip{height:44px}
+  .share-link .manage-box .manage-actions .pill{height:44px}
+  .share-link-foot .pill{height:44px}
+}
+@media (max-width:380px){
+  .share .opt-group{gap:8px}
+  .share .opt-title{font-size:10.5px}
+  .share .opt-row .chip{font-size:10.5px;padding:0 3px}
+}
+@media (prefers-color-scheme:dark){
+  .share .opt-row{background:rgba(255,255,255,.06)}
+  .share .opt-row .chip{color:rgba(234,232,227,.74)}
+  .share .opt-row .chip:hover{color:#f4f2ee;background:rgba(255,255,255,.12)}
+  .share .opt-row .chip.is-on{color:#1b1d20;background:rgba(234,232,227,.94);box-shadow:0 2px 8px rgba(0,0,0,.32)}
+  .share .opt-row .chip.is-on:hover{color:#1b1d20;background:rgba(247,245,240,.98)}
+  #shareOpts .pass-entry .pass-toggle{color:rgba(234,232,227,.3)}
+  #shareOpts .pass-entry .pass-toggle:hover,#shareOpts .pass-entry .pass-toggle:focus-visible{color:rgba(234,232,227,.58)}
+  #shareOpts .pass-entry.open .pass-toggle{color:rgba(234,232,227,.5)}
+  .share-link .manage-hint{box-shadow:inset 0 0 0 1px rgba(230,192,122,.22)}
+  .share-link-foot .pill{background:transparent;box-shadow:inset 0 0 0 1px rgba(255,171,150,.34)}
+  .share-link-foot .pill:hover{background:rgba(255,171,150,.1)}
 }

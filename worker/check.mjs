@@ -388,7 +388,8 @@ ok(app.includes('INVISIBLE_FORMAT_RE') && app.includes('function normalizeBody')
 ok(app.includes('let createSeq = 0') && app.includes('let revokeSeq = 0') &&
   app.includes('function cancelCreateFlow') && app.includes('if (stale()) return;') &&
   app.includes('seq !== revokeSeq'), '主站缺少创建/撤回请求序号与旧响应丢弃');
-ok(app.includes('manageHint.hidden = !manage'), '分享成功页缺少管理链接提示显示控制');
+ok(app.includes('manageHint.hidden = true') && app.includes('hintEl.hidden = false'),
+  '分享成功页缺少管理链接提示显示控制（默认收起、保存失败时展开）');
 const css8 = read('style.css');
 ok(/"PingFang SC"/.test(css8) && /"Microsoft YaHei"/.test(css8) && /system-ui/.test(css8) &&
   /\.manage-hint\{/.test(css8), '像素字体缺少系统字体兜底或管理提示样式');
@@ -482,12 +483,12 @@ ok(admin13.includes('id="healthCard"') && admin13.includes('id="healthRefresh"')
   '后台缺少运行健康视图或 Turnstile 未启用提示');
 ok(html.includes('id="shareRisk"') && html.includes('id="updateBar"') && html.includes('id="updateBtn"') &&
   !html.includes('js/tree.js?v=') && app.includes('function ensureFx') &&
-  app.includes("import('./tree.js?v=89')") && app.includes('function scheduleTreeLoad'),
+  app.includes("import('./tree.js?v=90')") && app.includes('function scheduleTreeLoad'),
   '首页缺少分享前提示/更新条，或 tree.js 未改为按需加载');
 ok(app.includes('站长寄语本地轮播') && app.includes('flushTelemetry') &&
   app.includes("fetch('/api/telemetry'") && app.includes('updatefound') && app.includes('unlock_failed') &&
   app.includes('font_failed') && app.includes('long_link_fallback'), '前端缺少遥测/更新检测');
-ok(read('public/sw.js').includes('shuxin-v74') && read('public/sw.js').includes('OFFLINE_HTML') &&
+ok(read('public/sw.js').includes('shuxin-v75') && read('public/sw.js').includes('OFFLINE_HTML') &&
   read('public/sw.js').includes("statusText: 'offline'"), 'Service Worker 缺少离线降级');
 ok(read('privacy.html').includes('短代码计数') && read('privacy.html').includes('sessionStorage'),
   '隐私说明缺少客户端上报口径');
@@ -535,7 +536,7 @@ ok(tests14.includes('preview_readonly') && tests14.includes('index_scale_near_li
 ok(app.includes("app.dataset.ready = '1'") && app.includes('preview_readonly') &&
   app.includes("location.hostname === '127.0.0.1'"), '前端缺少稳定态标记、预览只读提示或本地 SW 注册');
 const css14 = read('style.css');
-ok(css14.includes('transition:none!important') && /\.pass-entry\{[^}]*right:0/.test(css14),
+ok(css14.includes('transition:none!important') && css14.includes('#shareOpts .pass-entry{align-self:flex-end'),
   '减少动效或 360px 溢出修复缺失');
 const backup14 = read('worker/backup.mjs');
 ok(backup14.includes('function prefixStats') && backup14.includes('prefixStats(items') &&
@@ -699,14 +700,15 @@ ok(read('public/index.html').includes('id="readerDialog"') && read('public/index
   existsSync(join(root, 'tests/e2e/reader.spec.mjs')) && read('CHANGELOG.md').includes('第三十八轮'),
   '纯净阅读模式、阅读偏好披露或 CHANGELOG 第三十八轮缺失');
 
-// 第三十九轮：分享面板两层结构与底部抽屉
-ok(read('public/index.html').includes('id="optsMoreToggle"') && read('public/index.html').includes('id="linkMoreToggle"') &&
-  read('public/index.html').includes('id="sysShareBtn"') && read('public/index.html').includes('id="optsSummary"') &&
-  read('public/js/app.js').includes('function updateOptsSummary()') && read('public/js/app.js').includes('function setShareMore(kind, open)') &&
+// 第三十九轮（v90 起设置平铺）：分享面板、角落密码入口与底部抽屉
+ok(read('public/index.html').includes('id="opts"') && read('public/index.html').includes('id="passEntry"') &&
+  read('public/index.html').includes('id="sysShareBtn"') && !read('public/index.html').includes('optsMoreToggle') &&
+  !read('public/index.html').includes('linkMoreToggle') && !read('public/index.html').includes('optsSummary') &&
+  !read('public/js/app.js').includes('function setShareMore(') && !read('public/js/app.js').includes('function updateOptsSummary()') &&
   read('public/js/app.js').includes("$('#sysShareBtn').addEventListener('click'") && !read('public/js/i18n.js').includes("'share.share_btn'") &&
-  read('public/style.css').includes('@keyframes sheetUp') && read('public/style.css').includes('.more-toggle{') &&
+  read('public/style.css').includes('@keyframes sheetUp') && read('public/style.css').includes('#shareOpts .pass-entry{align-self:flex-end') &&
   existsSync(join(root, 'tests/e2e/share-layers.spec.mjs')) && read('CHANGELOG.md').includes('第三十九轮'),
-  '分享面板分层、底部抽屉或 CHANGELOG 第三十九轮缺失');
+  '分享面板平铺设置、密码入口、底部抽屉或 CHANGELOG 第三十九轮缺失');
 
 // 第四十轮：分享卡片
 ok(read('public/js/sharecard.js').includes('export function renderShareCard') &&
