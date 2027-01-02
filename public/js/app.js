@@ -1,10 +1,10 @@
-import { CARD, byId, paintCover, paintSwatch, paintPaper, pixelatePhoto } from './art.js?v=85';
-import { t } from './i18n.js?v=85';
-import { toast, pop, setStagger, replay } from './ui.js?v=85';
-import { createTelemetry } from './telemetry.js?v=85';
-import { createTurnstileVerifier } from './turnstile.js?v=85';
-import { makeQrSvg } from './qr.js?v=85';
-import { letterBox, boxStatus, manageKeyOf, buildBoxBackup } from './box.js?v=85';
+import { CARD, byId, paintCover, paintSwatch, paintPaper, pixelatePhoto } from './art.js?v=86';
+import { t } from './i18n.js?v=86';
+import { toast, pop, setStagger, replay } from './ui.js?v=86';
+import { createTelemetry } from './telemetry.js?v=86';
+import { createTurnstileVerifier } from './turnstile.js?v=86';
+import { makeQrSvg } from './qr.js?v=86';
+import { letterBox, boxStatus, manageKeyOf, buildBoxBackup } from './box.js?v=86';
 
 const $ = s => document.querySelector(s);
 const app = $('#app');
@@ -72,7 +72,7 @@ const fxQueue = [];
 function ensureFx() {
   if (fxReal) return Promise.resolve(fxReal);
   if (!fxLoading) {
-    fxLoading = import('./tree.js?v=85').then(mod => {
+    fxLoading = import('./tree.js?v=86').then(mod => {
       fxReal = new mod.Fx($('#fx'), $('#fx2'));
       const q = fxQueue.splice(0);
       for (const [name, args] of q) {
@@ -2473,7 +2473,7 @@ function openLetter() {
   if (flipHint) flipHint.hidden = true;
   // 阅读端不裁字，超长的信要让人知道还能往下滑
   if (letter.classList.contains('is-scroll')) {
-    setTimeout(() => toast('这封信有点长，可以在纸面上下滑动', false, 3200), 1200);
+    setTimeout(() => toast('这封信有点长：可在纸面滑动，也可以点下方「阅读模式」看大字', false, 3600), 1200);
   }
   fx.clear();
   resetDrag();
@@ -3354,6 +3354,109 @@ if (manageExportBtn) manageExportBtn.addEventListener('click', () => {
 });
 const manageOpenBoxBtn = $('#manageOpenBox');
 if (manageOpenBoxBtn) manageOpenBoxBtn.addEventListener('click', () => openBoxDialog(manageOpenBoxBtn));
+
+/* ---------- 纯净阅读模式：字样/行距/纸色可调，偏好只存本机 localStorage ---------- */
+const readerDialog = $('#readerDialog');
+const READER_PREF_KEY = 'shuxin-reader-prefs-v1';
+const READER_SIZES = [17, 20, 23];
+const READER_LHS = [1.65, 1.95, 2.3];
+const READER_THEMES = ['paper', 'eye', 'dark'];
+const READER_FONTS = ['serif', 'sans'];
+const readerPrefs = { size: 20, lh: 1.95, theme: 'paper', font: 'serif' };
+
+function loadReaderPrefs() {
+  try {
+    const raw = localStorage.getItem(READER_PREF_KEY);
+    if (!raw) return;
+    const d = JSON.parse(raw);
+    if (d && READER_SIZES.includes(Number(d.size))) readerPrefs.size = Number(d.size);
+    if (d && READER_LHS.includes(Number(d.lh))) readerPrefs.lh = Number(d.lh);
+    if (d && READER_THEMES.includes(d.theme)) readerPrefs.theme = d.theme;
+    if (d && READER_FONTS.includes(d.font)) readerPrefs.font = d.font;
+  } catch { /* 本地存储不可用时用默认偏好 */ }
+}
+function saveReaderPrefs() {
+  try { localStorage.setItem(READER_PREF_KEY, JSON.stringify(readerPrefs)); } catch { /* ignore */ }
+}
+function applyReaderPrefs() {
+  if (!readerDialog) return;
+  readerDialog.dataset.readerTheme = readerPrefs.theme;
+  const art = $('#readerArticle');
+  if (art) {
+    art.style.setProperty('--reader-size', readerPrefs.size + 'px');
+    art.style.setProperty('--reader-lh', String(readerPrefs.lh));
+    art.style.setProperty('--reader-font', readerPrefs.font === 'sans' ? 'var(--font-reading-sans)' : 'var(--font-reading)');
+  }
+  readerDialog.querySelectorAll('[data-reader-size]').forEach(b => {
+    b.setAttribute('aria-pressed', String(Number(b.dataset.readerSize) === readerPrefs.size));
+  });
+  readerDialog.querySelectorAll('[data-reader-lh]').forEach(b => {
+    b.setAttribute('aria-pressed', String(Number(b.dataset.readerLh) === readerPrefs.lh));
+  });
+  readerDialog.querySelectorAll('button[data-reader-theme]').forEach(b => {
+    b.setAttribute('aria-pressed', String(b.dataset.readerTheme === readerPrefs.theme));
+  });
+  readerDialog.querySelectorAll('[data-reader-font]').forEach(b => {
+    b.setAttribute('aria-pressed', String(b.dataset.readerFont === readerPrefs.font));
+  });
+}
+function openReader() {
+  if (!readerDialog || state.mode !== 'read' || !state.payload) return;
+  const to = typeof state.payload.to === 'string' ? normalizeName(state.payload.to) : '';
+  const from = typeof state.payload.from === 'string' ? normalizeName(state.payload.from) : '';
+  const body = normalizeBody(state.payload.m);
+  if (!body.trim()) return;
+  $('#readerMeta').textContent = '写给 ' + (to || '朋友');
+  $('#readerBody').textContent = body;
+  const sign = $('#readerSign');
+  sign.textContent = from ? '—— ' + from : '';
+  sign.hidden = !from;
+  const reply = $('#readerReply');
+  reply.hidden = !from;
+  reply.href = from
+    ? './?write=1&to=' + encodeURIComponent(from) + '&theme=' + encodeURIComponent(state.theme)
+    : './';
+  loadReaderPrefs();
+  applyReaderPrefs();
+  if (!readerDialog.open) readerDialog.showModal();
+}
+if (readerDialog) {
+  loadReaderPrefs();
+  applyReaderPrefs();
+  const readerBtn = $('#readerBtn');
+  if (readerBtn) readerBtn.addEventListener('click', openReader);
+  const closeReader = () => { if (readerDialog.open) readerDialog.close(); };
+  readerDialog.addEventListener('close', () => {
+    const rb = $('#readerBtn');
+    if (rb && !readDock.hidden && rb.isConnected) {
+      const raf = window.requestAnimationFrame || (fn => setTimeout(fn, 16));
+      raf(() => { try { rb.focus({ preventScroll: true }); } catch { /* ignore */ } });
+    }
+  });
+  const rc = $('#readerClose');
+  if (rc) rc.addEventListener('click', closeReader);
+  const rc2 = $('#readerClose2');
+  if (rc2) rc2.addEventListener('click', closeReader);
+  const regrowInReader = $('#readerRegrow');
+  if (regrowInReader) regrowInReader.addEventListener('click', () => {
+    closeReader();
+    const rb = $('#regrowBtn');
+    if (rb) rb.click();
+  });
+  readerDialog.querySelectorAll('[data-reader-size]').forEach(b => b.addEventListener('click', () => {
+    readerPrefs.size = Number(b.dataset.readerSize); saveReaderPrefs(); applyReaderPrefs();
+  }));
+  readerDialog.querySelectorAll('[data-reader-lh]').forEach(b => b.addEventListener('click', () => {
+    readerPrefs.lh = Number(b.dataset.readerLh); saveReaderPrefs(); applyReaderPrefs();
+  }));
+  readerDialog.querySelectorAll('button[data-reader-theme]').forEach(b => b.addEventListener('click', () => {
+    readerPrefs.theme = b.dataset.readerTheme; saveReaderPrefs(); applyReaderPrefs();
+  }));
+  readerDialog.querySelectorAll('[data-reader-font]').forEach(b => b.addEventListener('click', () => {
+    readerPrefs.font = b.dataset.readerFont; saveReaderPrefs(); applyReaderPrefs();
+  }));
+  // 点遮罩关闭：点在弹窗内边距/本身不误关（全屏弹窗基本点不到遮罩，保留键盘 Esc 原生关闭）
+}
 
 /* 启动 */
 function markBooted() {

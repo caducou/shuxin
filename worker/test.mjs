@@ -2418,7 +2418,7 @@ async function testRound10ReviewTier1() {
   const health = await call(envH, '/api/health');
   await eq(health.status, 200, '/api/health 应 200');
   const hj = await health.json();
-  ok(hj.ok === true && hj.kv === true && String(hj.version) === '85', '健康检查返回 ok/kv/version');
+  ok(hj.ok === true && hj.kv === true && String(hj.version) === '86', '健康检查返回 ok/kv/version');
   ok((await call(envH, '/api/health', { method: 'POST' })).status === 405, '/api/health 仅允许 GET');
   const offEnv = makeEnv();
   offEnv.LETTERS.get = async () => { throw new Error('kv down'); };
@@ -2667,7 +2667,7 @@ async function testRound13ReviewOps() {
 
   // 5) 运行健康：Turnstile 未启用/DO/索引/错误指标/清理队列，以及配置接口字段
   const cfg = await (await call(env, '/api/config')).json();
-  ok(cfg.counters === true && cfg.version === '85', '/api/config 应返回计数模块状态与版本');
+  ok(cfg.counters === true && cfg.version === '86', '/api/config 应返回计数模块状态与版本');
   await eq((await call(env, '/admin/api/health')).status, 401, '健康接口需管理员登录');
   await env.LETTERS.put('metric:client:' + day + ':unlock_failed', '60', { expirationTtl: 600 });
   const st = await (await call(env, '/admin/api/stats', { headers: H })).json();
@@ -2725,14 +2725,14 @@ async function testRound13ReviewOps() {
     appSrc.includes("reportClientError('unlock_failed')") && appSrc.includes("reportClientError('font_failed')") &&
     appSrc.includes("reportClientError('sw_updated')") && appSrc.includes("reportClientError('counters_degraded')") &&
     appSrc.includes("reportClientError('offline_start')"), '前端错误可观测性代码不完整');
-  ok(appSrc.includes('function ensureFx') && appSrc.includes("import('./tree.js?v=85')") &&
+  ok(appSrc.includes('function ensureFx') && appSrc.includes("import('./tree.js?v=86')") &&
     appSrc.includes('function scheduleTreeLoad') && !html.includes('js/tree.js?v='),
     'tree.js 应改为按需动态加载且不在首页预加载');
   ok(css.includes('@media (min-width:640px) and (min-height:900px)') && css.includes('.card-box{top:50%}') &&
     css.includes('.read-dock{bottom:max(96px'), '高屏桌面阅读纵向节奏未进一步收紧');
   ok(html.includes('id="updateBar"') && html.includes('id="updateBtn"') && css.includes('.update-bar{') &&
     appSrc.includes("reg.addEventListener('updatefound'") && swSrc.includes('OFFLINE_HTML') &&
-    swSrc.includes('shuxin-v70') && swSrc.includes("statusText: 'offline'"), 'SW 离线降级/新版本提示条不完整');
+    swSrc.includes('shuxin-v71') && swSrc.includes("statusText: 'offline'"), 'SW 离线降级/新版本提示条不完整');
   ok(adminSrc.includes('id="healthCard"') && adminSrc.includes('id="healthRefresh"') &&
     adminSrc.includes('function renderHealth') && adminSrc.includes('当前未启用 Turnstile') &&
     adminSrc.includes('indexMetaMaxId') && adminSrc.includes('clientErrors'), '后台缺少运行健康视图');
@@ -2832,7 +2832,7 @@ async function testRound14EngineeringAndDr() {
     '前端应展示预览只读提示并在 localhost 启用 SW');
   ok(workerSrc.includes('function isPreviewHost') && workerSrc.includes('INDEX_SCALE_WARN') &&
     workerSrc.includes('index_scale_near_limit'), 'Worker 缺少预览只读保护或扩容阈值提示');
-  ok(swSrc.includes('shuxin-v70'), 'SW 缓存版本应升级到 shuxin-v70');
+  ok(swSrc.includes('shuxin-v71'), 'SW 缓存版本应升级到 shuxin-v71');
 }
 
 /* ---------- 第十五轮：后台 N+1 优化 / 多管理员角色 ---------- */
@@ -3012,9 +3012,9 @@ async function testRound15AdminPerfAndRoles() {
     htmlSrc.includes('id="photoTools"') && htmlSrc.includes('id="photoRotateL"') && htmlSrc.includes('id="photoFocus"'),
     '首页应包含二维码、回一封与照片调整控件');
   ok(frontSrc.includes('makeQrSvg') && frontSrc.includes('renderPhotoFromSource') && frontSrc.includes('replyTo') &&
-    frontSrc.includes("import('./tree.js?v=85')") && frontSrc.includes("from './i18n.js"),
+    frontSrc.includes("import('./tree.js?v=86')") && frontSrc.includes("from './i18n.js"),
     '前端模块应接入二维码/照片调整/i18n 与按需加载');
-  ok(swSrc.includes("'./js/qr.js?v=85'") && swSrc.includes("'./js/i18n.js?v=85'") && swSrc.includes("'./js/turnstile.js?v=85'"),
+  ok(swSrc.includes("'./js/qr.js?v=86'") && swSrc.includes("'./js/i18n.js?v=86'") && swSrc.includes("'./js/turnstile.js?v=86'"),
     'SW 预缓存应包含拆分后的新模块');
   const robotsSrc = readFileSync(new URL('../public/robots.txt', import.meta.url), 'utf8');
   ok(robotsSrc.includes('Sitemap: https://caducous.indevs.in/sitemap.xml'), 'robots.txt 应声明 sitemap');
@@ -3234,10 +3234,10 @@ async function testRound18Hardening() {
     frontSrc.includes("state.revoked") && frontSrc.includes('function confirmAgain') &&
     frontSrc.includes("t('reply.draft_kept'") && !frontSrc.includes('readWait') &&
     frontSrc.includes('window.XMLSerializer'), '前端应包含状态兜底、撤回闭锁、再写确认、回一封提示且无等待提示');
-  ok(tsSrc.includes("from './i18n.js?v=85'") && tsSrc.includes('configFailed'),
+  ok(tsSrc.includes("from './i18n.js?v=86'") && tsSrc.includes('configFailed'),
     'Turnstile 模块应带版本号 import 并区分配置失败');
   ok(swSrc.includes('MARKER') && !/cache:\s*['"]reload['"]/.test(swSrc) &&
-    swSrc.includes("'./js/i18n.js?v=85'") && swSrc.includes('shuxin-v70'),
+    swSrc.includes("'./js/i18n.js?v=86'") && swSrc.includes('shuxin-v71'),
     'SW 应去重预缓存、按完成标记保留旧缓存且模块 import 带版本号');
   ok(workerSrc.includes('admin_unconfigured') && workerSrc.includes('dummyAdminVerify') &&
     workerSrc.includes('bad_origin') && workerSrc.includes('async scheduled') &&
@@ -3272,12 +3272,12 @@ async function testRound19Regressions() {
     !frontSrc.includes("letter.style.fontSize = '12px'"),
     'fitText 应按 zoom 反推字号（iOS 实际 16→12px），不能内联写死 12px');
   // 2) 字体与 QR vendor 带版本号，老用户能拿到子集字体/新 vendor
-  ok(htmlSrc.includes('/fonts/fusion-pixel-12-hans.woff2?v=85') &&
-    cssSrc.includes('fonts/fusion-pixel-12-hans.woff2?v=85') &&
-    swSrc.includes("'./fonts/fusion-pixel-12-hans.woff2?v=85'") &&
-    privacySrc.includes('/fonts/fusion-pixel-12-hans.woff2?v=85') &&
-    frontSrc.includes("'./js/vendor/qrcode.js?v=85'"),
-    '字体（preload/CSS/SW/隐私页）与 QR vendor 应统一带 ?v=85');
+  ok(htmlSrc.includes('/fonts/fusion-pixel-12-hans.woff2?v=86') &&
+    cssSrc.includes('fonts/fusion-pixel-12-hans.woff2?v=86') &&
+    swSrc.includes("'./fonts/fusion-pixel-12-hans.woff2?v=86'") &&
+    privacySrc.includes('/fonts/fusion-pixel-12-hans.woff2?v=86') &&
+    frontSrc.includes("'./js/vendor/qrcode.js?v=86'"),
+    '字体（preload/CSS/SW/隐私页）与 QR vendor 应统一带 ?v=86');
   // 3) 树停帧后 resize 补绘
   ok(/if \(this\.scene && this\.mode === 'tree'\) \{[^}]*this\.paintOnce\(\);/.test(treeSrc) &&
     !treeSrc.includes('if (this.reduce) this.paintOnce();\n    }\n    for (const m of this.motes)'),
@@ -3343,10 +3343,10 @@ async function testRound20Roam() {
 
   const roamHtml = readFileSync(new URL('../public/roam.html', import.meta.url), 'utf8');
   ok(roamHtml.includes('信的漫游空间') && roamHtml.includes('种下自己的树') &&
-    roamHtml.includes('id="letterDialog"') && roamHtml.includes('/js/roam.js?v=85'),
+    roamHtml.includes('id="letterDialog"') && roamHtml.includes('/js/roam.js?v=86'),
     '漫游空间页应含标题/种树入口/信件弹窗/脚本');
   const roamSrc = readFileSync(new URL('../public/js/roam.js', import.meta.url), 'utf8');
-  ok(roamSrc.includes("from './tree.js?v=85'") && roamSrc.includes('TREE_PALETTES') &&
+  ok(roamSrc.includes("from './tree.js?v=86'") && roamSrc.includes('TREE_PALETTES') &&
     roamSrc.includes('drawLeaf') && roamSrc.includes('/api/roam/letters') &&
     roamSrc.includes('SAMPLE_LETTERS'),
     '漫游空间应复用 tree.js 叶片绘制、留接口对接点并带示例信件兜底');
@@ -3354,7 +3354,7 @@ async function testRound20Roam() {
   ok(treeSrc.includes('export const TREE_PALETTES') && treeSrc.includes('export function drawLeaf'),
     'tree.js 应导出调色板与叶形绘制供漫游空间复用');
   const swSrc = readFileSync(new URL('../public/sw.js', import.meta.url), 'utf8');
-  ok(!swSrc.includes("'./roam.html'") && !swSrc.includes("'./js/roam.js?v=85'") &&
+  ok(!swSrc.includes("'./roam.html'") && !swSrc.includes("'./js/roam.js?v=86'") &&
     swSrc.includes("'./index.html'"),
     'SW 预缓存只留首页必需，漫游走运行时缓存');
   const wxVerify = readFileSync(
@@ -3457,7 +3457,7 @@ async function testRound21RoamPlant() {
   const writeHtml = readFileSync(new URL('../public/roam-write.html', import.meta.url), 'utf8');
   ok(writeHtml.includes('这封信是公开的') && writeHtml.includes('每个点进来的人都能') &&
     writeHtml.includes('没有密码') && writeHtml.includes('id="ackInput"') &&
-    writeHtml.includes('公开种下这棵树') && writeHtml.includes('/js/roam-write.js?v=85'),
+    writeHtml.includes('公开种下这棵树') && writeHtml.includes('/js/roam-write.js?v=86'),
     '写信页应醒目告知公开可见并要求勾选确认');
   const writeSrc = readFileSync(new URL('../public/js/roam-write.js', import.meta.url), 'utf8');
   ok(writeSrc.includes('publicAck: true') && writeSrc.includes('/api/roam/letters') &&
@@ -3469,7 +3469,7 @@ async function testRound21RoamPlant() {
   ok(roamSrc.includes('SAMPLE_LETTERS') && roamSrc.includes('planted') &&
     roamSrc.includes('userLetters'), '漫游页应合并站长寄语与公开信并定位新树');
   const swSrc = readFileSync(new URL('../public/sw.js', import.meta.url), 'utf8');
-  ok(!swSrc.includes("'./roam-write.html'") && !swSrc.includes("'./js/roam-write.js?v=85'"),
+  ok(!swSrc.includes("'./roam-write.html'") && !swSrc.includes("'./js/roam-write.js?v=86'"),
     'SW 预缓存不含写信页（运行时缓存）');
   const privacySrc = readFileSync(new URL('../public/privacy.html', import.meta.url), 'utf8');
   ok(privacySrc.includes('漫游空间公开信') && privacySrc.includes('提交即公开'),
@@ -4723,6 +4723,76 @@ async function testRound36LetterBox() {
     cssSrc.includes('.box-dialog') && cssSrc.includes('.manage-saved'), '样式应包含语义 Token 与信件盒组件样式');
 }
 
+/* ---------- 第三十八轮：纯净阅读模式与阅读偏好 ---------- */
+async function testRound38ReaderMode() {
+  const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
+  const css = readFileSync(new URL('../public/style.css', import.meta.url), 'utf8');
+  const appSrc = readFileSync(new URL('../public/js/app.js', import.meta.url), 'utf8');
+  const privacy = readFileSync(new URL('../public/privacy.html', import.meta.url), 'utf8');
+  const swSrc = readFileSync(new URL('../public/sw.js', import.meta.url), 'utf8');
+  const e2e = readFileSync(new URL('../tests/e2e/reader.spec.mjs', import.meta.url), 'utf8');
+
+  // 1) 首页阅读层结构：入口、阅读层、工具栏（字号/行距/纸色/字体）与底部固定操作区
+  ok(html.includes('id="readerBtn"') && html.includes('id="readerDialog"') &&
+    html.includes('id="readerBody"') && html.includes('id="readerMeta"') && html.includes('id="readerSign"') &&
+    html.includes('id="readerClose"') && html.includes('id="readerClose2"') &&
+    html.includes('id="readerReply"') && html.includes('id="readerWrite" href="./?write=1"') &&
+    html.includes('id="readerRegrow"'),
+    '首页应有阅读模式入口、全屏阅读层与底部操作区');
+  ok(html.includes('data-reader-size="17"') && html.includes('data-reader-size="20"') && html.includes('data-reader-size="23"') &&
+    html.includes('data-reader-lh="1.65"') && html.includes('data-reader-lh="1.95"') && html.includes('data-reader-lh="2.3"') &&
+    html.includes('data-reader-theme="paper"') && html.includes('data-reader-theme="eye"') && html.includes('data-reader-theme="dark"') &&
+    html.includes('data-reader-font="serif"') && html.includes('data-reader-font="sans"') &&
+    html.includes('宋体') && html.includes('黑体'),
+    '阅读工具栏应提供字号/行距/纸色/宋体黑体四组选项');
+  ok(html.indexOf('id="readerDialog"') < html.indexOf('id="boxDialog"'),
+    '阅读层应位于普通弹窗之前，保持遮罩层级稳定');
+
+  // 2) 样式：阅读字体栈、全屏高度、阅读栏宽、44px 触控目标与安全区
+  ok(css.includes('--font-reading:') && css.includes('--font-reading-sans:') &&
+    css.includes('font-family:var(--reader-font,var(--font-reading))'),
+    '阅读正文应使用可切换的阅读字体栈，而不是像素字体');
+  ok(css.includes('dialog.reader{') && css.includes('height:100vh;height:100dvh') &&
+    css.includes('.reader-article{') && css.includes('max-width:760px') &&
+    css.includes('white-space:pre-wrap'),
+    '阅读层应全屏铺满并限制阅读栏宽');
+  ok(css.includes('.reader-close{min-height:44px') && css.includes('.reader-seg button{min-height:44px;min-width:44px') &&
+    css.includes('.reader-actions .pill{flex:1 1 120px;height:44px') &&
+    css.includes('env(safe-area-inset-bottom)') && css.includes('env(safe-area-inset-top)'),
+    '阅读层核心按钮触控目标应不小于 44px 并避开安全区');
+  ok(css.includes('.reader[data-reader-theme="dark"] .reader-sheet') &&
+    css.includes('.reader[data-reader-theme="eye"] .reader-sheet') &&
+    css.includes('.reader[data-reader-theme="dark"] .reader-actions .pill{'),
+    '阅读层应有浅色/护眼/深色三套纸色及深色操作区对比度');
+
+  // 3) 交互：入口绑定、关闭恢复焦点、偏好只存本机、长文提示、回信预填
+  ok(appSrc.includes("const READER_PREF_KEY = 'shuxin-reader-prefs-v1'") &&
+    appSrc.includes('const READER_FONTS = ') && appSrc.includes('function openReader()') &&
+    appSrc.includes("state.mode !== 'read' || !state.payload") &&
+    appSrc.includes('normalizeBody(state.payload.m)') &&
+    appSrc.includes('localStorage.setItem(READER_PREF_KEY') &&
+    appSrc.includes("readerDialog.querySelectorAll('[data-reader-font]')"),
+    '阅读模式逻辑应读取当前信件正文并把偏好只存本机');
+  ok(appSrc.includes("readerDialog.addEventListener('close'") && appSrc.includes("$('#readerBtn')") &&
+    appSrc.includes("'./?write=1&to=' + encodeURIComponent(from) + '&theme='"),
+    '关闭阅读层应归还焦点，回信链接应预填收件人与主题');
+  ok(appSrc.includes('「阅读模式」看大字'),
+    '长文打开时应提示可以改用阅读模式');
+
+  // 4) 隐私披露与禁词口径
+  ok(privacy.includes('阅读偏好') && privacy.includes('shuxin-reader-prefs-v1') &&
+    privacy.includes('字号、行距、纸色与正文字体偏好') && privacy.includes('不包含信件内容'),
+    '隐私页应披露阅读偏好只存本机');
+  ok(!/密码|密文|加密|解密|上锁/.test(privacy), '隐私页不得出现受测禁词');
+
+  // 5) 预缓存与 E2E 覆盖
+  ok(/\.\/js\/app\.js\?v=\d+/.test(swSrc) && /\.\/style\.css\?v=\d+/.test(swSrc),
+    'Service Worker 仍应预缓存带版本号的主脚本与样式');
+  ok(e2e.includes('阅读模式：打开长信') && e2e.includes('阅读模式：360px 窄屏') &&
+    e2e.includes('阅读模式：需要口令打开的信件') && e2e.includes('shuxin-reader-prefs-v1'),
+    'E2E 应覆盖阅读模式主流程、窄屏与加密信');
+}
+
 /* ---------- 跑 ---------- */
 const suites = [
   ['有效期白名单', testExpires],
@@ -4775,6 +4845,7 @@ const suites = [
   ['第三十四轮：漫游列表游标分页与路边的信浏览面板', testRound34RoamBrowsePagination],
   ['第三十五轮：后台漫游公开信游标分页与服务端筛选', testRound35AdminRoamPagination],
   ['第三十六轮：本机我的信件盒与保存管理入口', testRound36LetterBox],
+  ['第三十八轮：纯净阅读模式与阅读偏好', testRound38ReaderMode],
 ];
 
 for (const [name, fn] of suites) {

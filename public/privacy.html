@@ -12,7 +12,7 @@
 <style>
   @font-face{
     font-family:"Fusion Pixel";
-    src:url("/fonts/fusion-pixel-12-hans.woff2?v=85") format("woff2");
+    src:url("/fonts/fusion-pixel-12-hans.woff2?v=86") format("woff2");
     font-display:swap;
   }
   *{box-sizing:border-box}
@@ -122,6 +122,10 @@
       <tr>
         <th>漫游页本地状态</th>
         <td>漫游空间会在本机 <code>localStorage</code> 保存少量状态，不会随请求发送到服务器：你种下的树的一次性删除凭证（<code>shuxin-roam-own</code>，最多保留最近 50 棵；删除成功后立即移除，打开「我种过的树」时只清理服务端已确认过期或被删掉的记录；网络出错、索引延迟或扫描未完成时会保留凭证供稍后重试）、已举报的信件 ID（<code>shuxin-roam-reported</code>，最多 100 条，避免重复举报）、以及是否看过首页小树芽气泡（<code>shuxin-roam-bubble-seen</code>）。这些数据只存在你的浏览器里，清除站点数据即可全部删除。</td>
+      </tr>
+      <tr>
+        <th>阅读偏好</th>
+        <td>阅读模式会在本机 <code>localStorage</code>（<code>shuxin-reader-prefs-v1</code>）保存你选的字号、行距、纸色与正文字体偏好，只用于下次打开时保持阅读样式，不包含信件内容，也不会发送到服务器；清除站点数据即可删除。</td>
       </tr>
       <tr>
         <th>本地处理的功能</th>

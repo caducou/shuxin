@@ -32,10 +32,10 @@
 <link rel="manifest" href="/manifest.webmanifest" />
 <link rel="apple-touch-icon" href="/icon-180.png" />
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%23d9dbdd'/%3E%3Cpath d='M16 27V13M16 17C16 17 9 16 8 9c6-1 8 5 8 5M16 20c0 0 7-1 8-8-6-1-8 5-8 5' stroke='%232f4a2c' stroke-width='2.5' fill='none'/%3E%3C/svg%3E" />
-<link rel="preload" href="/fonts/fusion-pixel-12-hans.woff2?v=85" as="font" type="font/woff2" crossorigin />
-<link rel="stylesheet" href="style.css?v=85" />
-<link rel="modulepreload" href="js/app.js?v=85" />
-<link rel="modulepreload" href="js/art.js?v=85" />
+<link rel="preload" href="/fonts/fusion-pixel-12-hans.woff2?v=86" as="font" type="font/woff2" crossorigin />
+<link rel="stylesheet" href="style.css?v=86" />
+<link rel="modulepreload" href="js/app.js?v=86" />
+<link rel="modulepreload" href="js/art.js?v=86" />
 </head>
 <body>
 <main class="app" id="app" data-mode="compose" data-phase="edit">
@@ -130,6 +130,7 @@
       </div>
     </div>
   <div class="read-dock" id="readDock" hidden>
+    <button class="pill" id="readerBtn" type="button">阅读模式</button>
     <button class="pill" id="regrowBtn" type="button">再长一次</button>
     <a class="pill" href="./" id="replyBtn" hidden>回一封</a>
     <a class="pill" href="./" id="writeBtn">写一封</a>
@@ -255,6 +256,47 @@
 
   <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
+  <dialog class="reader" id="readerDialog" aria-labelledby="readerTitle">
+    <div class="reader-sheet">
+      <header class="reader-head">
+        <p class="reader-title" id="readerTitle">阅读模式</p>
+        <button class="reader-close" id="readerClose" type="button">回到信纸</button>
+      </header>
+      <div class="reader-tools" role="group" aria-label="阅读设置">
+        <div class="reader-seg" role="group" aria-label="字号">
+          <button type="button" data-reader-size="17" aria-pressed="false">小字</button>
+          <button type="button" data-reader-size="20" aria-pressed="true">中字</button>
+          <button type="button" data-reader-size="23" aria-pressed="false">大字</button>
+        </div>
+        <div class="reader-seg" role="group" aria-label="行距">
+          <button type="button" data-reader-lh="1.65" aria-pressed="false">紧凑</button>
+          <button type="button" data-reader-lh="1.95" aria-pressed="true">标准</button>
+          <button type="button" data-reader-lh="2.3" aria-pressed="false">宽松</button>
+        </div>
+        <div class="reader-seg" role="group" aria-label="纸色">
+          <button type="button" data-reader-theme="paper" aria-pressed="true">浅色</button>
+          <button type="button" data-reader-theme="eye" aria-pressed="false">护眼</button>
+          <button type="button" data-reader-theme="dark" aria-pressed="false">深色</button>
+        </div>
+        <div class="reader-seg" role="group" aria-label="字体">
+          <button type="button" data-reader-font="serif" aria-pressed="true">宋体</button>
+          <button type="button" data-reader-font="sans" aria-pressed="false">黑体</button>
+        </div>
+      </div>
+      <article class="reader-article" id="readerArticle">
+        <p class="reader-meta" id="readerMeta"></p>
+        <div class="reader-body" id="readerBody"></div>
+        <p class="reader-sign" id="readerSign"></p>
+      </article>
+      <div class="reader-actions">
+        <a class="pill" id="readerReply" href="./">回一封</a>
+        <a class="pill" id="readerWrite" href="./?write=1">写一封</a>
+        <button class="pill" id="readerRegrow" type="button">再长一次</button>
+        <button class="pill strong" id="readerClose2" type="button">回到信纸</button>
+      </div>
+    </div>
+  </dialog>
+
   <dialog class="help box-dialog" id="boxDialog" aria-labelledby="boxTitle">
     <div class="box-head">
       <h2 id="boxTitle">我的信件盒</h2>
@@ -312,8 +354,8 @@
     <p class="boot-note">写信、生成链接和打开信件都在你的浏览器里完成，请在浏览器设置里允许 JavaScript 后刷新页面。</p>
   </div>
 </noscript>
-<script src="/js/boot.js?v=85"></script>
-<script nomodule src="/js/boot-legacy.js?v=85"></script>
-<script type="module" src="js/app.js?v=85"></script>
+<script src="/js/boot.js?v=86"></script>
+<script nomodule src="/js/boot-legacy.js?v=86"></script>
+<script type="module" src="js/app.js?v=86"></script>
 </body>
 </html>

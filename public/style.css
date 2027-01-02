@@ -1,6 +1,6 @@
 @font-face{
   font-family:"Fusion Pixel";
-  src:url("fonts/fusion-pixel-12-hans.woff2?v=85") format("woff2");
+  src:url("fonts/fusion-pixel-12-hans.woff2?v=86") format("woff2");
   font-display:swap;
 }
 
@@ -1255,6 +1255,7 @@ body::after{
   --space-5:24px;
   --shadow-panel:0 30px 80px rgba(20,22,26,.3);
   --font-reading:"Noto Serif SC","Songti SC","Source Han Serif SC","STSong",Georgia,serif;
+  --font-reading-sans:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Noto Sans SC","Microsoft YaHei","Segoe UI",sans-serif;
 }
 @media (prefers-color-scheme:dark){
   :root{
@@ -1324,3 +1325,48 @@ body::after{
   .box-badge.is-revoked{background:rgba(255,255,255,.1)}
   .box-badge.is-expired{background:rgba(255,171,150,.14)}
 }
+
+/* ---------- 纯净阅读模式：长文用系统阅读字体，字号/行距/纸色可调，底部固定操作区 ---------- */
+dialog.reader{
+  position:fixed;inset:0;margin:0;padding:0;border:0;width:100vw;height:100vh;height:100dvh;
+  max-width:none;max-height:none;background:transparent;color:var(--ink);overflow:hidden;
+}
+dialog.reader::backdrop{background:rgba(20,22,26,.5)}
+.reader-sheet{display:flex;flex-direction:column;height:100%;background:#f7f4e9;color:#2b2c2a}
+.reader[data-reader-theme="eye"] .reader-sheet{background:#e8efdc;color:#243021}
+.reader[data-reader-theme="dark"] .reader-sheet{background:#14161a;color:#e9e7e1}
+.reader-head{display:flex;align-items:center;justify-content:space-between;gap:10px;
+  padding:max(10px,env(safe-area-inset-top)) var(--space-4) var(--space-2)}
+.reader-title{margin:0;font-size:12px;letter-spacing:.2em;opacity:.62}
+.reader-close{min-height:44px;padding:0 16px;border-radius:var(--radius-l);font-size:12px;letter-spacing:.04em;
+  color:inherit;background:rgba(38,40,44,.08)}
+.reader-tools{display:flex;flex-wrap:wrap;justify-content:center;gap:var(--space-2);padding:var(--space-2) 14px var(--space-2);
+  border-top:1px solid rgba(38,40,44,.08);border-bottom:1px solid rgba(38,40,44,.08)}
+.reader-seg{display:flex;gap:2px;padding:2px;border-radius:var(--radius-s);background:rgba(38,40,44,.08)}
+.reader-seg button{min-height:44px;min-width:44px;padding:0 10px;border-radius:8px;font-size:11px;letter-spacing:.03em;
+  color:inherit;opacity:.72}
+.reader-seg button[aria-pressed="true"]{background:rgba(255,255,255,.94);color:#26282c;opacity:1;
+  box-shadow:0 1px 4px rgba(20,22,26,.16)}
+.reader-article{flex:1 1 auto;min-height:0;overflow:auto;width:100%;max-width:760px;margin:0 auto;
+  box-sizing:border-box;padding:22px 22px 32px;
+  overscroll-behavior:contain;-webkit-overflow-scrolling:touch}
+.reader-meta{margin:0 0 var(--space-3);font-size:12px;letter-spacing:.08em;opacity:.62}
+.reader-body{font-family:var(--reader-font,var(--font-reading));font-size:var(--reader-size,20px);line-height:var(--reader-lh,1.95);
+  letter-spacing:.02em;white-space:pre-wrap;overflow-wrap:anywhere;text-align:justify;text-justify:inter-character}
+.reader-sign{margin:18px 0 0;text-align:right;font-family:var(--font-reading);font-size:15px;opacity:.75}
+.reader-actions{display:flex;flex-wrap:wrap;gap:var(--space-2);width:100%;max-width:760px;margin:0 auto;
+  box-sizing:border-box;padding:var(--space-2) 14px max(12px,calc(env(safe-area-inset-bottom) + 10px));
+  border-top:1px solid rgba(38,40,44,.1);background:inherit}
+.reader-actions .pill{flex:1 1 120px;height:44px;min-width:0;color:inherit}
+.reader-actions .pill.strong{color:#fff;background:#2b2c2a}
+.reader[data-reader-theme="dark"] .reader-close,
+.reader[data-reader-theme="dark"] .reader-seg{background:rgba(255,255,255,.1)}
+.reader[data-reader-theme="dark"] .reader-seg button[aria-pressed="true"]{background:rgba(233,231,225,.94);color:#1b1d20}
+.reader[data-reader-theme="dark"] .reader-head,
+.reader[data-reader-theme="dark"] .reader-tools,
+.reader[data-reader-theme="dark"] .reader-actions{border-color:rgba(255,255,255,.12)}
+.reader[data-reader-theme="dark"] .reader-actions .pill{background:rgba(255,255,255,.12);
+  box-shadow:inset 0 0 0 1px rgba(255,255,255,.16)}
+.reader[data-reader-theme="dark"] .reader-actions .pill:hover{background:rgba(255,255,255,.18)}
+.reader[data-reader-theme="dark"] .reader-actions .pill.strong{color:#1b1d20;background:rgba(233,231,225,.94);
+  box-shadow:none}
